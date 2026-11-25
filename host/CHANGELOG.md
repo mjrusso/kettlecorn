@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Runtime and tooling
+
+* When no guest is executing, the launcher stops waking up every 10 ms to
+  advance Wasmtime's epoch clock.
+
 ## 0.3.0
 
 ### Upgrading

@@ -1,6 +1,7 @@
 mod cache;
 #[cfg(test)]
 mod embedding_tests;
+mod epoch;
 mod installed;
 mod network;
 #[cfg(feature = "http")]
@@ -30,12 +31,10 @@ pub(crate) use tokio_util::sync::CancellationToken as Cancellation;
 pub(crate) use usage::Usage;
 
 use anyhow::Result;
+use epoch::EpochClock;
 use std::path::Path;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Instant;
 use usage::{Limits, Metered};
 use wasmtime::component::{Component, Linker, ResourceTable};
 use wasmtime::{CallHook, Config, Engine, Store, StoreLimitsBuilder, Trap, UpdateDeadline};
@@ -59,32 +58,10 @@ pub(crate) enum ExecutionOutcome {
     },
 }
 
-struct EpochClock(Arc<AtomicBool>);
-
-impl EpochClock {
-    fn start(engine: Engine) -> Self {
-        let finished = Arc::new(AtomicBool::new(false));
-        let flag = finished.clone();
-        std::thread::spawn(move || {
-            while !flag.load(Ordering::Acquire) {
-                std::thread::sleep(Duration::from_millis(10));
-                engine.increment_epoch();
-            }
-        });
-        Self(finished)
-    }
-}
-
-impl Drop for EpochClock {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Release);
-    }
-}
-
 struct EngineState {
     engine: Engine,
     fuel: bool,
-    _clock: EpochClock,
+    clock: EpochClock,
 }
 
 struct Compiled {
@@ -185,7 +162,7 @@ impl Runtime {
                 preparation.engines[engine_index] = Some(Arc::new(EngineState {
                     engine,
                     fuel,
-                    _clock: clock,
+                    clock,
                 }));
             }
             let engine = preparation.engines[engine_index].as_ref().unwrap().clone();
@@ -346,7 +323,7 @@ impl PreparedRuntime {
         });
         store.set_epoch_deadline(1);
         let usage = options.usage.clone();
-        let execution = async {
+        let execution = self.compiled.engine.clock.drive(async {
             let command = Command::instantiate_async(&mut *store, component, &linker).await?;
             usage.instantiated();
             let result = store
@@ -355,7 +332,7 @@ impl PreparedRuntime {
             Ok::<_, anyhow::Error>(ExecutionOutcome::Exited {
                 code: if result.is_ok() { 0 } else { 1 },
             })
-        };
+        });
         let result = tokio::select! {
             biased;
             _ = cancel.cancelled() => Ok(ExecutionOutcome::Cancelled),

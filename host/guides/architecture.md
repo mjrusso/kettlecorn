@@ -316,7 +316,11 @@ current-thread Tokio runtime. Separate launcher processes can execute in
 parallel. For embedded Rust VMs, runtime preparation and private-root copying
 and cleanup use Tokio's blocking thread pool. Each shared engine also has a
 helper thread that advances Wasmtime's epoch clock for yielding and
-cancellation checks.
+cancellation checks. The thread parks between execution polls when no store
+on the engine is being polled. Host requests, guest timers, and I/O can still
+wake the guest task. Tokio's next execution poll wakes the epoch thread.
+A poll that reaches its epoch deadline yields back to Tokio
+or interrupts the guest if cancelled or past its lifetime.
 
 ## OTP patches
 
