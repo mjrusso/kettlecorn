@@ -5,6 +5,8 @@ defmodule Kettlecorn.Evaluator.Capture do
   # reduction budget. Guest code can replace its tracer or kill the
   # tracker; VM limits provide the isolation boundary.
 
+  alias Kettlecorn.Budget
+
   @max_output 1_000_000
 
   def max_output, do: @max_output
@@ -230,7 +232,7 @@ defmodule Kettlecorn.Evaluator.Capture do
 
     {pid, ref} =
       spawn_monitor(fn ->
-        :ok = :wasm.attach_reduction_budget(budget)
+        :ok = Budget.attach(budget)
         monitor = Process.monitor(leader)
 
         receive do

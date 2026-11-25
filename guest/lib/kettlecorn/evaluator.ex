@@ -23,10 +23,11 @@ defmodule Kettlecorn.Evaluator do
   """
   use GenServer
 
+  alias Kettlecorn.Budget
   alias Kettlecorn.Evaluator.Capture
 
-  # The budget counts in a signed 64-bit integer.
-  @max_reductions 0x7FFF_FFFF_FFFF_FFFF
+  require Budget
+
   @max_value_terms 1_000_000
   @max_value_depth 508
 
@@ -46,7 +47,7 @@ defmodule Kettlecorn.Evaluator do
       )
       when is_binary(code) and is_map_key(@languages, language) do
     case Map.get(opts, "max_reductions", :infinity) do
-      limit when limit == :infinity or (is_integer(limit) and limit in 1..@max_reductions) ->
+      limit when Budget.is_limit(limit) ->
         spawn(fn -> evaluate(code, opts, limit, from) end)
         {:noreply, state}
 
@@ -67,7 +68,7 @@ defmodule Kettlecorn.Evaluator do
     language = Map.fetch!(@languages, language)
     binding = opts |> Map.get("binding", %{}) |> Enum.map(fn {k, v} -> {String.to_atom(k), v} end)
     parent = self()
-    budget = :wasm.reduction_budget(max_reductions)
+    budget = Budget.new(max_reductions)
     capture = Capture.start(Process.group_leader(), budget)
     {terms, depth, bytes} = value_limits(opts)
     deadline = deadline(timeout)
@@ -76,7 +77,7 @@ defmodule Kettlecorn.Evaluator do
     # and the reduction budget.
     {pid, ref} =
       spawn_monitor(fn ->
-        :ok = :wasm.attach_reduction_budget(budget)
+        :ok = Budget.attach(budget)
         receive do: (:go -> :ok)
 
         reply =
@@ -115,7 +116,7 @@ defmodule Kettlecorn.Evaluator do
       end
 
     {{reply, mode}, reductions} =
-      case :wasm.close_reduction_budget(budget) do
+      case Budget.close(budget) do
         {used, true} ->
           {{failure(:reductions, "evaluation exceeded its reduction limit"), :kill}, used}
 
