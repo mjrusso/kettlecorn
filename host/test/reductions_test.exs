@@ -51,6 +51,13 @@ defmodule Kettlecorn.ReductionsTest do
     end
   end
 
+  test "an evaluation already has a budget" do
+    vm = start_vm()
+
+    assert {:ok, %{"value" => {:error, :attached}}} =
+             Kettlecorn.eval(vm, "Kettlecorn.Budget.attach(Kettlecorn.Budget.new(1))")
+  end
+
   test "max_reductions stops an evaluation and the processes it spawned" do
     vm = start_vm()
 
