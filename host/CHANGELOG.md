@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### New capabilities
+
+* Guest applications can use [`Kettlecorn.Budget`](guides/guest-api.md#reduction-budgets)
+  to count and limit reductions for a worker and its descendants.
+
 ### Runtime and tooling
 
 * When no guest is executing, the launcher stops waking up every 10 ms to

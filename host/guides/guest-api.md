@@ -169,6 +169,54 @@ The Rust client advertises an 8 MiB limit. See the
 [protocol specification](https://github.com/mjrusso/kettlecorn/blob/main/PROTOCOL.md)
 for frame limits and oversized-reply behavior.
 
+## Reduction budgets
+
+Use `Kettlecorn.Budget` inside a guest application to limit a worker's
+reductions. Create the budget in the process supervising the work with
+`Budget.new(limit)`. The limit is a positive integer up to `2^63 - 1`.
+Pass `:infinity` to count without a limit.
+
+Call `Budget.attach(budget)` inside a fresh worker. Processes it spawns after
+attaching inherit the budget. A process that existed before attachment, such
+as a GenServer the worker calls, stays outside the budget unless it attaches
+explicitly.
+
+A process can carry one budget. Host evaluations through `Kettlecorn.eval/3`
+or `Vm::eval` attach their own budget. In the evaluation and in descendants
+that inherit it, `Budget.attach/1` returns `{:error, :attached}`.
+
+The scheduler charges reductions in slices, so the count can go over the
+limit. On exhaustion it kills the first process that attached and the
+process that exceeded the limit. Other charged processes are killed when
+they next account for reductions.
+
+After the worker exits, call `Budget.close(budget)` to stop counting and get
+`{reductions_used, exceeded?}`. An exhausted budget still stops its charged
+processes as they run. Closing a budget within its limit lets its processes
+continue without charging them. Their existing attachments still prevent
+reattachment, and children they spawn after closing start without that budget.
+Use [whole-VM limits](sandbox.md) to bound all guest work.
+
+For example, a guest application can monitor a worker that runs a loop:
+
+```elixir
+alias Kettlecorn.Budget
+
+budget = Budget.new(100_000)
+
+{worker, monitor} =
+  spawn_monitor(fn ->
+    :ok = Budget.attach(budget)
+    Stream.repeatedly(fn -> :ok end) |> Stream.run()
+  end)
+
+receive do
+  {:DOWN, ^monitor, :process, ^worker, :killed} -> :ok
+end
+
+{used, true} = Budget.close(budget)
+```
+
 ## HTTP access
 
 Start a VM with `http: true` in Elixir, set `VmOptions::http` to

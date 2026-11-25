@@ -377,10 +377,10 @@ and emulator flags. The feature patches add these integration points:
   kills the charged process. `wasm:reduction_budget/1`,
   `attach_reduction_budget/1` and `close_reduction_budget/1` create, attach
   and close budgets; a process already charged to a budget can't attach
-  another. The evaluator attaches one to each evaluation process and to the
-  workers that run its output callbacks, and closes it before replying. If
-  the budget wasn't exceeded, processes that keep running afterwards are no
-  longer charged.
+  another. The guest exposes these operations through
+  [`Kettlecorn.Budget`](guest-api.md#reduction-budgets). The evaluator uses
+  it to charge each evaluation process and its output callback workers to
+  the same budget, and closes it before replying.
 
 The native bootstrap embeds the copied `wasm` and patched preloaded modules
 (`erl_init`, `prim_inet`); it only calls `wasm:on_load/0` from `wasm`. Its

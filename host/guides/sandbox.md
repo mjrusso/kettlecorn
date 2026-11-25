@@ -367,6 +367,9 @@ exceeded, the scheduler kills other charged processes when they next
 account for reductions. The evaluator also attempts to kill descendants,
 as it does on timeout. Fuel and `max_lifetime` still apply to the whole VM.
 
+Guest applications can bound reductions in their own workers with
+[`Kettlecorn.Budget`](guest-api.md#reduction-budgets).
+
 To compare reduction counts for single-process evaluations, start fresh VMs
 with the same code and runtime and send each VM the same requests in order.
 Preloading reduces variation from on-demand loads. Wall-clock timeouts and
