@@ -154,6 +154,17 @@ defmodule Kettlecorn.Runtime do
   end
 
   @doc false
+  # Runs a launcher subcommand that prints a JSON report.
+  def tool(runtime, command, args) do
+    case System.cmd(executable(runtime), [command, "--runtime", runtime.dir | args],
+           stderr_to_stdout: true
+         ) do
+      {output, 0} -> {:ok, output}
+      {output, _status} -> {:error, String.trim(output)}
+    end
+  end
+
+  @doc false
   # An empty variable counts as unset, as in bin/kettlecorn-run.
   @spec env(String.t()) :: String.t() | nil
   def env(name) do
