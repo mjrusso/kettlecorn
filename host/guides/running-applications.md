@@ -243,7 +243,7 @@ if a compiled module duplicates one from a dependency or the runtime.
 The compiler gets its own copies of the inputs, no network or HTTP grants,
 and no host callbacks. The defaults are 512 MiB of Wasm memory and 30
 seconds of guest execution, with no fuel limit. Set `:max_fuel`
-(`CompileOptions::max_fuel`) to bound the compiler's CPU work independently
+(`GuestLimits::max_fuel`) to bound the compiler's CPU work independently
 of host load; macros that exhaust it fail compilation. Compiler errors are
 returned as diagnostics (`{:error, {:compile, diagnostics}}`,
 `CompileOutcome::Failed`); a successful compilation also returns its
@@ -283,6 +283,47 @@ settings, and runtime match a previous build. Set `:cache` to a private
 directory (`ApplicationCache::Directory` in Rust) to change the location.
 Set it to `false` (`ApplicationCache::Disabled`) if your build depends on
 inputs outside the request, such as the current time.
+
+### Call reports
+
+Set `calls: true` (`CompileOptions::calls`) to report imports, literal
+function references, and selected instructions for each application in the
+bundle, including dependencies. A second guest inspects the `.beam` files
+without loading the modules. Use the report to check the bundle against an
+allowlist before running it.
+
+The reader processes each `.beam` file in three steps.
+
+1. Strip the file with `:beam_lib.strip/1`. Reject a missing line table, a
+   filename that differs from the module name, duplicate chunks, or
+   attributes left after stripping.
+2. Call `:erlang.prepare_loading(module, binary)` to validate the stripped file
+   without installing the module or running `on_load`.
+3. Report imports (including BIFs), function references loaded from literals,
+   and uses of `apply`, `apply_last`, `send`, `loop_rec`, `wait`, and
+   `wait_timeout`. Include source lines when available.
+
+The published bundle contains the exact stripped `.beam` files the report
+describes. Stripping removes debug info, docs, and persisted attributes.
+`module_info(:attributes)` returns `[]` for stripped modules. Stripping can
+change the bundle digest. Builds with and without reports have separate cache
+entries.
+
+The inspection guest uses the same limits as the compiler. If it refuses a
+file, the build returns an error diagnostic.
+
+```elixir
+{:ok, %{calls: [%{application: "program", modules: [module]}]}} =
+  Kettlecorn.Source.compile(sources, app: :program, out: out, calls: true, max_fuel: 10_000_000_000)
+
+%{module: "Elixir.Program", imports: imports, funs: funs, instructions: instructions} = module
+# e.g. %{module: "Elixir.DateTime", function: "utc_now", arity: 0, lines: [12]} in imports
+```
+
+Names are strings; the host never creates atoms from them.
+`Kettlecorn.Source.calls/2` (`Runtime::calls`) reports on an existing bundle,
+one entry per application, after stripping its files the same way. It does not
+change the bundle.
 
 ## Running the cooked application
 

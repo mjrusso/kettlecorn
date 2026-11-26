@@ -313,6 +313,20 @@ JSON request file; both write the bundle to a new directory with
 diagnostics. `Kettlecorn.Source` runs them in a private directory beside
 `:out` and publishes the bundle the way `Kettlecorn.Cook` does.
 
+#### Inspecting bundles
+
+Call reports come from a second disposable guest, `Kettlecorn.Inspector`, which
+receives the `.beam` files under `/inspect` as data and runs no program code.
+It strips each file with `:beam_lib.strip/1`, checks it with
+`erlang:prepare_loading/2`, and reads the stripped binary with `beam_lib` and
+`beam_disasm`, so the report uses the runtime's own OTP release to decode
+literals and instructions. Rust checks that the report and the stripped files
+name exactly the staged files, bounds their size, and publishes the stripped
+files in place of the compiler's. It reads the `.beam` files in each bundled
+application's `ebin/`, the dependencies' included. The compiler guest cannot
+produce the report: compile-time code runs there and could rewrite it. The
+launcher's `calls` subcommand runs the reader on an existing bundle.
+
 ## Mix task
 
 `mix kettlecorn.run` discovers an installed runtime and invokes its

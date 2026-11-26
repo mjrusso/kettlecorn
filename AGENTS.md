@@ -114,6 +114,9 @@ runs `just lint typecheck docs` and `just test-rust-examples`.
   Elixir, or `kettlecorn_guest` application or module, and compiled modules
   never replace any runtime module. `launch/libraries` (written by
   `nix/runtime.nix`) lists the applications bundles may replace.
+- Call reports come from a guest that runs no program code, and the bundle
+  published with a report holds exactly the stripped `.beam` files the report
+  describes. Never compute the report in the compiler guest.
 - No native code in the guest: no NIFs or ports beyond what is linked into
   the emulator. `Kettlecorn.Cook` warns about `.so` files in `priv/`.
 - Bundled guest and cooked `.beam` files are compiled with the host Erlang/Elixir from the
