@@ -283,6 +283,36 @@ reaches the deadline, the launcher reports a timeout. Timeout, cancellation, fue
 exhaustion, and failure discard queued output so a stalled reader cannot delay
 reporting VM termination or cleanup.
 
+### Source compilation
+
+`Runtime::compile` stages explicit source files and dependency artifacts
+under `/compile` in a private root. The compiler executes through the shared
+engine with denied network and HTTP grants, a memory limit, a lifetime,
+and optional fuel. The compiler VM has no embedded Rust host-call handlers.
+When it exits, Rust reads bounded diagnostics and the `.beam` files in the
+output directory, and rejects any other output. The guest never receives the
+`ApplicationSpec`; Rust writes the `.app` resource file.
+
+Rust lists the modules of each application in the runtime's `root/lib`.
+Applications named in `launch/libraries` (the guest's Hex dependencies) may be
+replaced by bundles; the others are core. Compiled modules may not share a name
+with any runtime module, and input bundles may not contain a core application
+or a core module.
+
+Successful compilation publishes a temporary bundle compatible with
+`VmOptions::app_dir`. The application artifact cache uses the component
+cache's private-directory checks, digest validation, publication, and
+eviction rules in a separate cache directory. Cache hits materialize
+bundles without starting the compiler. Bundle composition generates an
+entry application and leaves dependency startup to `Kettlecorn.Boot`.
+
+`Kettlecorn.Source` reaches the same code through the launcher's `compile`
+and `compose` subcommands, which `Kettlecorn.Runtime` runs. `compile` reads a
+JSON request file; both write the bundle to a new directory with
+`ApplicationBundle::persist` and print a JSON report with its digest and
+diagnostics. `Kettlecorn.Source` runs them in a private directory beside
+`:out` and publishes the bundle the way `Kettlecorn.Cook` does.
+
 ## Mix task
 
 `mix kettlecorn.run` discovers an installed runtime and invokes its

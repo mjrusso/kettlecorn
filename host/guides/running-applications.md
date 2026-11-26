@@ -203,6 +203,87 @@ See [published directories](architecture.md#published-directories) for atomic
 replacement, retained generations, and migration of an existing ordinary
 directory. To make a standalone copy, dereference the symlinks (`cp -RL`).
 
+## Compiling guest applications
+
+`Kettlecorn.Source.compile/2` (Elixir) and `Runtime::compile` (Rust) build
+an OTP application in a guest using the runtime's Elixir and Erlang compilers.
+Use guest compilation for source code you don't trust.
+
+```elixir
+{:ok, %{dir: dir}} =
+  Kettlecorn.Source.compile(
+    %{"lib/plugin.ex" => "defmodule Plugin do\n  def answer, do: 42\nend\n"},
+    app: :plugin,
+    out: "_kettlecorn/plugin"
+  )
+
+{:ok, vm} = Kettlecorn.start_link(app: dir)
+{:ok, %{"value" => 42}} = Kettlecorn.eval(vm, "Plugin.answer()")
+```
+
+Supply the application's name and UTF-8 relative paths with the contents of
+each `.ex`, `.erl`, or `.hrl` file. List runtime and application
+dependencies in `:applications` (`ApplicationSpec::applications`). Supply
+precompiled dependencies as cooked or previously compiled bundle directories
+in `:deps` (`CompileRequest::dependencies`). Their modules are available to
+macros and parse transforms during compilation, and the output bundle
+includes them.
+
+The compiler handles Erlang sources first in path order and then compiles
+Elixir sources together. The Erlang phase uses headers supplied with the
+sources and parse transforms from precompiled dependencies or earlier Erlang
+files. Set `:mod` (`ApplicationSpec::start_module`) to the application
+callback module, such as `MyPlugin.Application`, to run its `start/2` at boot.
+
+The launcher writes the `.app` file from the application metadata and compiled
+module names. The compiler output directory accepts only `.beam` files.
+Compilation fails if the application name already exists in the runtime or
+if a compiled module duplicates one from a dependency or the runtime.
+
+The compiler gets its own copies of the inputs, no network or HTTP grants,
+and no host callbacks. The defaults are 512 MiB of Wasm memory and 30
+seconds of guest execution, with no fuel limit. Set `:max_fuel`
+(`CompileOptions::max_fuel`) to bound the compiler's CPU work independently
+of host load; macros that exhaust it fail compilation. Compiler errors are
+returned as diagnostics (`{:error, {:compile, diagnostics}}`,
+`CompileOutcome::Failed`); a successful compilation also returns its
+warnings. Diagnostic file, line, and column are optional. Input,
+filesystem, and execution failures are returned as errors.
+
+Source inputs and completed bundles are each limited to 64 MiB and 16,384
+files. The compiler diagnostic report is limited to 1 MiB.
+
+The Elixir API publishes the bundle at `:out`. In Rust, pass
+`bundle.path().into()` as `VmOptions::app_dir` and keep the bundle handle
+alive until startup completes. Use `ApplicationBundle::persist` to save the
+bundle beyond the handle's lifetime. Both APIs report a hex SHA-256 digest
+of the bundle's paths and contents at build time. Compare digests to check
+whether two builds produced the same bundle.
+
+`Kettlecorn.Source.compose/2` and `Runtime::compose_bundles` combine several
+bundles into one. They generate an OTP entry application that starts each
+bundle's entrypoint and deduplicate byte-identical shared dependencies.
+Conflicting copies of an application and duplicate module filenames across
+applications are errors.
+
+Compilation and composition reject input bundles that replace protected
+runtime applications or modules, including OTP, Elixir, and `kettlecorn_guest`.
+Bundles can replace libraries listed in `launch/libraries`, such as Req.
+When you start a bundle directly with `:app`, boot checks protocol and compiler
+compatibility. The application and module conflict checks run during
+compilation and composition.
+
+The [bundle layout](#bundle-layout-and-configuration) applies to both cooked
+and source-compiled applications. Combined configurations are applied in
+input order, with later values taking precedence.
+
+Kettlecorn caches compiled files and warnings in a private per-user
+directory. It reuses them when the source files, dependencies, compiler
+settings, and runtime match a previous build. Set `:cache` to a private
+directory (`ApplicationCache::Directory` in Rust) to change the location.
+Set it to `false` (`ApplicationCache::Disabled`) if your build depends on
+inputs outside the request, such as the current time.
+
 ## Running the cooked application
 
 Run the launcher from the installed runtime:
@@ -250,13 +331,17 @@ them to its code path.
 ```text
 _kettlecorn/kettlecorn.json  protocol and compiler compatibility
 _kettlecorn/app              the entrypoint application's name
-_kettlecorn/sys.config       configuration read from config/config.exs
+_kettlecorn/sys.config       UTF-8 Erlang application configuration
 _kettlecorn/lib/<app>/       ebin/ and priv/ of the app and its dependencies
 ```
 
 `Kettlecorn.Cook` warns about native code in `priv/`, which cannot load in
 the guest. Configuration is read at cook time; the guest does not evaluate
 `config/runtime.exs`.
+
+Source-compiled applications use the same paths. Composed bundles can place
+several configuration terms in `sys.config`, each ending with a period.
+The guest applies the terms in file order before starting the entrypoint.
 
 ## Deploying
 

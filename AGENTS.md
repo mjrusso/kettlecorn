@@ -110,11 +110,16 @@ runs `just lint typecheck docs` and `just test-rust-examples`.
 - Launcher output reaches the host VM through one-at-a-time socket records
   capped at 64 KiB, before decoding or owner delivery. Re-arm delivery only
   after frame processing, including when no owner is configured.
+- Source compilation and composition never let a bundle replace an OTP,
+  Elixir, or `kettlecorn_guest` application or module, and compiled modules
+  never replace any runtime module. `launch/libraries` (written by
+  `nix/runtime.nix`) lists the applications bundles may replace.
 - No native code in the guest: no NIFs or ports beyond what is linked into
   the emulator. `Kettlecorn.Cook` warns about `.so` files in `priv/`.
-- Guest `.beam` files are compiled with the host Erlang/Elixir from the
+- Bundled guest and cooked `.beam` files are compiled with the host Erlang/Elixir from the
   flake, which must have the guest's OTP major release (the flake asserts it)
-  and Elixir version.
+  and Elixir version. `Runtime::compile` and `Kettlecorn.Source.compile/2` build application
+  `.beam` files in a separate guest using the runtime's compilers.
 - Guest arguments and environment are defined in `nix/runtime.nix` and written
   to the runtime's `launch/` files. The Rust library reads them for both host
   VMs and `bin/kettlecorn-run`. Engine configuration and grants are implemented
