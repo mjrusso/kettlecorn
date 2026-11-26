@@ -155,6 +155,60 @@ defmodule Kettlecorn.Source do
                     ] ++ @limits ++ @out ++ @runtime
                   )
 
+  @project_schema NimbleOptions.new!(
+                    [
+                      calls: [
+                        type: :boolean,
+                        default: false,
+                        doc: """
+                        Also read the compiled modules in a second guest and return one
+                        `t:calls/0` per application, as `compile/2` does.
+                        """
+                      ],
+                      cache: [
+                        type: {:or, [{:in, [:per_user, false]}, :string]},
+                        default: :per_user,
+                        doc:
+                          "`:per_user`, `false`, or a private cache directory for compiled projects."
+                      ],
+                      package_dir: [
+                        type: :string,
+                        doc: """
+                        A directory of `<name>-<version>.tar` files, such as Hex's
+                        `~/.hex/packages/hexpm`, searched before `:packages`.
+                        """
+                      ],
+                      packages: [
+                        type: {:or, [{:in, [:per_user, false]}, :string]},
+                        default: :per_user,
+                        doc: """
+                        `:per_user`, `false`, or a private directory that keeps downloaded package
+                        tarballs by checksum.
+                        """
+                      ],
+                      download: [
+                        type: :boolean,
+                        default: true,
+                        doc: """
+                        Download locked packages missing from `:package_dir` and `:packages` from
+                        repo.hex.pm. With `false`, every package must be in one of them, so the build
+                        runs offline.
+                        """
+                      ],
+                      max_memory: [
+                        type: :pos_integer,
+                        default: 1024 * 1024 * 1024,
+                        doc: "Each disposable guest's linear memory cap in bytes."
+                      ],
+                      max_lifetime: [
+                        type: :pos_integer,
+                        default: 300_000,
+                        doc: "Each disposable guest's wall-clock limit in milliseconds."
+                      ],
+                      max_fuel: Keyword.fetch!(@limits, :max_fuel)
+                    ] ++ @out ++ @runtime
+                  )
+
   @compose_schema NimbleOptions.new!(@out ++ @runtime)
   @calls_schema NimbleOptions.new!(@limits ++ @runtime)
 
@@ -191,6 +245,59 @@ defmodule Kettlecorn.Source do
         path = Path.join(work, "request.json")
         File.write!(path, JSON.encode!(request))
         Runtime.tool(runtime, "compile", ["--request", path, "--output", bundle])
+      end)
+    end
+  end
+
+  @doc """
+  Builds the Mix project in `dir` for production with the runtime's Mix.
+  Reads `mix.exs`, `mix.lock` if present, and the files under `config/`,
+  `include/`, `lib/`, `priv/`, and `src/`. Projects with Hex dependencies
+  need a lockfile.
+
+  The project's and the packages' code runs only in the compiler guest, which has
+  no grants. The compiler checks `:package_dir`, then `:packages`. If downloads are
+  enabled, a separate guest fetches missing packages from repo.hex.pm. That guest
+  has HTTP access only to repo.hex.pm and runs no package code. Every package must
+  match its checksum in the lock. Mix generates each application's `.app` file. The
+  project's `config/config.exs` becomes the bundle's `sys.config`.
+
+  Returns `{:ok, %{dir: out, digest: digest, diagnostics: warnings, calls: calls}}`,
+  with `calls` a list with one entry per application, or nil unless `:calls` is
+  set; `{:error, {:compile, diagnostics}}` for compiler diagnostics, lock errors,
+  or missing or rejected packages. Other failures return `{:error, message}`.
+
+  #{NimbleOptions.docs(@project_schema)}
+  """
+  @spec compile_project(Path.t(), keyword()) ::
+          {:ok,
+           %{
+             dir: Path.t(),
+             digest: String.t(),
+             diagnostics: [diagnostic()],
+             calls: [calls()] | nil
+           }}
+          | {:error, {:compile, [diagnostic()]} | String.t()}
+  def compile_project(dir, opts) do
+    opts = Options.validate!(opts, @project_schema)
+
+    request = %{
+      project: Path.expand(dir),
+      max_memory: opts[:max_memory],
+      max_lifetime_ms: opts[:max_lifetime],
+      max_fuel: if(opts[:max_fuel] != :infinity, do: opts[:max_fuel]),
+      calls: opts[:calls],
+      cache: cache(opts[:cache]),
+      package_directory: opts[:package_dir] && Path.expand(opts[:package_dir]),
+      packages: cache(opts[:packages]),
+      download: opts[:download]
+    }
+
+    with {:ok, runtime} <- Runtime.find(opts) do
+      build(opts[:out], fn work, bundle ->
+        path = Path.join(work, "request.json")
+        File.write!(path, JSON.encode!(request))
+        Runtime.tool(runtime, "compile-project", ["--request", path, "--output", bundle])
       end)
     end
   end

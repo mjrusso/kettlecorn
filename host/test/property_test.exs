@@ -527,7 +527,9 @@ defmodule Kettlecorn.PropertyTest do
       one_of([
         integer(),
         string(:printable),
-        member_of([nil, true, "compiled", "failed", "composed", "inspected", "error", "warning"])
+        member_of(
+          ~w(compiled compiled_project failed composed inspected error warning) ++ [nil, true]
+        )
       ])
 
     tree(leaf, fn child ->

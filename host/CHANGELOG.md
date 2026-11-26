@@ -19,6 +19,8 @@
 * Combine existing bundles with `Kettlecorn.Source.compose/2`.
 * Set `calls: true` to report imports, literal function references, and
   selected instructions for each application.
+* [Compile a Mix project](guides/running-applications.md#compiling-mix-projects)
+  and its locked Hex packages in a guest with `Kettlecorn.Source.compile_project/2`.
 * [Reload a bundle's code](guides/running-applications.md#reloading-code)
   into a running VM with `Kettlecorn.reload/3`. Name processes in
   `:code_change` to run their `code_change/3` callbacks.

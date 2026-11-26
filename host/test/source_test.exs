@@ -103,4 +103,75 @@ defmodule Kettlecorn.SourceTest do
     assert message =~ "fuel"
     assert File.ls!(tmp) == []
   end
+
+  # A Hex tarball: an uncompressed tar of VERSION, metadata.config, and
+  # contents.tar.gz. The compiler reads only the contents.
+  defp hex_tarball(tmp, files) do
+    contents = tar(Path.join(tmp, "contents.tar.gz"), files, [:compressed])
+    tar(Path.join(tmp, "package.tar"), [{"VERSION", "3"}, {"contents.tar.gz", contents}], [])
+  end
+
+  defp tar(path, files, options) do
+    entries = for {name, data} <- files, do: {String.to_charlist(name), data}
+    :ok = :erl_tar.create(String.to_charlist(path), entries, options)
+    File.read!(path)
+  end
+
+  test "compiles a Mix project and the package its lock pins", %{tmp_dir: tmp} do
+    packages = Path.join(tmp, "packages")
+    File.mkdir_p!(packages)
+
+    tarball =
+      hex_tarball(tmp, [
+        {"mix.exs",
+         "defmodule Counting.MixProject do\n  use Mix.Project\n" <>
+           "  def project, do: [app: :counting, version: \"1.0.0\"]\nend\n"},
+        {"lib/counting.ex", "defmodule Counting do\n  def twice(n), do: n * 2\nend\n"}
+      ])
+
+    File.write!(Path.join(packages, "counting-1.0.0.tar"), tarball)
+    checksum = Base.encode16(:crypto.hash(:sha256, tarball), case: :lower)
+
+    project = Path.join(tmp, "project")
+    File.mkdir_p!(Path.join(project, "lib"))
+
+    File.write!(Path.join(project, "mix.exs"), """
+    defmodule Doubler.MixProject do
+      use Mix.Project
+      def project, do: [app: :doubler, version: "0.1.0", deps: [{:counting, "~> 1.0"}]]
+    end
+    """)
+
+    File.write!(Path.join(project, "mix.lock"), """
+    %{"counting": {:hex, :counting, "1.0.0", "#{checksum}", [:mix], [], "hexpm", "#{checksum}"}}
+    """)
+
+    File.write!(
+      Path.join(project, "lib/doubler.ex"),
+      "defmodule Doubler do\n  def run, do: Counting.twice(21)\nend\n"
+    )
+
+    options =
+      opts(tmp,
+        out: "bundle",
+        calls: true,
+        packages: false,
+        package_dir: packages,
+        download: false
+      )
+
+    assert {:ok, %{dir: dir, calls: calls}} = Source.compile_project(project, options)
+    assert Enum.map(calls, & &1.application) == ["counting", "doubler"]
+
+    {:ok, vm} = Kettlecorn.start_link(TestRuntime.opts(app: dir))
+    assert {:ok, %{"value" => 42}} = Kettlecorn.eval(vm, "Doubler.run()")
+    Kettlecorn.stop(vm)
+
+    File.rm!(Path.join(packages, "counting-1.0.0.tar"))
+
+    assert {:error, {:compile, [%{file: "mix.lock", message: message}]}} =
+             Source.compile_project(project, options)
+
+    assert message =~ "counting 1.0.0"
+  end
 end
