@@ -1,23 +1,27 @@
 defmodule Kettlecorn.ProjectCompiler do
   @moduledoc false
   # Compiles a Mix project and the Hex packages its lock pins with Mix, in the
-  # prod environment, and writes the build as a bundle: lib/<app>/{ebin,priv},
-  # app, and sys.config. The project's and the packages' code runs here.
+  # prod environment. In "packages" mode it compiles only the packages and writes each one's build
+  # directory to output/<app>. In "project" mode it copies the package builds in
+  # restore/ to Mix's build path, where Mix keeps those whose lock entry and
+  # Elixir version still match, compiles, and writes the build as a bundle in
+  # output/: lib/<app>/{ebin,priv}, app, and sys.config. The project's and the
+  # packages' code runs here.
 
   @workspace "/project"
   @sources @workspace <> "/src"
   @deps @workspace <> "/deps"
   @output @workspace <> "/output"
+  @restore @workspace <> "/restore"
 
   defmodule SCM do
     @moduledoc false
-    # Resolves a dependency without :path or :git to the package unpacked under
-    # /project/deps. Dependencies that are absent, such as test-only ones, are
-    # reported unavailable when Mix needs them.
+    # Treat staged Hex packages as fetchable so Mix can reuse dependency builds
+    # when their recorded Elixir version, SCM, and lock entry match.
     @behaviour Mix.SCM
 
     @impl true
-    def fetchable?, do: false
+    def fetchable?, do: true
     @impl true
     def format(_opts), do: "Hex package"
     @impl true
@@ -48,7 +52,9 @@ defmodule Kettlecorn.ProjectCompiler do
     {:ok, _apps} = Application.ensure_all_started(:elixir)
 
     %{"packages" => packages} =
-      @workspace |> Path.join("request.json") |> File.read!() |> JSON.decode!()
+      request = @workspace |> Path.join("request.json") |> File.read!() |> JSON.decode!()
+
+    mode = Map.get(request, "mode", "project")
 
     Enum.each(packages, &unpack/1)
 
@@ -61,9 +67,9 @@ defmodule Kettlecorn.ProjectCompiler do
     File.cd!(@sources)
 
     report =
-      case compile() do
+      case compile(mode) do
         {:ok, diagnostics} ->
-          write_bundle()
+          write(mode)
           %{ok: true, diagnostics: diagnostics}
 
         {:error, diagnostics} ->
@@ -86,19 +92,31 @@ defmodule Kettlecorn.ProjectCompiler do
       :erl_tar.extract({:binary, contents}, [:compressed, cwd: String.to_charlist(destination)])
   end
 
-  defp compile do
+  defp compile(mode) do
     Mix.start()
     Mix.SCM.append(SCM)
     Code.compile_file("mix.exs")
     Mix.Task.run("loadconfig")
 
-    case Mix.Task.run("compile", ["--no-protocol-consolidation", "--return-errors"]) do
-      {:error, diagnostics} -> {:error, Enum.map(diagnostics, &diagnostic/1)}
-      {_status, diagnostics} -> {:ok, Enum.map(diagnostics, &diagnostic/1)}
+    case mode do
+      "packages" ->
+        Mix.Task.run("deps.loadpaths")
+        {:ok, []}
+
+      "project" ->
+        restore()
+        project()
     end
   rescue
     error ->
       {:error, [Kettlecorn.Compiler.diagnostic(:error, nil, nil, Exception.message(error))]}
+  end
+
+  defp project do
+    case Mix.Task.run("compile", ["--no-protocol-consolidation", "--return-errors"]) do
+      {:error, diagnostics} -> {:error, Enum.map(diagnostics, &diagnostic/1)}
+      {_status, diagnostics} -> {:ok, Enum.map(diagnostics, &diagnostic/1)}
+    end
   end
 
   defp diagnostic(%{severity: severity, file: file, position: position, message: message}) do
@@ -106,17 +124,44 @@ defmodule Kettlecorn.ProjectCompiler do
     Kettlecorn.Compiler.diagnostic(severity, file, position, message, @sources)
   end
 
-  defp write_bundle do
-    for ebin <- Path.wildcard(Path.join(Mix.Project.build_path(), "lib/*/ebin")) do
-      app_dir = Path.dirname(ebin)
-      app = Path.join([@output, "lib", Path.basename(app_dir)])
-      copy(ebin, Path.join(app, "ebin"))
-      priv = Path.join(app_dir, "priv")
-      if File.dir?(priv), do: copy(priv, Path.join(app, "priv"))
+  # Mix checks its build path for dependency manifests before compiling packages.
+  defp restore do
+    lib = Path.join(Mix.Project.build_path(), "lib")
+
+    apps = if File.dir?(@restore), do: File.ls!(@restore), else: []
+    for app <- apps, do: copy(Path.join(@restore, app), Path.join(lib, app))
+  end
+
+  defp write("packages") do
+    File.mkdir_p!(@output)
+
+    for {app, dir} <- built(Map.keys(Mix.Project.deps_paths())),
+        do: copy(dir, Path.join(@output, app))
+  end
+
+  defp write("project") do
+    project = Mix.Project.config()[:app]
+
+    for {app, dir} <- built([project | Map.keys(Mix.Project.deps_paths())]) do
+      copy(Path.join(dir, "ebin"), Path.join([@output, "lib", app, "ebin"]))
+      priv = Path.join(dir, "priv")
+      if File.dir?(priv), do: copy(priv, Path.join([@output, "lib", app, "priv"]))
     end
 
-    File.write!(Path.join(@output, "app"), Atom.to_string(Mix.Project.config()[:app]))
+    File.write!(Path.join(@output, "app"), Atom.to_string(project))
     File.write!(Path.join(@output, "sys.config"), sys_config())
+  end
+
+  # The build directories of `apps` that have an ebin. A restored build of a
+  # package the project no longer uses is left out.
+  defp built(apps) do
+    lib = Path.join(Mix.Project.build_path(), "lib")
+
+    for app <- apps,
+        app = Atom.to_string(app),
+        dir = Path.join(lib, app),
+        File.dir?(Path.join(dir, "ebin")),
+        do: {app, dir}
   end
 
   # Mix links priv into the build; copy the files the links point to.
