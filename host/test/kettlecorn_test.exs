@@ -690,6 +690,15 @@ defmodule KettlecornTest do
       assert {:error, :noproc} = Kettlecorn.send(vm, :nobody, :ok)
       # The guest decodes host payloads with [:safe]: no new atoms.
       assert {:error, :bad_payload} = Kettlecorn.send(vm, :echo, :an_atom_the_guest_lacks_xyz)
+      # The safe decoder would accept this export fun, so the host refuses it.
+      assert_raise ArgumentError, ~r/functions/, fn ->
+        Kettlecorn.send(vm, :echo, %{run: {&Code.eval_string/1}})
+      end
+
+      assert_raise ArgumentError, ~r/functions/, fn ->
+        Kettlecorn.eval(vm, "f", binding: %{f: &Code.eval_string/1})
+      end
+
       # The guest pid is only a handle for addressing the guest again.
       assert {:error, :noproc} = Kettlecorn.send(vm, guest_pid, :ok)
     end

@@ -42,7 +42,9 @@ defmodule Kettlecorn do
 
   Payloads sent to the guest must contain only atoms already loaded there;
   its safe decoder rejects unknown atoms. Use strings for application data
-  whose labels are not part of the guest code.
+  whose labels are not part of the guest code. Payloads, including eval
+  bindings and host-call replies, cannot contain functions: sending one raises
+  `ArgumentError`, and a handler that returns one replies with an error.
 
   Options are keyword lists with unique keys. Unknown keys and invalid
   option values raise `ArgumentError`.

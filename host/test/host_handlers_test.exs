@@ -31,6 +31,9 @@ defmodule Kettlecorn.HostHandlersTest do
 
     def handle_host_call("invalid", _args, _from, state), do: {:reply, :invalid, state}
 
+    def handle_host_call("fun", _args, _from, state),
+      do: {:reply, {:ok, [&Code.eval_string/1]}, state}
+
     def handle_host_call("huge", _args, _from, state),
       do: {:reply, {:ok, :binary.copy("x", Kettlecorn.Protocol.max_input_size())}, state}
 
@@ -211,8 +214,14 @@ defmodule Kettlecorn.HostHandlersTest do
 
     log =
       capture_log(fn ->
-        assert value(vm, ~S|{Kettlecorn.Host.call("invalid"), Kettlecorn.Host.call("huge")}|) ==
-                 {{:error, "invalid host function result"}, {:error, "host reply too large"}}
+        assert value(
+                 vm,
+                 ~S|for name <- ["invalid", "fun", "huge"], do: Kettlecorn.Host.call(name)|
+               ) == [
+                 {:error, "invalid host function result"},
+                 {:error, "invalid host function result"},
+                 {:error, "host reply too large"}
+               ]
       end)
 
     assert log =~ ":invalid"

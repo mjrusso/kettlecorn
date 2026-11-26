@@ -50,15 +50,19 @@ defmodule Kettlecorn.VM.HostCalls do
           result
 
         other ->
-          Logger.error("kettlecorn: invalid host call result#{for_name(name)}: #{inspect(other)}")
-          {:error, "invalid host function result"}
+          invalid(other, name)
       end
 
-    try do
-      Protocol.prepare_reply(token, result)
-    rescue
-      ArgumentError -> Protocol.prepare_reply(token, {:error, "host reply too large"})
+    case Protocol.encode_reply(token, result) do
+      {:ok, frame} -> frame
+      {:error, :function} -> Protocol.prepare_reply(token, invalid(result, name))
+      {:error, :too_large} -> Protocol.prepare_reply(token, {:error, "host reply too large"})
     end
+  end
+
+  defp invalid(result, name) do
+    Logger.error("kettlecorn: invalid host call result#{for_name(name)}: #{inspect(result)}")
+    {:error, "invalid host function result"}
   end
 
   defp for_name(nil), do: ""

@@ -126,9 +126,28 @@ defmodule Kettlecorn.Protocol do
   end
 
   defp prepare(kind, name, payload) do
-    etf = :erlang.term_to_binary(payload)
-    check_size!(10 + byte_size(name) + byte_size(etf))
-    {kind, name, etf}
+    case encode_payload(kind, name, payload) do
+      {:ok, frame} ->
+        frame
+
+      {:error, :function} ->
+        raise ArgumentError, "payloads sent to the guest cannot contain functions"
+
+      {:error, :too_large} ->
+        raise ArgumentError, "host frames cannot exceed 64 MiB"
+    end
+  end
+
+  defp encode_payload(kind, name, payload) do
+    if contains_fun?(payload) do
+      {:error, :function}
+    else
+      etf = :erlang.term_to_binary(payload)
+
+      if 10 + byte_size(name) + byte_size(etf) <= @max_input,
+        do: {:ok, {kind, name, etf}},
+        else: {:error, :too_large}
+    end
   end
 
   def send_frame(id, {kind, name, etf}),
@@ -151,6 +170,19 @@ defmodule Kettlecorn.Protocol do
     do: prepare(@target_pid, reply_to, result)
 
   def prepare_reply(_reply_to, _result), do: raise(ArgumentError, "reply_to must be a binary")
+
+  def encode_reply(reply_to, result) when is_binary(reply_to),
+    do: encode_payload(@target_pid, reply_to, result)
+
+  # The guest's safe decoder accepts export funs of its own modules, which would
+  # let host data carry a callable such as &Code.eval_string/1.
+  defp contains_fun?(term) when is_function(term), do: true
+  defp contains_fun?(term) when is_tuple(term), do: term |> Tuple.to_list() |> contains_fun?()
+  # :maps.to_list/1 reads a struct's fields, as ETF encodes them, without its
+  # Enumerable implementation.
+  defp contains_fun?(term) when is_map(term), do: term |> :maps.to_list() |> contains_fun?()
+  defp contains_fun?([head | tail]), do: contains_fun?(head) or contains_fun?(tail)
+  defp contains_fun?(_term), do: false
 
   def stdin_frame(data) do
     check_size!(1 + :erlang.iolist_size(data))

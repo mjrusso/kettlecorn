@@ -6,6 +6,7 @@ defmodule Kettlecorn.PropertyTest do
   use ExUnitProperties
 
   alias Kettlecorn.{ETF, Pid, Protocol}
+  alias Kettlecorn.VM.HostCalls
 
   # Loading a module creates atoms: load everything the decoders (and these
   # properties) can touch before measuring the atom table.
@@ -434,6 +435,37 @@ defmodule Kettlecorn.PropertyTest do
                   "request" => request,
                   "proxy_timeout_ms" => timeout
                 }}
+    end
+  end
+
+  defmodule Fields do
+    @moduledoc false
+    defstruct [:value]
+  end
+
+  # A plain struct has no Enumerable implementation, and enumerating a range or
+  # a stream shows other values than the fields ETF encodes.
+  property "payloads and host-call replies keep structs, and refuse functions anywhere" do
+    check all(data <- plain_term()) do
+      fun = fn value -> value end
+      payload = [%Fields{value: data}, MapSet.new([data]), 1..(2 ** 40)]
+
+      {_kind, _name, etf} = Protocol.prepare("echo", payload)
+      assert :erlang.binary_to_term(etf) == payload
+
+      {_kind, _name, etf} = HostCalls.prepare("reply", {:ok, payload}, nil)
+      assert :erlang.binary_to_term(etf) == {:ok, payload}
+
+      for nested <- [
+            %Fields{value: [data, fun]},
+            %{fun => data},
+            {data, %{data => [fun]}},
+            Stream.map([data], fun)
+          ] do
+        assert_raise ArgumentError, ~r/functions/, fn ->
+          Protocol.prepare("echo", [data, nested])
+        end
+      end
     end
   end
 
