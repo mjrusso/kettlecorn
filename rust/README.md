@@ -312,6 +312,7 @@ the limit, `evaluation.result` holds an error with kind `reductions`.
 | [Hello World](https://github.com/mjrusso/kettlecorn/tree/main/examples/rust/hello-world) | Basic VM startup, evaluation, and shutdown |
 | [Device Monitor](https://github.com/mjrusso/kettlecorn/tree/main/examples/rust/device-monitor) | Stateful Elixir plugins, guest GenServer calls, and async Rust callbacks |
 | [Curve Plugins](https://github.com/mjrusso/kettlecorn/tree/main/examples/rust/curve-plugins) | Mix projects with Hex packages compiled with `Runtime::compile_project` and checked against an allowlist |
+| [Escape Attempts](https://github.com/mjrusso/kettlecorn/tree/main/examples/rust/escape-attempts) | Filesystem, network, and execution limits during compilation and at runtime |
 | [Pulse Field](https://github.com/mjrusso/kettlecorn/tree/main/examples/rust/pulse-field) | A native graphical application driven by Elixir scripts |
 
 See [example instructions](https://github.com/mjrusso/kettlecorn/blob/main/examples/README.md#rust-projects)

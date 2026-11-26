@@ -80,6 +80,10 @@ device-monitor:
 curve-plugins +args:
     @{{runtime}} && cargo run --quiet --locked --manifest-path examples/rust/curve-plugins/Cargo.toml --target-dir rust/target -- "$KETTLECORN_RUNTIME" {{args}}
 
+# Compile and run Mix projects that try to escape the sandbox, and report each outcome.
+escape-attempts:
+    @{{runtime}} && cargo run --quiet --locked --manifest-path examples/rust/escape-attempts/Cargo.toml --target-dir rust/target -- "$KETTLECORN_RUNTIME"
+
 # Open Pulse Field with a preset or an Elixir script path.
 pulse-field setup="cover":
     #!/usr/bin/env bash

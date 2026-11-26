@@ -523,6 +523,55 @@ A plugin defines `Plugin.schema/0`, which returns a Zoi map schema with string
 keys, and `Plugin.draw/1`, which returns `{:ok, svg}` or Zoi's
 `{:error, errors}`.
 
+### Escape attempts
+
+[Escape attempts](rust/escape-attempts/) compiles and runs
+[Mix projects](rust/escape-attempts/attempts/) that try to get out of the
+sandbox, and prints what happened to each one. It exits with a nonzero status
+if an outcome differs from the expected one, and the `rust-escape-attempts`
+flake check runs it.
+
+```sh
+just escape-attempts
+```
+
+```text
+compile_host_files   compile  returned: {{:error, :enoent}, {:error, :enoent}}
+compile_network      compile  returned: {:error, :nxdomain}
+compile_forever      compile  stopped: guest execution failed: project compiler VM exceeded its lifetime
+compile_memory       compile  stopped: guest execution failed: project compiler VM stopped before completing: Exited { code: 1 }
+replace_enum         compile  failed: module Elixir.Enum in replace_enum belongs to runtime application elixir
+runtime_application  compile  failed: bundle replaces runtime application stdlib
+mix_exs_command      compile  failed: Erlang error: :enoent
+eval_string          check    refused: Code.eval_string/1 [2]
+dynamic_call         check    refused: elixir_erl_pass.parens_map_field/2 [3], apply_last [3]
+literal_fun          check    refused: Code.eval_string/1 [3]
+message_code_server  check    refused: erlang.self/0 [3], erlang.send/2 [3]
+run_network          run      returned: {:error, :nxdomain}
+run_host_files       run      returned: {{:error, :enoent}, {:ok, [...]}}
+run_forever          run      raised: timeout: evaluation timed out
+```
+
+The attempts in the compile phase run while the compiler guest builds the
+project. Code in module bodies tries to read host files and open a socket.
+The guest sees only its own root, and DNS fails without the network grant.
+The launcher stops the guest when its time limit expires or it runs out of
+memory. A project that defines `Enum`, or names its application
+`stdlib`, compiles, and then the host refuses the bundle. A `mix.exs` that
+starts a host program fails because the guest has no ports.
+
+The check-phase projects compile. The allowlist permits only the generated
+`module_info` helpers. The check reports other imports, literal function
+references, and selected instructions with their source lines. The output shows
+a call to `Code.eval_string/1`, a dynamic call
+(`module.start()` compiles to `apply_last`), a reference to
+`&Code.eval_string/1` kept to call later, and a message to `:code_server`.
+
+The run phase starts VMs with no grants and skips the allowlist. The
+guest cannot use the network or read host files, and a long evaluation
+times out. The omitted list in `run_host_files` contains the entries in the
+guest's root directory.
+
 ### Pulse Field
 
 [Pulse Field](rust/pulse-field/) visualizes BEAM workers moving around a grid

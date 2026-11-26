@@ -166,6 +166,7 @@ show how to supply time and randomness from the host.
 | [Hello World](examples/README.md#hello-world) | Start a VM, evaluate Elixir, and shut down |
 | [Device Monitor](examples/README.md#device-monitor) | Stateful Elixir plugins, guest GenServer calls, and async Rust callbacks |
 | [Curve Plugins](examples/README.md#curve-plugins) | Mix projects with Hex packages compiled in the sandbox and checked against an allowlist before they run |
+| [Escape Attempts](examples/README.md#escape-attempts) | Code that tries to leave the sandbox while compiling and running, and what stops it |
 | [Pulse Field](examples/README.md#pulse-field) | A graphical view of BEAM processes and messages, with Elixir scripts that reload on save |
 
 ## Documentation
