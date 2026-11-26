@@ -2,6 +2,7 @@
 # launch/*-args: one argument per line; launch/env: NAME=value per line.
 # launch/module and http-module select the emulator for each HTTP grant.
 # launch/engine-version records the embedded Wasmtime version.
+# launch/libraries lists the applications in root/lib that bundles may replace.
 # Each VM must run on a private, writable copy of root/.
 { lib, stdenvNoCC, jq, wasm-tools, elixir, otp, guestDeps, licenseSources, manifest, launcher }:
 let
@@ -108,6 +109,7 @@ stdenvNoCC.mkDerivation {
     for dir in $out/root/lib/*/; do
       printf '%s\n' -pa "/lib/$(basename "$dir")/ebin" >> $out/launch/init-args
     done
+    for dir in ${guestDeps}/*/; do basename "$dir"; done > $out/launch/libraries
 
     ${lib.concatStrings (lib.mapAttrsToList (name: srcs: ''
       mkdir -p $out/licenses/${name}
