@@ -31,6 +31,23 @@ defmodule Kettlecorn.Sandbox do
                       instructions). Exhaustion stops the guest with `{:vm_down, :out_of_fuel}`.
                       """
                     ],
+                    filesystem: [
+                      type:
+                        {:or,
+                         [
+                           {:in, [:read_write, :read_only]},
+                           {:keyword_list,
+                            writable_dirs: [type: {:list, :string}, required: true]}
+                         ]},
+                      default: :read_write,
+                      doc: """
+                      Guest access to the private root mounted at `/`. Use `:read_only` for
+                      strict read-only access or `[writable_dirs: ["/tmp"]]` for read-only
+                      access with disposable scratch directories. `[writable_dirs: []]`
+                      is equivalent to `:read_only`. Each scratch path must be absolute
+                      and missing or empty after staging.
+                      """
+                    ],
                     network: [
                       type: @grant,
                       type_doc: "`boolean()` or `[allow: rules]`",
@@ -197,6 +214,7 @@ defmodule Kettlecorn.Sandbox do
           max_memory: pos_integer(),
           max_lifetime: pos_integer() | :infinity,
           max_fuel: pos_integer() | :infinity,
+          filesystem: :read_write | :read_only | [writable_dirs: [String.t()]],
           network: grant(),
           http: grant(),
           cacerts: [:public_key.der_encoded()],

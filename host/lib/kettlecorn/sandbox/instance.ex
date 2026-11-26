@@ -111,6 +111,7 @@ defmodule Kettlecorn.Sandbox.Instance do
       ],
       timeout,
       fuel,
+      filesystem_args(s.filesystem),
       grant_args(s.network, "--network"),
       grant_args(s.http, "--http"),
       if(s.compile_cache, do: [], else: ["--no-cache"]),
@@ -122,6 +123,12 @@ defmodule Kettlecorn.Sandbox.Instance do
       Enum.flat_map(s.emulator_flags, fn flag -> ["--emulator-arg", flag] end)
     ])
   end
+
+  defp filesystem_args(:read_write), do: []
+  defp filesystem_args(:read_only), do: ["--read-only"]
+
+  defp filesystem_args(writable_dirs: dirs),
+    do: ["--read-only" | Enum.flat_map(dirs, &["--writable-dir", &1])]
 
   # The launcher parses and checks the rules.
   defp grant_args(false, _flag), do: []

@@ -21,13 +21,20 @@ defmodule Kettlecorn.AppsTest do
     assert {:ok, 11} = Kettlecorn.call(vm, :counter, :value)
   end
 
-  test "a cooked app with a Hex dependency" do
-    vm = start_vm(app: example("csv_stats"))
+  test "a cooked app reads its data file with a read-only root" do
+    vm = start_vm(app: example("csv_stats"), filesystem: [writable_dirs: ["/tmp"]])
 
     assert {:ok, %{"value" => [{"east", 948.0} | _], "output" => output}} =
              Kettlecorn.eval(vm, "CsvStats.report(); CsvStats.by_region()")
 
     assert output =~ "Revenue by region (EUR):"
+
+    assert {:ok, %{"value" => "scratch"}} =
+             Kettlecorn.eval(vm, """
+             {:error, _} = File.write("/app/new", "new")
+             File.write!("/tmp/output", "scratch")
+             File.read!("/tmp/output")
+             """)
   end
 
   test "a cooked Lua interpreter transforms orders and retains script state" do
