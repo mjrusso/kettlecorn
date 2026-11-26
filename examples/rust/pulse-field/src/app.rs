@@ -4,13 +4,15 @@ use crate::emitters::{Emitters, Pattern};
 use crate::garden::{Cell, Direction, Frame, Garden};
 use anyhow::Result;
 use eframe::egui::{self, Align, Color32, Key, Layout, RichText, Stroke, Ui, Vec2};
-use kettlecorn::{Runtime, Value};
+use kettlecorn::{Reloaded, Runtime, Value};
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::mpsc as async_mpsc;
 
 const FRAME_INTERVAL: Duration = Duration::from_millis(80);
+const WATCH_INTERVAL: Duration = Duration::from_millis(250);
 const WORKSPACE: Color32 = Color32::from_rgb(17, 23, 31);
 const CHROME: Color32 = Color32::from_rgb(23, 31, 41);
 const DIVIDER: Color32 = Color32::from_rgb(52, 66, 80);
@@ -21,12 +23,15 @@ const ACCENT: Color32 = Color32::from_rgb(255, 223, 167);
 const ERROR: Color32 = Color32::from_rgb(255, 156, 141);
 
 enum Request {
+    Restart,
     Reload,
     Frame(Value),
 }
 
 enum Response {
     Loaded,
+    Reloaded(Reloaded),
+    ReloadFailed(String),
     Frame(Frame),
     Error(String),
 }
@@ -50,7 +55,7 @@ impl Worker {
                     let mut bot: Option<Bot> = None;
                     while let Some(request) = commands.recv().await {
                         let response = match request {
-                            Request::Reload => {
+                            Request::Restart => {
                                 if let Some(previous) = bot.take() {
                                     let _ = previous.shutdown().await;
                                 }
@@ -59,6 +64,13 @@ impl Worker {
                                     Response::Loaded
                                 })
                             }
+                            Request::Reload => match &bot {
+                                Some(bot) => Ok(match bot.reload(&runtime, &script).await {
+                                    Ok(reloaded) => Response::Reloaded(reloaded),
+                                    Err(error) => Response::ReloadFailed(format!("{error:#}")),
+                                }),
+                                None => Err(anyhow::anyhow!("load an Elixir bot first")),
+                            },
                             Request::Frame(view) => match &bot {
                                 Some(bot) => bot.frame(view).await.map(Response::Frame),
                                 None => Err(anyhow::anyhow!("load an Elixir bot first")),
@@ -100,13 +112,59 @@ impl Drop for Worker {
 
 enum State {
     Loading,
+    Reloading,
     Ready,
     Drawing,
     Failed(String),
 }
 
+enum Notice {
+    Reloaded(String),
+    ReloadFailed(String),
+}
+
+struct Watch {
+    path: PathBuf,
+    modified: Option<SystemTime>,
+    next_check: Instant,
+}
+
+impl Watch {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            modified: modified(&path),
+            path,
+            next_check: Instant::now() + WATCH_INTERVAL,
+        }
+    }
+
+    fn changed(&mut self, context: &egui::Context) -> bool {
+        context.request_repaint_after(WATCH_INTERVAL);
+        let now = Instant::now();
+        if now < self.next_check {
+            return false;
+        }
+        self.next_check = now + WATCH_INTERVAL;
+        let modified = modified(&self.path);
+        if modified == self.modified {
+            return false;
+        }
+        self.modified = modified;
+        true
+    }
+}
+
+fn modified(path: &std::path::Path) -> Option<SystemTime> {
+    std::fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+}
+
 pub struct App {
     worker: Worker,
+    watch: Option<Watch>,
+    pending_reload: bool,
+    notice: Option<Notice>,
     garden: Garden,
     state: State,
     playing: bool,
@@ -137,11 +195,15 @@ impl App {
         visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT);
         cc.egui_ctx.set_visuals(visuals);
         let filename = script.filename().to_string_lossy().into_owned();
+        let watch = script.path().map(|path| Watch::new(path.to_owned()));
         let worker = Worker::spawn(cc.egui_ctx.clone(), runtime, script)?;
         let mut garden = Garden::new();
         garden.emitters = emitters;
         let mut app = Self {
             worker,
+            watch,
+            pending_reload: false,
+            notice: None,
             garden,
             state: State::Ready,
             playing: true,
@@ -153,13 +215,14 @@ impl App {
             direction: Direction::EAST,
             count: 16,
         };
-        app.reload();
+        app.restart();
         Ok(app)
     }
 
     fn request(&mut self, request: Request) {
         let state = match &request {
-            Request::Reload => State::Loading,
+            Request::Restart => State::Loading,
+            Request::Reload => State::Reloading,
             Request::Frame(_) => State::Drawing,
         };
         self.state = if self.worker.send(request) {
@@ -169,13 +232,24 @@ impl App {
         };
     }
 
-    fn reload(&mut self) {
+    fn restart(&mut self) {
+        self.pending_reload = false;
+        self.notice = None;
         self.playing = true;
         self.linked_processes = None;
         let emitters = self.garden.emitters;
         self.garden = Garden::new();
         self.garden.emitters = emitters;
-        self.request(Request::Reload);
+        self.request(Request::Restart);
+    }
+
+    fn reload(&mut self) {
+        self.pending_reload = false;
+        if matches!(self.state, State::Failed(_)) {
+            self.restart();
+        } else {
+            self.request(Request::Reload);
+        }
     }
 
     fn step(&mut self) {
@@ -189,6 +263,23 @@ impl App {
     fn update(&mut self, context: &egui::Context) {
         match self.worker.responses.try_recv() {
             Ok(Response::Loaded) => self.state = State::Ready,
+            Ok(Response::Reloaded(reloaded)) => {
+                let modules: Vec<_> = reloaded
+                    .loaded
+                    .iter()
+                    .map(|module| module.strip_prefix("Elixir.").unwrap_or(module))
+                    .collect();
+                self.notice = Some(Notice::Reloaded(if modules.is_empty() {
+                    "No changes to reload".into()
+                } else {
+                    format!("Reloaded {}", modules.join(", "))
+                }));
+                self.state = State::Ready;
+            }
+            Ok(Response::ReloadFailed(message)) => {
+                self.notice = Some(Notice::ReloadFailed(message));
+                self.state = State::Ready;
+            }
             Ok(Response::Frame(frame)) => {
                 self.linked_processes = Some(frame.linked_processes);
                 self.garden.apply(frame);
@@ -204,14 +295,21 @@ impl App {
             Err(mpsc::TryRecvError::Empty) => {}
         }
 
-        let (toggle, step, reload, toggle_controls) = context.input_mut(|keys| {
+        let (toggle, step, restart, reload, toggle_controls) = context.input_mut(|keys| {
             (
                 keys.consume_key(egui::Modifiers::NONE, Key::Space),
                 keys.consume_key(egui::Modifiers::NONE, Key::ArrowRight),
+                keys.consume_key(egui::Modifiers::SHIFT, Key::R),
                 keys.consume_key(egui::Modifiers::NONE, Key::R),
                 keys.consume_key(egui::Modifiers::NONE, Key::H),
             )
         });
+        let saved = self
+            .watch
+            .as_mut()
+            .is_some_and(|watch| watch.changed(context));
+        // A reload waits for the frame in flight, so it is remembered until then.
+        self.pending_reload |= reload || saved;
         if toggle && self.can_play() {
             self.playing = !self.playing;
         }
@@ -219,7 +317,9 @@ impl App {
             self.playing = false;
             self.step();
         }
-        if reload && self.can_reload() {
+        if restart && self.can_reload() {
+            self.restart();
+        } else if self.pending_reload && self.can_reload() {
             self.reload();
         }
         if toggle_controls {
@@ -289,8 +389,15 @@ impl App {
                     ui.ctx().request_repaint();
                 }
                 if ui
+                    .add_enabled(self.can_reload(), egui::Button::new("Restart"))
+                    .on_hover_text("Shift+R to restart the script in a fresh VM")
+                    .clicked()
+                {
+                    self.restart();
+                }
+                if ui
                     .add_enabled(self.can_reload(), egui::Button::new("Reload script"))
-                    .on_hover_text("R to reload in a fresh VM")
+                    .on_hover_text("R to load the script's changes into the running VM")
                     .clicked()
                 {
                     self.reload();
@@ -308,6 +415,7 @@ impl App {
         ui.horizontal(|ui| {
             let (status, color) = match &self.state {
                 State::Loading => ("Loading Elixir", MUTED),
+                State::Reloading => ("Reloading", MUTED),
                 State::Failed(_) => ("Error", ERROR),
                 _ if self.playing => ("Running", TEXT),
                 _ => ("Paused", ACCENT),
@@ -325,6 +433,17 @@ impl App {
                 ui.separator();
                 ui.label(RichText::new(format!("{count} linked OTP processes")).color(MUTED));
             }
+            match &self.notice {
+                Some(Notice::Reloaded(message)) => {
+                    ui.separator();
+                    ui.label(RichText::new(message).color(ACCENT));
+                }
+                Some(Notice::ReloadFailed(_)) => {
+                    ui.separator();
+                    ui.label(RichText::new("Reload failed").color(ERROR));
+                }
+                None => {}
+            }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(
@@ -340,13 +459,15 @@ impl App {
         ui.spacing_mut().item_spacing.y = 8.0;
         ui.spacing_mut().interact_size.y = 26.0;
 
-        if let State::Failed(message) = &self.state {
-            egui::CollapsingHeader::new(RichText::new("Error details").color(ERROR)).show(
-                ui,
-                |ui| {
-                    ui.label(RichText::new(message).monospace());
-                },
-            );
+        let error = match (&self.state, &self.notice) {
+            (State::Failed(message), _) => Some(("Error details", message)),
+            (_, Some(Notice::ReloadFailed(message))) => Some(("Reload error", message)),
+            _ => None,
+        };
+        if let Some((title, message)) = error {
+            egui::CollapsingHeader::new(RichText::new(title).color(ERROR)).show(ui, |ui| {
+                ui.label(RichText::new(message).monospace());
+            });
             ui.separator();
         }
 

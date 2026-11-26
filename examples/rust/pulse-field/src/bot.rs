@@ -3,13 +3,17 @@ use crate::garden::{
     SIZE, within_board,
 };
 use anyhow::{Context, Result, bail, ensure};
-use kettlecorn::{EvalOptions, Runtime, Value, Vm, VmOptions};
+use kettlecorn::{
+    ApplicationBundle, ApplicationSpec, CompileOptions, CompileOutcome, CompileRequest,
+    EvalOptions, ReloadOptions, Reloaded, Runtime, Value, Vm, VmOptions,
+};
 use std::ffi::OsStr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 const FRAME_TIMEOUT: Duration = Duration::from_millis(500);
+const SESSION: &str = "Elixir.PulseField.Session";
 
 pub enum Script {
     Embedded {
@@ -26,56 +30,88 @@ impl Script {
             Self::File(path) => path.file_name().unwrap_or(path.as_os_str()),
         }
     }
+
+    pub fn path(&self) -> Option<&Path> {
+        match self {
+            Self::Embedded { .. } => None,
+            Self::File(path) => Some(path),
+        }
+    }
+
+    fn source(&self) -> Result<String> {
+        match self {
+            Self::Embedded { source, .. } => Ok((*source).to_owned()),
+            Self::File(path) => std::fs::read_to_string(path)
+                .with_context(|| format!("read bot {}", path.display())),
+        }
+    }
 }
 
-pub struct Bot(Vm);
+/// A VM running the bot script and `PulseField.Session`, compiled into one
+/// application.
+pub struct Bot {
+    vm: Vm,
+    _bundle: ApplicationBundle,
+}
 
 impl Bot {
     pub async fn load(runtime: &Runtime, script: &Script) -> Result<Self> {
-        let (source, filename) = match script {
-            Script::Embedded { filename, source } => (Value::from(*source), Value::from(*filename)),
-            Script::File(path) => {
-                let source = std::fs::read_to_string(path)
-                    .with_context(|| format!("read bot {}", path.display()))?;
-                (
-                    Value::from(source),
-                    Value::from(path.to_string_lossy().into_owned()),
-                )
-            }
-        };
-        let bot = Self(runtime.start(VmOptions::default()).await?);
-        let setup = Value::Tuple(vec![
-            source,
-            filename,
-            map([
-                ("size", Value::from(SIZE)),
-                ("center", pair((SIZE / 2, SIZE / 2))),
-            ]),
+        let bundle = compile(runtime, script).await?;
+        let mut options = VmOptions::default();
+        options.app_dir = Some(bundle.path().into());
+        let vm = runtime.start(options).await?;
+        let board = map([
+            ("size", Value::from(SIZE)),
+            ("center", pair((SIZE / 2, SIZE / 2))),
         ]);
         let mut options = EvalOptions {
             timeout: LOAD_TIMEOUT,
             ..Default::default()
         };
-        options.binding.insert("setup".into(), setup);
-        let loaded = async {
-            let evaluation = bot.0.eval(include_str!("session.exs"), options).await?;
+        options.binding.insert("board".into(), board);
+        let started = async {
+            let evaluation = vm
+                .eval("{:ok, _} = PulseField.Session.start(board)", options)
+                .await?;
             eprint!("{}", evaluation.output);
             evaluation.result?;
             Ok::<(), anyhow::Error>(())
         }
         .await;
-        if let Err(error) = loaded {
-            let _ = bot.shutdown().await;
-            return Err(error.context("load bot"));
+        if let Err(error) = started {
+            let _ = vm.shutdown().await;
+            return Err(error.context("start bot"));
         }
-        Ok(bot)
+        Ok(Self {
+            vm,
+            _bundle: bundle,
+        })
+    }
+
+    /// Recompiles the script and asks the running session to migrate its state
+    /// when modules change.
+    pub async fn reload(&self, runtime: &Runtime, script: &Script) -> Result<Reloaded> {
+        let bundle = compile(runtime, script).await?;
+        let options = ReloadOptions {
+            code_change: vec![SESSION.into()],
+            ..ReloadOptions::default()
+        };
+        match self.vm.reload(bundle.path(), options).await {
+            Err(kettlecorn::Error::Reload { reason, names }) if reason == "old_code_in_use" => {
+                bail!(
+                    "processes still run the previous version of {}; restart with Shift+R",
+                    names.join(", ")
+                )
+            }
+            reloaded => Ok(reloaded?),
+        }
     }
 
     pub async fn frame(&self, view: Value) -> Result<Frame> {
         let reply = self
-            .0
+            .vm
             .call_with_timeout(
-                "Elixir.PulseField.Session",
+                SESSION,
                 Value::Tuple(vec![Value::atom("frame"), view]),
                 FRAME_TIMEOUT,
             )
@@ -89,7 +125,46 @@ impl Bot {
     }
 
     pub async fn shutdown(self) -> Result<()> {
-        Ok(self.0.shutdown().await.result?)
+        Ok(self.vm.shutdown().await.result?)
+    }
+}
+
+async fn compile(runtime: &Runtime, script: &Script) -> Result<ApplicationBundle> {
+    let name = Path::new(script.filename())
+        .file_stem()
+        .unwrap_or(OsStr::new("bot"))
+        .to_string_lossy();
+    let request = CompileRequest {
+        application: ApplicationSpec {
+            name: "pulse_field_bot".into(),
+            version: "0.1.0".into(),
+            applications: ["kernel", "stdlib", "elixir"].map(String::from).into(),
+            start_module: None,
+        },
+        sources: [
+            (format!("lib/{name}.ex"), script.source()?.into_bytes()),
+            (
+                "lib/pulse_field/session.ex".into(),
+                include_str!("session.ex").into(),
+            ),
+        ]
+        .into(),
+        dependencies: Vec::new(),
+    };
+    match runtime.compile(request, CompileOptions::default()).await? {
+        CompileOutcome::Compiled { bundle, .. } => Ok(bundle),
+        CompileOutcome::Failed { diagnostics } => {
+            let mut message = String::from("compile bot");
+            for diagnostic in diagnostics {
+                message.push_str(&format!(
+                    "\n{}:{}: {}",
+                    diagnostic.file.as_deref().unwrap_or("?"),
+                    diagnostic.line.unwrap_or(0),
+                    diagnostic.message
+                ));
+            }
+            bail!(message)
+        }
     }
 }
 
@@ -443,6 +518,78 @@ mod tests {
                 _ => {}
             }
         }
+        bot.shutdown().await
+    }
+
+    #[tokio::test]
+    async fn a_reload_changes_running_workers_without_resetting_them() -> Result<()> {
+        let Some(runtime) = test_runtime().await? else {
+            return Ok(());
+        };
+        let dir = std::env::temp_dir().join(format!("pulse-field-reload-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join("relay.exs");
+        let relay = include_str!("../relay.exs");
+        std::fs::write(&path, relay)?;
+        let script = Script::File(path.clone());
+        let bot = Bot::load(runtime, &script).await?;
+        let mut garden = Garden::new();
+        let mut cells = Vec::new();
+        let step = async |garden: &mut Garden| -> Result<Cell> {
+            garden.advance();
+            garden.apply(bot.frame(view(garden)).await?);
+            Ok(garden.actors[&1].cell)
+        };
+        for _ in 0..4 {
+            cells.push(step(&mut garden).await?);
+        }
+        let moves = |cells: &[Cell]| {
+            cells
+                .windows(2)
+                .filter(|pair| (pair[0].0 - pair[1].0).abs() + (pair[0].1 - pair[1].1).abs() == 1)
+                .count()
+        };
+        assert_eq!(moves(&cells), 2, "the relay moves every other tick");
+
+        // The new version moves the running actors every tick.
+        std::fs::write(&path, relay.replace("rem(tick, 2) == 0", "true"))?;
+        let reloaded = bot.reload(runtime, &script).await?;
+        assert_eq!(
+            (reloaded.loaded, reloaded.migrated),
+            (
+                vec!["Elixir.Bot.Actor".to_string()],
+                vec![SESSION.to_string()]
+            )
+        );
+        let before = cells.len() - 1;
+        for _ in 0..4 {
+            cells.push(step(&mut garden).await?);
+        }
+        assert_eq!(
+            moves(&cells[before..]),
+            4,
+            "each worker continues from its cell"
+        );
+
+        // Loading a third version purges the first. Its Bot.code_change/1 drops
+        // the first actor from the session's state; the process keeps running.
+        std::fs::write(
+            &path,
+            relay.replace(
+                "  def frame(",
+                "  def code_change(actors), do: tl(actors)\n\n  def frame(",
+            ),
+        )?;
+        let mut loaded = bot.reload(runtime, &script).await?.loaded;
+        loaded.sort();
+        assert_eq!(loaded, ["Elixir.Bot", "Elixir.Bot.Actor"]);
+        garden.advance();
+        let frame = bot.frame(view(&garden)).await?;
+        assert_eq!((frame.actors.len(), frame.linked_processes), (3, 4));
+
+        let unchanged = bot.reload(runtime, &script).await?;
+        assert!(unchanged.loaded.is_empty() && unchanged.migrated.is_empty());
+        std::fs::remove_dir_all(dir)?;
         bot.shutdown().await
     }
 

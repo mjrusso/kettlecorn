@@ -469,8 +469,10 @@ just pulse-field sierpinski
 ```
 
 `just pulse-field` opens Cover by default. The executable embeds the preset
-scripts. Pass an `.exs` path to load a script from disk and pick up edits when
-you press **R**. Run `just -- pulse-field --help` to list the presets.
+scripts. Pass an `.exs` path to load a script from disk: each time you save it,
+Pulse Field loads the new version into the running VM (see
+[Hot reloading](#hot-reloading)). Run `just -- pulse-field --help` to list the
+presets.
 
 Choose **Fixed lanes**, **Sweep**, or **Orbit** and one to four automatic
 emitters. Fixed emitters stay in place, sweeping emitters slide along their
@@ -482,21 +484,23 @@ queues another burst from the selected cell. Both use the direction and pulse
 count set under **Manual burst**. The first pulse appears on the next tick.
 
 **Space** pauses or resumes playback. **Right Arrow** pauses playback and
-advances one frame if the VM is ready. **R** reloads the script in a fresh VM,
-clears the canvas, and resumes playback. The selected pattern, emitter count,
-and manual burst settings carry over. The automatic sequence starts at tick one.
+advances one frame if the VM is ready. **R** loads the script's changes into
+the running VM. **Shift+R** restarts the script in a fresh VM, clears the
+canvas, and resumes playback. The selected pattern, emitter count, and manual
+burst settings carry over a restart. The automatic sequence starts at tick one.
 
 Press **H** to hide or show the controls, or click **Hide controls** in the
 toolbar. Playback and reload shortcuts still work with the controls hidden.
 
 The status bar counts OTP processes directly linked to the Elixir session at
-the end of each frame. Workers started with `spawn_link` from `Bot.init/1` or
-`Bot.frame/2` count even if they draw only marks, like the Sierpiński row workers.
+the end of each frame. Workers started with `GenServer.start_link/2` or
+`spawn_link/1` from `Bot.init/1` or `Bot.frame/2` count even if they draw only
+marks, like the Sierpiński row workers.
 
 #### Preset settings
 
 Each preset starts with the settings below. Change them under **Automatic fire**
-and press **R** to replay from the first frame with your changes.
+and press **Shift+R** to replay from the first frame with your changes.
 
 | Script | Pattern | Emitters | What to watch |
 | --- | --- | ---: | --- |
@@ -519,13 +523,14 @@ then withdraws to recharge. Edit `@workers` to change the size of the team.
 
 **Try an earlier handoff.** Copy `cover.exs` and run `just pulse-field PATH`
 with the copy. Select **Fixed lanes** and one emitter, then watch the first
-handoff. Change `@help_at_charge` from `1` to `2`, save, and press **R** to
-replay the sequence. At `1`, the second absorbed pulse triggers the request.
-At `2`, the first absorbed pulse triggers it.
+handoff. Change `@help_at_charge` from `1` to `2` and save. The running workers
+use the new threshold from their next message. Press **Shift+R** to replay the
+sequence from the start. At `1`, the second absorbed pulse triggers the
+request. At `2`, the first absorbed pulse triggers it.
 
 #### Live-edit the Sierpiński triangle
 
-Copy the script and launch it by path so **R** picks up edits. Select **Sweep**
+Copy the script and launch it by path so saving reloads it. Select **Sweep**
 and **4** emitters to match the preset.
 
 ```sh
@@ -544,23 +549,39 @@ def init(_board) do
       y <- 0..7 do
     board_y = top + y
 
-    pid =
-      spawn_link(fn ->
-        cells =
-          for x <- 0..y, Bitwise.band(x, y) == x do
-            {cx + 2 * x - y, board_y}
-          end
+    cells =
+      for x <- 0..y, Bitwise.band(x, y) == x do
+        {cx + 2 * x - y, board_y}
+      end
 
-        paint_row(cells, delay + 2 * y)
-      end)
-
+    {:ok, pid} = GenServer.start_link(Bot.Row, {cells, delay + 2 * y})
     {board_y, pid}
   end
 end
 ```
 
-Save and press **R**. All 32 workers start when the script loads. The delay
-controls when each worker starts painting its row.
+Save and press **Shift+R**. `init/1` runs only when the script starts, so a
+reload alone keeps the sixteen workers that are already running. All 32 workers
+start when the script restarts. The delay controls when each worker starts
+painting its row.
+
+#### Hot reloading
+
+On save, Pulse Field builds a new bundle and calls `Vm::reload` to load
+changed modules. If the script doesn't compile, the old version keeps
+running and the toolbar shows the diagnostics. Pulse Field uses
+`Runtime::compile` to bundle the script with `PulseField.Session`.
+Later starts can reuse the cached bundle.
+
+The session calls `Bot.frame/2` through the `Bot` module, so the next frame
+uses the new code. Preset workers that use GenServer likewise run the new
+callbacks for their next message and keep their state, including position and
+timing. A worker that recurses through a local call can switch to the current
+version by calling its loop through the module, as in `__MODULE__.loop(state)`.
+
+The VM can keep two versions of a module. If a process is still running the
+old version, it can block a later reload of that module. Restart with
+**Shift+R** when that happens or when the new code needs fresh state.
 
 #### Script interface
 
@@ -574,6 +595,8 @@ Each script defines:
   Its position is the cell it just entered. Each automatic emitter is
   `{{x, y}, {dx, dy}}`. Coordinates start at zero in the upper left.
   The function returns `{drawing, next_state}`.
+- `Bot.code_change(state)` is optional. A reload calls it with the session's
+  state after loading a new version, and the session keeps the returned state.
 
 The drawing is a map with string keys `"turns"`, `"marks"`, `"actors"`,
 `"messages"`, and `"hits"`. Each value is a list, and omitted fields are empty.

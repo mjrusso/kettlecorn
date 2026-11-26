@@ -1,141 +1,75 @@
-defmodule Bot do
-  @workers 2
+defmodule Bot.Worker do
+  use GenServer
+
   @help_at_charge 1
   @charge 3
   @health 2
 
-  defstruct [:id, :cell, :home, mode: :rest, charge: @charge, health: @health]
+  defstruct [:id, :cell, :home, mode: :rest, charge: @charge, health: @health, inbox: []]
 
-  def init(%{"center" => {cx, cy}}) do
-    for id <- 1..@workers//1 do
-      home = {cx - 5 - rem((id - 1) * 2, 10), cy + 4 + rem(id, 6)}
-      cell = if id == 1, do: {cx - 5, cy}, else: home
-      mode = if id == 1, do: :cover, else: :rest
-      worker = %__MODULE__{id: id, cell: cell, home: home, mode: mode}
-      {id, spawn_link(fn -> listen(worker) end), status(worker)}
-    end
-  end
+  @impl true
+  def init(worker), do: {:ok, worker}
 
-  def frame(%{"tick" => tick, "pulses" => pulses, "emitters" => emitters}, crew) do
-    alive = MapSet.new(crew, fn {id, _, _} -> id end)
-    lead = if Enum.all?(crew, fn {_, _, status} -> status != :engaged end), do: ready(crew)
+  # A teammate's message takes effect at the first move after the tick it was
+  # sent in.
+  @impl true
+  def handle_info({:cover_me, _sent, _id, _pid, _lane} = message, worker),
+    do: {:noreply, %{worker | inbox: worker.inbox ++ [message]}}
 
-    lanes =
-      if emitters == [],
-        do: Enum.map(pulses, fn {_, cell, dir} -> {cell, dir} end),
-        else: emitters
+  def handle_info({:in_position, _sent, _id} = message, worker),
+    do: {:noreply, %{worker | inbox: worker.inbox ++ [message]}}
 
-    moves =
-      ask(crew, fn {id, _, _} ->
-        {:move, tick, lanes, alive, match?({^id, _, _}, lead)}
-      end)
+  def handle_info({caller, ref, {:move, tick, lanes, alive, lead}}, worker) do
+    worker = inbox(worker, tick)
 
-    cells =
-      Enum.reduce(moves, %{}, fn {id, _, {cell, raised, _}}, cells ->
-        Map.update(cells, cell, {id, raised}, fn
-          {_, false} when raised -> {id, raised}
-          occupant -> occupant
-        end)
-      end)
+    worker =
+      case worker.mode do
+        :rest when lead ->
+          %{worker | mode: :cover}
 
-    contacts =
-      Enum.group_by(pulses, fn {_, cell, _} ->
-        case cells[cell] do
-          {id, _} -> id
-          nil -> nil
-        end
-      end)
+        {:waiting, id} ->
+          if MapSet.member?(alive, id), do: worker, else: %{worker | mode: :cover}
 
-    results =
-      ask(crew, fn {id, _, _} ->
-        {:impact, tick, Map.get(contacts, id, []), ready(crew, id), MapSet.size(alive) == 1}
-      end)
-
-    actors = for {_, _, {actor, _, _, _}} <- results, actor, do: actor
-    moved = for {_, _, {_, _, signal}} <- moves, signal, do: signal
-    requested = for {_, _, {_, _, signal, _}} <- results, signal, do: signal
-    hits = Enum.flat_map(results, fn {_, _, {_, hits, _, _}} -> hits end)
-    next = for {id, pid, {actor, _, _, status}} <- results, actor, do: {id, pid, status}
-    {%{"actors" => actors, "messages" => moved ++ requested, "hits" => hits}, next}
-  end
-
-  defp ready(crew, after_id \\ 0) do
-    crew
-    |> Enum.filter(fn {id, _, status} -> id != after_id and status == :ready end)
-    |> Enum.min_by(fn {id, _, _} -> {id <= after_id, id} end, fn -> nil end)
-  end
-
-  defp ask(crew, command) do
-    requests =
-      for {id, pid, _} = actor <- crew do
-        ref = make_ref()
-        send(pid, {self(), ref, command.(actor)})
-        {id, pid, ref}
+        _ ->
+          worker
       end
 
-    for {id, pid, ref} <- requests do
-      receive do
-        {^ref, reply} -> {id, pid, reply}
-      end
-    end
+    {worker, signal} = walk(worker, lanes, tick)
+    send(caller, {ref, {worker.cell, raised?(worker), signal}})
+    {:noreply, worker}
   end
 
-  defp listen(worker) do
-    receive do
-      {caller, ref, {:move, tick, lanes, alive, lead}} ->
-        worker = inbox(worker, tick)
+  def handle_info({caller, ref, {:impact, tick, contacts, helper, alone}}, worker) do
+    {worker, hits} = absorb(worker, contacts)
 
-        worker =
-          case worker.mode do
-            :rest when lead ->
-              %{worker | mode: :cover}
-
-            {:waiting, id} ->
-              if MapSet.member?(alive, id), do: worker, else: %{worker | mode: :cover}
-
-            _ ->
-              worker
-          end
-
-        {worker, signal} = walk(worker, lanes, tick)
-        send(caller, {ref, {worker.cell, raised?(worker), signal}})
-        listen(worker)
-
-      {caller, ref, {:impact, tick, contacts, helper, alone}} ->
-        {worker, hits} = absorb(worker, contacts)
-
-        if worker.health == 0 do
-          send(caller, {ref, {nil, hits, nil, :dead}})
-        else
-          {worker, signal} = request_cover(worker, helper, contacts, tick, alone)
-          worker = recharge(worker, tick)
-          shield = {:shield, raised?(worker), worker.charge, worker.health}
-          actor = {worker.id, worker.cell, ink(worker), shield}
-          status = status(worker)
-          send(caller, {ref, {actor, hits, signal, status}})
-          listen(worker)
-        end
+    if worker.health == 0 do
+      send(caller, {ref, {nil, hits, nil, :dead}})
+      {:stop, :normal, worker}
+    else
+      {worker, signal} = request_cover(worker, helper, contacts, tick, alone)
+      worker = recharge(worker, tick)
+      shield = {:shield, raised?(worker), worker.charge, worker.health}
+      actor = {worker.id, worker.cell, ink(worker), shield}
+      send(caller, {ref, {actor, hits, signal, status(worker)}})
+      {:noreply, worker}
     end
   end
 
   defp inbox(worker, tick) do
-    receive do
-      {:cover_me, sent, id, pid, lane} when sent < tick ->
-        worker =
-          if worker.mode == :rest do
-            %{worker | mode: {:relieve, id, pid, project(worker.home, lane)}}
-          else
-            worker
-          end
+    {due, later} = Enum.split_with(worker.inbox, fn message -> elem(message, 1) < tick end)
+    Enum.reduce(due, %{worker | inbox: later}, &deliver/2)
+  end
 
-        inbox(worker, tick)
-
-      {:in_position, sent, id} when sent < tick ->
-        worker = if worker.mode == {:waiting, id}, do: %{worker | mode: :rest}, else: worker
-        inbox(worker, tick)
-    after
-      0 -> worker
+  defp deliver({:cover_me, _sent, id, pid, lane}, worker) do
+    if worker.mode == :rest do
+      %{worker | mode: {:relieve, id, pid, project(worker.home, lane)}}
+    else
+      worker
     end
+  end
+
+  defp deliver({:in_position, _sent, id}, worker) do
+    if worker.mode == {:waiting, id}, do: %{worker | mode: :rest}, else: worker
   end
 
   defp walk(%{mode: {:relieve, id, pid, target}} = worker, _, tick) do
@@ -214,10 +148,89 @@ defmodule Bot do
     end
   end
 
-  defp status(%{mode: :rest, charge: @charge}), do: :ready
-  defp status(%{mode: :rest}), do: :recharging
-  defp status(_), do: :engaged
+  def status(%{mode: :rest, charge: @charge}), do: :ready
+  def status(%{mode: :rest}), do: :recharging
+  def status(_), do: :engaged
 
   defp raised?(worker), do: worker.mode == :cover or match?({:waiting, _}, worker.mode)
   defp ink(worker), do: rem(worker.id - 1, 4)
+end
+
+defmodule Bot do
+  @workers 2
+
+  def init(%{"center" => {cx, cy}}) do
+    for id <- 1..@workers//1 do
+      home = {cx - 5 - rem((id - 1) * 2, 10), cy + 4 + rem(id, 6)}
+      cell = if id == 1, do: {cx - 5, cy}, else: home
+      mode = if id == 1, do: :cover, else: :rest
+      worker = %Bot.Worker{id: id, cell: cell, home: home, mode: mode}
+      {:ok, pid} = GenServer.start_link(Bot.Worker, worker)
+      {id, pid, Bot.Worker.status(worker)}
+    end
+  end
+
+  def frame(%{"tick" => tick, "pulses" => pulses, "emitters" => emitters}, crew) do
+    alive = MapSet.new(crew, fn {id, _, _} -> id end)
+    lead = if Enum.all?(crew, fn {_, _, status} -> status != :engaged end), do: ready(crew)
+
+    lanes =
+      if emitters == [],
+        do: Enum.map(pulses, fn {_, cell, dir} -> {cell, dir} end),
+        else: emitters
+
+    moves =
+      ask(crew, fn {id, _, _} ->
+        {:move, tick, lanes, alive, match?({^id, _, _}, lead)}
+      end)
+
+    cells =
+      Enum.reduce(moves, %{}, fn {id, _, {cell, raised, _}}, cells ->
+        Map.update(cells, cell, {id, raised}, fn
+          {_, false} when raised -> {id, raised}
+          occupant -> occupant
+        end)
+      end)
+
+    contacts =
+      Enum.group_by(pulses, fn {_, cell, _} ->
+        case cells[cell] do
+          {id, _} -> id
+          nil -> nil
+        end
+      end)
+
+    results =
+      ask(crew, fn {id, _, _} ->
+        {:impact, tick, Map.get(contacts, id, []), ready(crew, id), MapSet.size(alive) == 1}
+      end)
+
+    actors = for {_, _, {actor, _, _, _}} <- results, actor, do: actor
+    moved = for {_, _, {_, _, signal}} <- moves, signal, do: signal
+    requested = for {_, _, {_, _, signal, _}} <- results, signal, do: signal
+    hits = Enum.flat_map(results, fn {_, _, {_, hits, _, _}} -> hits end)
+    next = for {id, pid, {actor, _, _, status}} <- results, actor, do: {id, pid, status}
+    {%{"actors" => actors, "messages" => moved ++ requested, "hits" => hits}, next}
+  end
+
+  defp ready(crew, after_id \\ 0) do
+    crew
+    |> Enum.filter(fn {id, _, status} -> id != after_id and status == :ready end)
+    |> Enum.min_by(fn {id, _, _} -> {id <= after_id, id} end, fn -> nil end)
+  end
+
+  defp ask(crew, command) do
+    requests =
+      for {id, pid, _} = actor <- crew do
+        ref = make_ref()
+        send(pid, {self(), ref, command.(actor)})
+        {id, pid, ref}
+      end
+
+    for {id, pid, ref} <- requests do
+      receive do
+        {^ref, reply} -> {id, pid, reply}
+      end
+    end
+  end
 end

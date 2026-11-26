@@ -164,7 +164,7 @@ show how to supply time and randomness from the host.
 |---|---|
 | [Hello World](examples/README.md#hello-world) | Start a VM, evaluate Elixir, and shut down |
 | [Device Monitor](examples/README.md#device-monitor) | Stateful Elixir plugins, guest GenServer calls, and async Rust callbacks |
-| [Pulse Field](examples/README.md#pulse-field) | A native graphical application driven by Elixir scripts, with process and message visualization |
+| [Pulse Field](examples/README.md#pulse-field) | A graphical view of BEAM processes and messages, with Elixir scripts that reload on save |
 
 ## Documentation
 

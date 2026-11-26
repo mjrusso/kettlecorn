@@ -3,7 +3,8 @@ defmodule Bot do
     cells =
       for y <- 0..(size - 1), x <- 0..(size - 1), into: %{} do
         cell = {x, y}
-        {cell, spawn_link(fn -> setup(cell) end)}
+        {:ok, pid} = GenServer.start_link(Bot.Cell, cell)
+        {cell, pid}
       end
 
     for {{x, y} = cell, pid} <- cells do
@@ -41,43 +42,52 @@ defmodule Bot do
 
     {%{"turns" => turns, "marks" => marks}, cells}
   end
+end
 
-  defp setup({x, y} = cell) do
-    receive do
-      {:neighbors, neighbors} ->
-        mirror = rem(x, 4) == 2 and rem(y, 4) == 2
-        slash = rem(div(x, 4) + div(y, 4), 2) == 0
-        listen({cell, neighbors, mirror, slash}, false, {0, false})
-    end
+defmodule Bot.Cell do
+  use GenServer
+
+  @impl true
+  def init({x, y} = cell) do
+    {:ok,
+     %{
+       cell: cell,
+       neighbors: [],
+       mirror: rem(x, 4) == 2 and rem(y, 4) == 2,
+       slash: rem(div(x, 4) + div(y, 4), 2) == 0,
+       flipped: false,
+       pending: {0, false}
+     }}
   end
 
-  defp listen({cell, neighbors, mirror, slash} = settings, flipped, pending) do
-    receive do
-      {:flip, tick} ->
-        {flipped, {_, flip}} = apply_before(flipped, pending, tick)
-        listen(settings, flipped, {tick, not flip})
+  @impl true
+  def handle_info({:neighbors, neighbors}, state), do: {:noreply, %{state | neighbors: neighbors}}
 
-      {:arrivals, tick, arrivals, caller, ref} ->
-        {flipped, pending} = apply_before(flipped, pending, tick)
+  def handle_info({:flip, tick}, state) do
+    {flipped, {_, flip}} = apply_before(state.flipped, state.pending, tick)
+    {:noreply, %{state | flipped: flipped, pending: {tick, not flip}}}
+  end
 
-        {turns, ink} =
-          if mirror or flipped do
-            for pid <- neighbors, do: send(pid, {:flip, tick})
+  def handle_info({:arrivals, tick, arrivals, caller, ref}, state) do
+    {flipped, pending} = apply_before(state.flipped, state.pending, tick)
 
-            turns =
-              for {id, _, {dx, dy}} <- arrivals do
-                direction = if slash != flipped, do: {-dy, -dx}, else: {dy, dx}
-                {id, direction}
-              end
+    {turns, ink} =
+      if state.mirror or flipped do
+        for pid <- state.neighbors, do: send(pid, {:flip, tick})
 
-            {turns, if(flipped, do: 2, else: 1)}
-          else
-            {[], 0}
+        turns =
+          for {id, _, {dx, dy}} <- arrivals do
+            direction = if state.slash != flipped, do: {-dy, -dx}, else: {dy, dx}
+            {id, direction}
           end
 
-        send(caller, {ref, turns, {cell, ink}})
-        listen(settings, flipped, pending)
-    end
+        {turns, if(flipped, do: 2, else: 1)}
+      else
+        {[], 0}
+      end
+
+    send(caller, {ref, turns, {state.cell, ink}})
+    {:noreply, %{state | flipped: flipped, pending: pending}}
   end
 
   defp apply_before(flipped, {previous, flip}, tick) when previous < tick,
