@@ -1,0 +1,153 @@
+use crate::{
+    ApplicationCache, ApplicationSpec, CompileDiagnostic, CompileOptions, CompileOutcome,
+    CompileRequest, Runtime,
+};
+use anyhow::{Context, Result};
+use clap::{Parser, Subcommand};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::time::Duration;
+
+#[derive(Parser)]
+#[command(name = "kettlecorn-launcher")]
+struct Tool {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Compile an application from a JSON request in a disposable guest
+    Compile {
+        #[arg(long)]
+        runtime: PathBuf,
+        /// JSON file with the application, sources, dependencies, limits, and cache
+        #[arg(long)]
+        request: PathBuf,
+        /// New directory for the compiled bundle
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Combine cooked or compiled bundles into one
+    Compose {
+        #[arg(long)]
+        runtime: PathBuf,
+        /// New directory for the combined bundle
+        #[arg(long)]
+        output: PathBuf,
+        /// Bundle directories, in configuration order
+        #[arg(required = true)]
+        bundles: Vec<PathBuf>,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    application: ApplicationSpec,
+    sources: BTreeMap<String, String>,
+    dependencies: Vec<PathBuf>,
+    max_memory: usize,
+    max_lifetime_ms: u64,
+    max_fuel: Option<u64>,
+    cache: ApplicationCache,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+enum Report {
+    Compiled {
+        digest: String,
+        diagnostics: Vec<CompileDiagnostic>,
+    },
+    Failed {
+        diagnostics: Vec<CompileDiagnostic>,
+    },
+    Composed {
+        digest: String,
+    },
+}
+
+/// Prints a JSON report on stdout and returns the exit status. Errors go to stderr.
+pub fn main(arguments: Vec<OsString>) -> i32 {
+    let tool = match Tool::try_parse_from(arguments) {
+        Ok(tool) => tool,
+        Err(error) => {
+            let _ = error.print();
+            return error.exit_code();
+        }
+    };
+    let report = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("start Tokio")
+        .and_then(|tokio| tokio.block_on(run(tool.command)));
+    match report.and_then(|report| Ok(serde_json::to_string(&report)?)) {
+        Ok(json) => {
+            println!("{json}");
+            0
+        }
+        Err(error) => {
+            eprintln!("{error:#}");
+            1
+        }
+    }
+}
+
+async fn run(command: Command) -> Result<Report> {
+    match command {
+        Command::Compile {
+            runtime,
+            request,
+            output,
+        } => {
+            let request: Request = serde_json::from_slice(
+                &std::fs::read(&request).with_context(|| format!("read {}", request.display()))?,
+            )
+            .context("parse compile request")?;
+            let options = CompileOptions {
+                max_memory: request.max_memory,
+                max_lifetime: Duration::from_millis(request.max_lifetime_ms),
+                max_fuel: request.max_fuel,
+                cache: request.cache,
+            };
+            let request = CompileRequest {
+                application: request.application,
+                sources: request
+                    .sources
+                    .into_iter()
+                    .map(|(path, source)| (path, source.into_bytes()))
+                    .collect(),
+                dependencies: request.dependencies,
+            };
+            Ok(
+                match Runtime::load(runtime)?.compile(request, options).await? {
+                    CompileOutcome::Compiled {
+                        bundle,
+                        diagnostics,
+                    } => {
+                        let digest = bundle.digest().to_owned();
+                        bundle.persist(output)?;
+                        Report::Compiled {
+                            digest,
+                            diagnostics,
+                        }
+                    }
+                    CompileOutcome::Failed { diagnostics } => Report::Failed { diagnostics },
+                },
+            )
+        }
+        Command::Compose {
+            runtime,
+            output,
+            bundles,
+        } => {
+            let bundle = Runtime::load(runtime)?.compose_bundles(bundles).await?;
+            let digest = bundle.digest().to_owned();
+            bundle.persist(output)?;
+            Ok(Report::Composed { digest })
+        }
+    }
+}

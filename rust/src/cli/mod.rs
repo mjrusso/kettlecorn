@@ -1,3 +1,4 @@
+mod application;
 mod fd;
 mod terminal;
 
@@ -23,7 +24,9 @@ use std::time::Duration;
 #[command(
     name = "kettlecorn-launcher",
     version,
-    about = "Run a Kettlecorn guest with the bundled Wasmtime engine"
+    about = "Run a Kettlecorn guest with the bundled Wasmtime engine",
+    after_help = "Run `kettlecorn-launch compile --help` or `kettlecorn-launch compose --help` \
+                  to build application bundles from source."
 )]
 struct Args {
     /// Platform runtime directory containing the launcher and guest files
@@ -386,6 +389,12 @@ pub fn main() {
     // Establish the error sink and marker before argument validation, so a
     // malformed host invocation still confirms termination to Kettlecorn.VM.
     let raw = std::env::args_os().collect::<Vec<_>>();
+    if matches!(
+        raw.get(1).and_then(|a| a.to_str()),
+        Some("compile" | "compose")
+    ) {
+        std::process::exit(application::main(raw));
+    }
     let end = raw.iter().position(|arg| arg == "--").unwrap_or(raw.len());
     let stderr = raw[..end].iter().enumerate().find_map(|(index, arg)| {
         if arg == "--stderr" {
