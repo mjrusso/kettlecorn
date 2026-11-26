@@ -1,6 +1,6 @@
 use crate::{
-    ApplicationCache, ApplicationSpec, CompileDiagnostic, CompileOptions, CompileOutcome,
-    CompileRequest, Runtime,
+    ApplicationCache, ApplicationSpec, CallReport, CompileDiagnostic, CompileOptions,
+    CompileOutcome, CompileRequest, GuestLimits, Runtime,
 };
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -41,6 +41,21 @@ enum Command {
         #[arg(required = true)]
         bundles: Vec<PathBuf>,
     },
+    /// Report imports, literal function references, and selected instructions in a bundle
+    Calls {
+        #[arg(long)]
+        runtime: PathBuf,
+        /// The reader's linear memory cap in bytes
+        #[arg(long)]
+        max_memory: usize,
+        /// The reader's lifetime in milliseconds
+        #[arg(long)]
+        lifetime_ms: u64,
+        /// The reader's fuel; unlimited if omitted
+        #[arg(long)]
+        fuel: Option<u64>,
+        bundle: PathBuf,
+    },
 }
 
 #[derive(Deserialize)]
@@ -52,6 +67,8 @@ struct Request {
     max_memory: usize,
     max_lifetime_ms: u64,
     max_fuel: Option<u64>,
+    #[serde(default)]
+    calls: bool,
     cache: ApplicationCache,
 }
 
@@ -61,12 +78,16 @@ enum Report {
     Compiled {
         digest: String,
         diagnostics: Vec<CompileDiagnostic>,
+        calls: Option<Vec<CallReport>>,
     },
     Failed {
         diagnostics: Vec<CompileDiagnostic>,
     },
     Composed {
         digest: String,
+    },
+    Inspected {
+        calls: Vec<CallReport>,
     },
 }
 
@@ -108,9 +129,12 @@ async fn run(command: Command) -> Result<Report> {
             )
             .context("parse compile request")?;
             let options = CompileOptions {
-                max_memory: request.max_memory,
-                max_lifetime: Duration::from_millis(request.max_lifetime_ms),
-                max_fuel: request.max_fuel,
+                limits: GuestLimits {
+                    max_memory: request.max_memory,
+                    max_lifetime: Duration::from_millis(request.max_lifetime_ms),
+                    max_fuel: request.max_fuel,
+                },
+                calls: request.calls,
                 cache: request.cache,
             };
             let request = CompileRequest {
@@ -127,12 +151,14 @@ async fn run(command: Command) -> Result<Report> {
                     CompileOutcome::Compiled {
                         bundle,
                         diagnostics,
+                        calls,
                     } => {
                         let digest = bundle.digest().to_owned();
                         bundle.persist(output)?;
                         Report::Compiled {
                             digest,
                             diagnostics,
+                            calls,
                         }
                     }
                     CompileOutcome::Failed { diagnostics } => Report::Failed { diagnostics },
@@ -148,6 +174,21 @@ async fn run(command: Command) -> Result<Report> {
             let digest = bundle.digest().to_owned();
             bundle.persist(output)?;
             Ok(Report::Composed { digest })
+        }
+        Command::Calls {
+            runtime,
+            max_memory,
+            lifetime_ms,
+            fuel,
+            bundle,
+        } => {
+            let limits = GuestLimits {
+                max_memory,
+                max_lifetime: Duration::from_millis(lifetime_ms),
+                max_fuel: fuel,
+            };
+            let calls = Runtime::load(runtime)?.calls(bundle, limits).await?;
+            Ok(Report::Inspected { calls })
         }
     }
 }

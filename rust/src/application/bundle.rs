@@ -8,7 +8,7 @@ use std::io::{self, Read};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-const MAX_BYTES: u64 = 64 * 1024 * 1024;
+pub(super) const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_FILES: usize = 16_384;
 
 pub(super) type Files = BTreeMap<String, Vec<u8>>;
@@ -381,6 +381,41 @@ impl Bundles {
             bundles.entries.push(image.entry);
         }
         Ok(bundles)
+    }
+
+    /// The `.beam` files in each application's `ebin/`, by file name.
+    pub(super) fn beams(&self) -> Applications {
+        self.applications
+            .iter()
+            .map(|(app, files)| {
+                let beams = files
+                    .iter()
+                    .filter_map(|(name, bytes)| {
+                        let file = name.strip_prefix("ebin/")?;
+                        module_name(file)?;
+                        Some((file.to_owned(), bytes.clone()))
+                    })
+                    .collect();
+                (app.clone(), beams)
+            })
+            .collect()
+    }
+
+    /// Replaces `.beam` files in the applications' `ebin/` with `beams`, by
+    /// application and file name, such as the reader's stripped copies.
+    pub(super) fn replace_beams(&mut self, beams: Applications) -> Result<()> {
+        for (app, files) in beams {
+            let existing = self
+                .applications
+                .get_mut(&app)
+                .with_context(|| format!("unknown application {app}"))?;
+            for (file, bytes) in files {
+                let path = format!("ebin/{file}");
+                ensure!(existing.contains_key(&path), "unknown file {path} in {app}");
+                existing.insert(path, bytes);
+            }
+        }
+        Ok(())
     }
 
     /// Hashes the dependency files and ordered configuration terms used in a source build.

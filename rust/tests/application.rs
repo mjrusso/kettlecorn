@@ -1,6 +1,6 @@
 use kettlecorn::{
     ApplicationBundle, ApplicationCache, ApplicationSpec, CompileOptions, CompileOutcome,
-    CompileRequest, DiagnosticSeverity, Error, Runtime, Value, VmOptions,
+    CompileRequest, DiagnosticSeverity, Error, EvalOptions, GuestLimits, Runtime, Value, VmOptions,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -234,23 +234,27 @@ async fn returns_compiler_diagnostics_and_bounds_compile_time_code() {
         ..CompileOptions::default()
     };
     let zero_limits = [
-        CompileOptions {
+        GuestLimits {
             max_memory: 0,
-            ..options.clone()
+            ..GuestLimits::default()
         },
-        CompileOptions {
+        GuestLimits {
             max_lifetime: Duration::ZERO,
-            ..options.clone()
+            ..GuestLimits::default()
         },
-        CompileOptions {
+        GuestLimits {
             max_fuel: Some(0),
-            ..options.clone()
+            ..GuestLimits::default()
         },
     ];
     for limits in zero_limits {
         let invalid = request("invalid_options", "defmodule InvalidOptions do end");
+        let options = CompileOptions {
+            limits,
+            ..options.clone()
+        };
         assert!(matches!(
-            runtime.compile(invalid, limits).await,
+            runtime.compile(invalid, options).await,
             Err(Error::InvalidOptions(_))
         ));
     }
@@ -306,7 +310,10 @@ async fn returns_compiler_diagnostics_and_bounds_compile_time_code() {
         "defmodule Runaway do\n  Stream.repeatedly(fn -> :ok end) |> Stream.run()\nend",
     );
     let fuel = CompileOptions {
-        max_fuel: Some(1_000_000_000),
+        limits: GuestLimits {
+            max_fuel: Some(1_000_000_000),
+            ..GuestLimits::default()
+        },
         ..options.clone()
     };
     let error = runtime.compile(runaway.clone(), fuel).await.unwrap_err();
@@ -314,7 +321,10 @@ async fn returns_compiler_diagnostics_and_bounds_compile_time_code() {
     assert!(error.to_string().contains("fuel"), "{error}");
 
     let options = CompileOptions {
-        max_lifetime: Duration::from_secs(4),
+        limits: GuestLimits {
+            max_lifetime: Duration::from_secs(4),
+            ..GuestLimits::default()
+        },
         ..options
     };
     let error = runtime.compile(runaway, options).await.unwrap_err();
@@ -335,7 +345,10 @@ async fn application_cache_bypasses_the_guest_and_rebuilds_invalid_entries() {
         ..CompileOptions::default()
     };
     let short = CompileOptions {
-        max_lifetime: Duration::from_nanos(1),
+        limits: GuestLimits {
+            max_lifetime: Duration::from_nanos(1),
+            ..GuestLimits::default()
+        },
         ..options.clone()
     };
     let request = request(
@@ -418,4 +431,183 @@ fn runtime_copy(path: &Path) -> tempfile::TempDir {
     )
     .unwrap();
     copy
+}
+
+const CHECKED: &str = r#"
+defmodule Checked do
+  Module.register_attribute(__MODULE__, :hidden, persist: true)
+  @hidden &System.cmd/2
+  def literal, do: %{run: [&Code.eval_string/1]}
+  def now, do: DateTime.utc_now()
+  def wait do
+    receive do
+      message -> message
+    end
+  end
+end
+"#;
+
+#[tokio::test]
+async fn compilation_reports_the_calls_of_stripped_modules() {
+    let Some(path) = runtime_path() else {
+        return;
+    };
+    let runtime = Runtime::load(&path).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let options = CompileOptions {
+        calls: true,
+        cache: ApplicationCache::Directory(directory.path().join("applications")),
+        ..CompileOptions::default()
+    };
+    let mut checked = request("checked", CHECKED);
+    checked.sources.insert(
+        "src/checked_erl.erl".into(),
+        b"-module(checked_erl).\n-export([ping/1]).\nping(Pid) ->\n    Pid ! ping.\n".to_vec(),
+    );
+    let CompileOutcome::Compiled {
+        bundle,
+        calls: Some(reports),
+        ..
+    } = runtime
+        .compile(checked.clone(), options.clone())
+        .await
+        .unwrap()
+    else {
+        panic!("compilation with calls failed");
+    };
+    let [report] = reports.as_slice() else {
+        panic!("{reports:?}");
+    };
+    assert_eq!(report.application, "checked");
+    let module = |name: &str| {
+        report
+            .modules
+            .iter()
+            .find(|module| module.module == name)
+            .unwrap()
+    };
+    let elixir = module("Elixir.Checked");
+    assert_eq!(
+        elixir
+            .funs
+            .iter()
+            .map(|fun| (
+                fun.module.as_str(),
+                fun.function.as_str(),
+                fun.lines.clone()
+            ))
+            .collect::<Vec<_>>(),
+        [("Elixir.Code", "eval_string", vec![5])]
+    );
+    assert!(
+        elixir
+            .imports
+            .iter()
+            .any(|call| call.module == "Elixir.DateTime"
+                && call.function == "utc_now"
+                && call.lines == [6])
+    );
+    assert!(elixir.instructions.iter().any(|i| i.name == "loop_rec"));
+    assert!(
+        module("checked_erl")
+            .instructions
+            .iter()
+            .any(|i| i.name == "send" && i.lines == [4])
+    );
+
+    let mut options_vm = VmOptions::default();
+    options_vm.app_dir = Some(bundle.path().into());
+    let vm = runtime.start(options_vm).await.unwrap();
+    let evaluation = vm
+        .eval("Checked.module_info(:attributes)", EvalOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(evaluation.result.unwrap().value, Some(Value::List(vec![])));
+    vm.shutdown().await.result.unwrap();
+
+    let short = CompileOptions {
+        limits: GuestLimits {
+            max_lifetime: Duration::from_nanos(1),
+            ..GuestLimits::default()
+        },
+        ..options.clone()
+    };
+    let CompileOutcome::Compiled {
+        bundle: hit,
+        calls: Some(cached),
+        ..
+    } = runtime.compile(checked, short).await.unwrap()
+    else {
+        panic!("cache hit failed");
+    };
+    assert_eq!((hit.digest(), &cached), (bundle.digest(), &reports));
+
+    let crafted = request(
+        "crafted",
+        r#"defmodule Crafted do
+          File.write!("/compile/output/Elixir.Crafted.Other.beam", "not a beam")
+        end"#,
+    );
+    let CompileOutcome::Failed { diagnostics } = runtime
+        .compile(
+            crafted,
+            CompileOptions {
+                cache: ApplicationCache::Disabled,
+                ..options.clone()
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("a crafted .beam file was published");
+    };
+    assert!(
+        diagnostics
+            .iter()
+            .any(|entry| entry.file.as_deref() == Some("Elixir.Crafted.Other.beam")),
+        "{diagnostics:?}"
+    );
+
+    let inspected = runtime
+        .calls(bundle.path().into(), GuestLimits::default())
+        .await
+        .unwrap();
+    assert_eq!(inspected, reports);
+
+    // The reports cover the dependencies too, and the bundle holds their
+    // stripped modules.
+    let dependency = compile(&runtime, request("checked", CHECKED)).await;
+    let mut user = request(
+        "user",
+        "defmodule User do\n  def run, do: Checked.now()\nend\n",
+    );
+    user.dependencies = vec![dependency.path().into()];
+    let CompileOutcome::Compiled {
+        bundle,
+        calls: Some(reports),
+        ..
+    } = runtime
+        .compile(
+            user,
+            CompileOptions {
+                cache: ApplicationCache::Disabled,
+                ..options
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("compilation with a dependency failed");
+    };
+    let applications: Vec<_> = reports.iter().map(|report| &report.application).collect();
+    assert_eq!(applications, ["checked", "user"]);
+    let mut options_vm = VmOptions::default();
+    options_vm.app_dir = Some(bundle.path().into());
+    let vm = runtime.start(options_vm).await.unwrap();
+    let evaluation = vm
+        .eval("Checked.module_info(:attributes)", EvalOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(evaluation.result.unwrap().value, Some(Value::List(vec![])));
+    vm.shutdown().await.result.unwrap();
 }

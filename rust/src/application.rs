@@ -1,12 +1,13 @@
 mod bundle;
+mod inspect;
+mod job;
 
 use self::bundle::{Applications, Bundles, Files, Installed};
-use crate::engine::{
-    Cancellation, CompilationCache, ExecutionOutcome, GuestOptions, Mode, PreparedRuntime,
-    RootOptions, read_artifact, streams::Streams, write_artifact,
-};
+pub use self::inspect::{Call, CallReport, Instruction, ModuleCalls};
+use self::job::Job;
+use crate::engine::{CompilationCache, read_artifact, write_artifact};
 use crate::{Error, Runtime};
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -38,14 +39,47 @@ pub struct CompileRequest {
     pub dependencies: Vec<PathBuf>,
 }
 
-/// Limits and cache policy for a disposable compiler VM.
+/// Limits for each disposable guest that compiles or reads an application.
 #[derive(Clone, Debug)]
-pub struct CompileOptions {
+pub struct GuestLimits {
+    /// WebAssembly linear memory limit in bytes. Defaults to 512 MiB.
     pub max_memory: usize,
+    /// Maximum guest execution time. Defaults to 30 seconds.
     pub max_lifetime: Duration,
-    /// Execution fuel for the compiler VM. Defaults to no limit; a limit makes the
-    /// compiler's CPU budget independent of host load.
+    /// Execution fuel. Defaults to no limit; a limit makes the CPU budget independent
+    /// of host load.
     pub max_fuel: Option<u64>,
+}
+
+impl Default for GuestLimits {
+    fn default() -> Self {
+        Self {
+            max_memory: 512 * 1024 * 1024,
+            max_lifetime: Duration::from_secs(30),
+            max_fuel: None,
+        }
+    }
+}
+
+impl GuestLimits {
+    fn check(&self) -> Result<(), Error> {
+        if self.max_memory == 0 || self.max_lifetime.is_zero() || self.max_fuel == Some(0) {
+            return Err(Error::InvalidOptions(anyhow!(
+                "memory, lifetime, and fuel limits must be positive"
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Limits and cache policy for compilation.
+#[derive(Clone, Debug, Default)]
+pub struct CompileOptions {
+    pub limits: GuestLimits,
+    /// Return one [`CallReport`] per application, including dependencies. The bundle
+    /// contains the stripped `.beam` files inspected for the reports. Stripping can
+    /// change the digest. Builds with and without reports use separate cache entries.
+    pub calls: bool,
     pub cache: ApplicationCache,
 }
 
@@ -60,17 +94,6 @@ pub enum ApplicationCache {
     Disabled,
     /// Use a private directory owned by the current user.
     Directory(PathBuf),
-}
-
-impl Default for CompileOptions {
-    fn default() -> Self {
-        Self {
-            max_memory: 512 * 1024 * 1024,
-            max_lifetime: Duration::from_secs(30),
-            max_fuel: None,
-            cache: ApplicationCache::PerUser,
-        }
-    }
 }
 
 impl From<ApplicationCache> for CompilationCache {
@@ -105,6 +128,8 @@ pub enum CompileOutcome {
     Compiled {
         bundle: ApplicationBundle,
         diagnostics: Vec<CompileDiagnostic>,
+        /// One report per application in the bundle, when calls were requested.
+        calls: Option<Vec<CallReport>>,
     },
     Failed {
         diagnostics: Vec<CompileDiagnostic>,
@@ -153,34 +178,91 @@ impl ApplicationBundle {
 
 impl Runtime {
     /// Compiles an application in a disposable guest. Compiler diagnostics for source
-    /// errors are returned as [`CompileOutcome::Failed`]. All limits must be positive.
+    /// errors, and modules the reader refuses, are returned as [`CompileOutcome::Failed`].
     /// Call on a Tokio runtime with I/O and time enabled.
     pub async fn compile(
         &self,
         request: CompileRequest,
         options: CompileOptions,
     ) -> Result<CompileOutcome, Error> {
-        if options.max_memory == 0 || options.max_lifetime.is_zero() || options.max_fuel == Some(0)
-        {
-            return Err(Error::InvalidOptions(anyhow!(
-                "compiler memory, lifetime, and fuel limits must be positive"
-            )));
-        }
+        options.limits.check()?;
         let runtime = self.clone();
-        let plan =
-            tokio::task::spawn_blocking(move || CompilerVm::prepare(&runtime, request, options))
-                .await
-                .map_err(|error| Error::Application(error.into()))??;
-        let vm = match plan {
+        let limits = options.limits.clone();
+        let plan = tokio::task::spawn_blocking(move || plan(&runtime, request, options))
+            .await
+            .map_err(|error| Error::Application(error.into()))??;
+        let Staged { work, cache, job } = match plan {
             Plan::Cached(outcome) => return Ok(outcome),
-            Plan::Run(vm) => vm,
+            Plan::Run(staged) => *staged,
         };
-        vm.run().await.map_err(Error::Execution)?;
-        tokio::task::spawn_blocking(move || vm.finish())
+        job.run().await.map_err(Error::Execution)?;
+        let artifact = tokio::task::spawn_blocking(move || collect(&job))
             .await
             .context("join compiler result")
             .flatten()
-            .map_err(Error::Application)
+            .map_err(Error::Application)?;
+        let mut artifact = match artifact {
+            Ok(artifact) => artifact,
+            Err(failed) => return Ok(failed),
+        };
+        if work.calls {
+            let name = work.application.name.clone();
+            let mut beams = work.dependencies.beams();
+            beams.insert(name.clone(), artifact.output);
+            let mut inspection = inspect::inspect(self, beams, &limits)
+                .await
+                .map_err(Error::Execution)?;
+            if !inspection.refused.is_empty() {
+                return Ok(CompileOutcome::Failed {
+                    diagnostics: inspection.refused.into_iter().map(refused).collect(),
+                });
+            }
+            artifact.output = inspection.stripped.remove(&name).unwrap_or_default();
+            artifact.dependencies = inspection.stripped;
+            artifact.calls = Some(inspection.reports);
+        }
+        tokio::task::spawn_blocking(move || {
+            if let Some(cache) = &cache {
+                cache.write(&artifact);
+            }
+            work.publish(artifact)
+        })
+        .await
+        .context("join bundle publication")
+        .flatten()
+        .map_err(Error::Application)
+    }
+
+    /// Inspects each application in a bundle. A separate guest reads stripped
+    /// copies of the `.beam` files and leaves the bundle unchanged.
+    /// To get a bundle containing the inspected files, compile with
+    /// [`CompileOptions::calls`].
+    pub async fn calls(
+        &self,
+        bundle: PathBuf,
+        limits: GuestLimits,
+    ) -> Result<Vec<CallReport>, Error> {
+        limits.check()?;
+        let runtime = self.clone();
+        let beams = tokio::task::spawn_blocking(move || {
+            let installed = Installed::read(runtime.directory()).map_err(Error::InvalidRuntime)?;
+            let bundles = Bundles::load(&[bundle], &installed).map_err(Error::InvalidRequest)?;
+            Ok::<_, Error>(bundles.beams())
+        })
+        .await
+        .map_err(|error| Error::Application(error.into()))??;
+        let inspection = inspect::inspect(self, beams, &limits)
+            .await
+            .map_err(Error::Execution)?;
+        if let Some(refused) = inspection.refused.first() {
+            return Err(Error::InvalidRequest(anyhow!(
+                "the reader refused {}/{}: {}",
+                refused.application,
+                refused.file,
+                refused.message
+            )));
+        }
+        Ok(inspection.reports)
     }
 
     /// Combines cooked and compiled bundles with an OTP entry application that starts
@@ -209,6 +291,7 @@ fn compose(runtime: &Runtime, directories: &[PathBuf]) -> Result<ApplicationBund
 struct ApplicationCacheEntry {
     directory: PathBuf,
     key: String,
+    calls: bool,
 }
 
 impl ApplicationCacheEntry {
@@ -216,7 +299,7 @@ impl ApplicationCacheEntry {
         let bytes = read_artifact(&self.directory, &self.key)?;
         let artifact: Artifact = serde_json::from_slice(&bytes).ok()?;
         artifact.validate().ok()?;
-        Some(artifact)
+        (artifact.calls.is_some() == self.calls).then_some(artifact)
     }
 
     fn write(&self, artifact: &Artifact) {
@@ -231,10 +314,11 @@ struct CompileWork {
     installed: Installed,
     input: Files,
     dependencies: Bundles,
+    calls: bool,
 }
 
 impl CompileWork {
-    fn new(request: CompileRequest, installed: Installed) -> Result<Self> {
+    fn new(request: CompileRequest, installed: Installed, calls: bool) -> Result<Self> {
         let CompileRequest {
             application,
             sources,
@@ -255,6 +339,7 @@ impl CompileWork {
             installed,
             input,
             dependencies,
+            calls,
         })
     }
 
@@ -295,10 +380,13 @@ impl CompileWork {
             .chain([(format!("{name}.app"), resource)])
             .map(|(file, bytes)| (format!("ebin/{file}"), bytes))
             .collect();
-        let bundle = self.dependencies.with_entry(name, files)?;
+        let mut dependencies = self.dependencies;
+        dependencies.replace_beams(artifact.dependencies)?;
+        let bundle = dependencies.with_entry(name, files)?;
         Ok(CompileOutcome::Compiled {
             bundle: bundle.materialize(&self.installed.compatibility)?,
             diagnostics: artifact.diagnostics,
+            calls: artifact.calls,
         })
     }
 }
@@ -353,9 +441,10 @@ fn compiler_inputs(sources: Files) -> Result<Files> {
     Ok(input)
 }
 
-fn cache_key(runtime_digest: &[u8; 32], work: &CompileWork) -> String {
+fn cache_key(work: &CompileWork, runtime_digest: &[u8; 32]) -> String {
     let mut digest = Sha256::new();
-    bundle::hash_bytes(&mut digest, b"kettlecorn-application-3");
+    bundle::hash_bytes(&mut digest, b"kettlecorn-application-4");
+    bundle::hash_bytes(&mut digest, &[u8::from(work.calls)]);
     bundle::hash_bytes(&mut digest, runtime_digest);
     bundle::hash_files(&mut digest, &work.input);
     let ApplicationSpec {
@@ -388,7 +477,10 @@ struct Report {
 #[derive(Serialize, Deserialize)]
 struct Artifact {
     output: Files,
+    /// The dependencies' stripped `.beam` files, by application, when calls were read.
+    dependencies: Applications,
     diagnostics: Vec<CompileDiagnostic>,
+    calls: Option<Vec<CallReport>>,
 }
 
 impl Artifact {
@@ -409,115 +501,86 @@ impl Artifact {
 
 enum Plan {
     Cached(CompileOutcome),
-    Run(Box<CompilerVm>),
+    Run(Box<Staged>),
 }
 
-struct CompilerVm {
+struct Staged {
     work: CompileWork,
     cache: Option<ApplicationCacheEntry>,
-    root: TempDir,
-    guest: GuestOptions,
-    prepared: PreparedRuntime,
+    job: Job,
 }
 
-impl CompilerVm {
-    fn prepare(
-        runtime: &Runtime,
-        request: CompileRequest,
-        mut options: CompileOptions,
-    ) -> Result<Plan, Error> {
-        let installed = Installed::read(runtime.directory()).map_err(Error::InvalidRuntime)?;
-        let work = CompileWork::new(request, installed).map_err(Error::InvalidRequest)?;
-        let cache = match CompilationCache::from(std::mem::take(&mut options.cache)) {
-            CompilationCache::Disabled => None,
-            CompilationCache::Directory(directory) => {
-                let digest = runtime
-                    .application_digest()
-                    .map_err(Error::InvalidRuntime)?;
-                Some(ApplicationCacheEntry {
-                    directory,
-                    key: cache_key(&digest, &work),
-                })
+fn plan(
+    runtime: &Runtime,
+    request: CompileRequest,
+    options: CompileOptions,
+) -> Result<Plan, Error> {
+    let installed = Installed::read(runtime.directory()).map_err(Error::InvalidRuntime)?;
+    let work =
+        CompileWork::new(request, installed, options.calls).map_err(Error::InvalidRequest)?;
+    let cache = match CompilationCache::from(options.cache) {
+        CompilationCache::Disabled => None,
+        CompilationCache::Directory(directory) => {
+            let digest = runtime
+                .application_digest()
+                .map_err(Error::InvalidRuntime)?;
+            Some(ApplicationCacheEntry {
+                directory,
+                key: cache_key(&work, &digest),
+                calls: work.calls,
+            })
+        }
+    };
+    if let Some(artifact) = cache.as_ref().and_then(ApplicationCacheEntry::read) {
+        return work
+            .publish(artifact)
+            .map(Plan::Cached)
+            .map_err(Error::Application);
+    }
+    let job = Job::stage(
+        runtime,
+        ("compiler", "Elixir.Kettlecorn.Compiler", "compile"),
+        &options.limits,
+        |workspace| {
+            bundle::write_files(workspace, &work.input)?;
+            for (app, files) in &work.dependencies.applications {
+                bundle::write_files(&workspace.join("lib").join(app), files)?;
             }
-        };
-        if let Some(artifact) = cache.as_ref().and_then(ApplicationCacheEntry::read) {
-            return work
-                .publish(artifact)
-                .map(Plan::Cached)
-                .map_err(Error::Application);
-        }
-        Self::stage(runtime, work, cache, &options)
-            .map(|vm| Plan::Run(Box::new(vm)))
-            .map_err(Error::Preparation)
-    }
+            Ok(())
+        },
+    )
+    .map_err(Error::Preparation)?;
+    Ok(Plan::Run(Box::new(Staged { work, cache, job })))
+}
 
-    fn stage(
-        runtime: &Runtime,
-        work: CompileWork,
-        cache: Option<ApplicationCacheEntry>,
-        limits: &CompileOptions,
-    ) -> Result<Self> {
-        let root = bundle::private_tempdir().context("create private compiler root")?;
-        let guest = GuestOptions {
-            framed: false,
-            mode: Mode::Compile,
-            max_memory: Some(limits.max_memory),
-            max_lifetime: Some(limits.max_lifetime),
-            max_fuel: limits.max_fuel,
-            ..GuestOptions::new(root.path().join("root"))
-        };
-        runtime.populate_root(&guest.root, &RootOptions::default())?;
-        let workspace = guest.root.join("compile");
-        fs::create_dir(&workspace)?;
-        bundle::write_files(&workspace, &work.input)?;
-        for (app, files) in &work.dependencies.applications {
-            bundle::write_files(&workspace.join("lib").join(app), files)?;
-        }
-        let prepared = runtime.prepare(&guest)?;
-        Ok(Self {
-            work,
-            cache,
-            root,
-            guest,
-            prepared,
-        })
-    }
-
-    async fn run(&self) -> Result<()> {
-        let streams = Streams::new(tokio::io::empty(), tokio::io::empty(), tokio::io::empty());
-        match self
-            .prepared
-            .run(self.guest.clone(), streams, Cancellation::new())
-            .await
-        {
-            ExecutionOutcome::Exited { code: 0 } => Ok(()),
-            ExecutionOutcome::Timeout => bail!("compiler VM exceeded its lifetime"),
-            ExecutionOutcome::OutOfFuel => bail!("compiler VM ran out of fuel"),
-            ExecutionOutcome::Failed { error } => Err(error.context("run compiler VM")),
-            other => bail!("compiler VM stopped before completing: {other:?}"),
-        }
-    }
-
-    fn finish(self) -> Result<CompileOutcome> {
-        let workspace = self.root.path().join("root/compile");
-        bundle::require_directory(&workspace)?;
-        let report: Report = serde_json::from_slice(&bundle::read_regular(
-            &workspace.join("report.json"),
-            1024 * 1024,
-        )?)?;
-        if !report.ok {
-            return Ok(CompileOutcome::Failed {
-                diagnostics: report.diagnostics,
-            });
-        }
-        let artifact = Artifact {
-            output: bundle::read_tree(&workspace.join("output"))?,
+/// The compiled artifact, or the compiler's failure diagnostics.
+fn collect(job: &Job) -> Result<Result<Artifact, CompileOutcome>> {
+    let workspace = job.workspace()?;
+    let report: Report = serde_json::from_slice(&bundle::read_regular(
+        &workspace.join("report.json"),
+        1024 * 1024,
+    )?)?;
+    if !report.ok {
+        return Ok(Err(CompileOutcome::Failed {
             diagnostics: report.diagnostics,
-        };
-        artifact.validate()?;
-        if let Some(cache) = &self.cache {
-            cache.write(&artifact);
-        }
-        self.work.publish(artifact)
+        }));
+    }
+    let artifact = Artifact {
+        output: bundle::read_tree(&workspace.join("output"))?,
+        dependencies: Applications::new(),
+        diagnostics: report.diagnostics,
+        calls: None,
+    };
+    artifact.validate()?;
+    Ok(Ok(artifact))
+}
+
+fn refused(refused: inspect::Refused) -> CompileDiagnostic {
+    CompileDiagnostic {
+        severity: DiagnosticSeverity::Error,
+        file: Some(refused.file),
+        line: None,
+        column: None,
+        message: refused.message,
     }
 }

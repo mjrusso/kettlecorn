@@ -18,7 +18,8 @@ pub(super) const RELEASE_VERSION: &str = env!("CARGO_PKG_VERSION");
 #[derive(Clone, Debug)]
 pub(crate) enum Mode {
     Boot,
-    Compile,
+    /// Runs `run/0` of a guest module, such as `Elixir.Kettlecorn.Compiler`.
+    Tool(&'static str),
     #[cfg(any(feature = "cli", test))]
     Cli {
         iex: bool,
@@ -306,8 +307,8 @@ impl Runtime {
             Preload::Strict => args.extend(["-kettlecorn_preload".into(), "strict".into()]),
         }
         match &options.mode {
-            Mode::Compile => {
-                args.extend(["-run", "Elixir.Kettlecorn.Compiler", "run"].map(str::to_owned));
+            Mode::Tool(module) => {
+                args.extend(["-run", module, "run"].map(str::to_owned));
             }
             #[cfg(any(feature = "cli", test))]
             Mode::Cli {
