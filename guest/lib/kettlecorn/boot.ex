@@ -74,19 +74,27 @@ defmodule Kettlecorn.Boot do
   end
 
   defp compatible_bundle do
-    with {:ok, runtime} <- File.read("/manifest.json"),
-         {:ok, runtime} <- JSON.decode(runtime),
-         {:ok, bundle} <- File.read("/app/kettlecorn.json"),
-         {:ok, bundle} <- JSON.decode(bundle),
-         expected = %{
-           "protocol" => runtime["protocol"],
-           "elixir" => System.version(),
-           "otp" => System.otp_release()
-         },
-         true <- bundle == expected do
+    with {:ok, json} <- File.read("/app/kettlecorn.json"),
+         true <- compatible?(json) do
       :ok
     else
       _ -> {"checking /app/kettlecorn.json", "incompatible cooked application"}
+    end
+  end
+
+  @doc false
+  # A bundle's kettlecorn.json matches this runtime's protocol and compilers.
+  def compatible?(json) do
+    with {:ok, runtime} <- File.read("/manifest.json"),
+         {:ok, runtime} <- JSON.decode(runtime),
+         {:ok, bundle} <- JSON.decode(json) do
+      bundle == %{
+        "protocol" => runtime["protocol"],
+        "elixir" => System.version(),
+        "otp" => System.otp_release()
+      }
+    else
+      _ -> false
     end
   end
 

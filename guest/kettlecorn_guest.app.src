@@ -1,8 +1,8 @@
 {application, kettlecorn_guest,
- [{description, "Kettlecorn guest: boot, host bridge (calls, casts, host calls), evaluator, wasi:http"},
+ [{description, "Kettlecorn guest: boot, host bridge (calls, casts, host calls), evaluator, code reloading, wasi:http"},
   {vsn, "@VERSION@"},
   {modules, []},
-  {registered, [kettlecorn_evaluator, kettlecorn_proxy]},
+  {registered, [kettlecorn_evaluator, kettlecorn_proxy, kettlecorn_reloader]},
   {applications, [kernel, stdlib, elixir, logger, req]},
   %% Loaded (if present) before this app, so its config isn't reset after
   %% the default adapter is installed.
