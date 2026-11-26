@@ -95,7 +95,7 @@ defmodule Kettlecorn.Compiler do
     end
   end
 
-  defp diagnostic(severity, file, position, message) do
+  def diagnostic(severity, file, position, message, root \\ @sources) do
     {line, column} =
       case position do
         {line, column} -> {line, column}
@@ -103,7 +103,7 @@ defmodule Kettlecorn.Compiler do
         _ -> {nil, nil}
       end
 
-    file = if file, do: file |> IO.chardata_to_string() |> Path.relative_to(@sources)
+    file = if file, do: file |> IO.chardata_to_string() |> Path.relative_to(root)
 
     %{
       severity: severity,
