@@ -87,6 +87,10 @@
           popcorn-src = popcorn;
         };
         guestDeps = pkgs.callPackage ./nix/guest-deps.nix { inherit beamPackages; };
+        toolPackages = pkgs.callPackage ./nix/tool-packages.nix {
+          inherit erlang;
+          elixir = elixirPkg;
+        };
         version = lib.fileContents ./host/VERSION;
         protocolVersion = lib.toInt (lib.fileContents ./host/PROTOCOL_VERSION);
 
@@ -100,7 +104,7 @@
             tested_with.wasmtime = wasmtimeVersion;
             platform = system;
           };
-          inherit guestDeps launcher;
+          inherit guestDeps toolPackages launcher;
           elixir = elixirPkg;
           otp = otpWasi;
           licenseSources = {
@@ -145,6 +149,7 @@
         versionsDoc = ./host/guides/development.md;
         versions = pkgs.callPackage ./nix/versions.nix {
           inherit erlang elixirVersion popcorn wasi-libc wasmtimeVersion openssl nixpkgs;
+          toolVersions = toolPackages.versions;
           rustc = pkgs.rustc;
           otp = otpWasi;
           llvm = toolchain.llvm;

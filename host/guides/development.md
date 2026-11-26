@@ -207,6 +207,8 @@ host Erlang's.
 | LLVM (clang, lld, compiler-rt) | 23.1.3 | nixpkgs |
 | OpenSSL | 3.5.9 | nixpkgs |
 | Req | 0.7.5 | `guest/hex/mix.lock` |
+| hex_core | 0.21.1 | `nix/tool-packages.nix` |
+| hex_solver | 0.3.2 | `nix/tool-packages.nix` |
 | nixpkgs | `f4a03c0` (2026-11-07) | flake input `nixpkgs` (nixos-unstable) |
 <!-- /versions -->
 

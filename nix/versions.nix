@@ -1,4 +1,4 @@
-{ writeText, erlang, otp, elixirVersion, popcorn, wasi-libc, wasmtimeVersion, rustc, llvm, openssl, nixpkgs }:
+{ writeText, erlang, otp, elixirVersion, popcorn, wasi-libc, wasmtimeVersion, rustc, llvm, openssl, nixpkgs, toolVersions }:
 let
   date = input:
     let d = input.lastModifiedDate; in
@@ -22,6 +22,8 @@ writeText "versions.md" ''
   | LLVM (clang, lld, compiler-rt) | ${llvm.release_version} | nixpkgs |
   | OpenSSL | ${openssl.version} | nixpkgs |
   | Req | ${reqVersion} | `guest/hex/mix.lock` |
+  | hex_core | ${toolVersions.hexCoreVersion} | `nix/tool-packages.nix` |
+  | hex_solver | ${toolVersions.hexSolverVersion} | `nix/tool-packages.nix` |
   | nixpkgs | ${pinned nixpkgs} | flake input `nixpkgs` (nixos-unstable) |
   <!-- /versions -->
 ''

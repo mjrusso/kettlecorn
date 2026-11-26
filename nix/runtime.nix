@@ -3,9 +3,10 @@
 # launch/module and http-module select the emulator for each HTTP grant.
 # launch/engine-version records the embedded Wasmtime version.
 # launch/libraries lists the applications in root/lib that bundles may replace.
-# Each VM must run on a private, writable copy of root/. tools/mix holds Mix,
-# which only the project compiler guest gets.
-{ lib, stdenvNoCC, jq, wasm-tools, elixir, otp, guestDeps, licenseSources, manifest, launcher }:
+# Each VM must run on a private, writable copy of root/. tools/ holds Mix,
+# hex_core, and hex_solver, which only the guests that compile Mix projects and
+# resolve their dependencies get.
+{ lib, stdenvNoCC, jq, wasm-tools, elixir, otp, guestDeps, toolPackages, licenseSources, manifest, launcher }:
 let
   launchFiles = {
     # The emulator is a WASIp3 component whose threads are component-model
@@ -72,9 +73,9 @@ stdenvNoCC.mkDerivation {
     chmod -R u+w $root
 
     # The guest app, compiled with Req on the code path so that its Req
-    # adapter (Kettlecorn.HTTP.ReqAdapter) is included, and Mix for the
-    # project compiler's SCM.
-    pa=(-pa ${elixir}/lib/elixir/lib/mix/ebin)
+    # adapter (Kettlecorn.HTTP.ReqAdapter) is included, and the tools for the
+    # project compiler's SCM and the dependency resolver.
+    pa=(-pa ${elixir}/lib/elixir/lib/mix/ebin -pa ${toolPackages}/hex_core/ebin -pa ${toolPackages}/hex_solver/ebin)
     for app in ${guestDeps}/*; do pa+=(-pa $app/ebin); done
     elixirc "''${pa[@]}" -o $root/lib/kettlecorn_guest/ebin $(find lib -name '*.ex')
     substitute kettlecorn_guest.app.src $root/lib/kettlecorn_guest/ebin/kettlecorn_guest.app \
@@ -92,9 +93,14 @@ stdenvNoCC.mkDerivation {
     cp -R ${launcher}/share/licenses/kettlecorn-launcher $out/licenses/launcher
     cp ${otp}/beam.wasm ${otp}/beam-http.wasm $out/
     cp -R root $out/
-    # Outside root/, so that VMs don't copy it.
+    # Outside root/, so that VMs don't copy them.
     mkdir -p $out/tools/mix
     cp -R ${elixir}/lib/elixir/lib/mix/ebin $out/tools/mix/
+    for app in hex_core hex_solver; do
+      mkdir -p $out/tools/$app $out/licenses/$app
+      cp -R ${toolPackages}/$app/ebin $out/tools/$app/
+      cp ${toolPackages}/$app/license $out/licenses/$app/
+    done
     # Record required host interfaces in the manifest.
     imports() {
       wasm-tools component wit "$1" | sed -n 's/^ *import \(.*\);$/\1/p' | sort -u | jq -R . | jq -s .
