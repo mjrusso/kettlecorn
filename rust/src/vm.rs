@@ -5,7 +5,7 @@ use crate::engine::{
     streams::Streams,
 };
 use crate::protocol::{self, Value};
-use crate::{Error, NetworkAccess, Preload, Runtime};
+use crate::{Error, Filesystem, NetworkAccess, Preload, Runtime};
 use anyhow::{Context, Result, anyhow, bail};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -56,6 +56,8 @@ pub struct VmOptions {
     /// because the proxy would resolve the name.
     /// Defaults to [`NetworkAccess::Denied`]; requires the `http` Cargo feature.
     pub http: NetworkAccess,
+    /// Guest access to the private root. Defaults to [`Filesystem::ReadWrite`].
+    pub filesystem: Filesystem,
     /// Cooked Mix bundle copied into the guest at `/app`. Defaults to none.
     pub app_dir: Option<PathBuf>,
     /// Timeout for waiting on an async Rust callback. Defaults to five seconds.
@@ -104,6 +106,7 @@ impl Default for VmOptions {
             max_lifetime: None,
             network: NetworkAccess::Denied,
             http: NetworkAccess::Denied,
+            filesystem: Filesystem::default(),
             app_dir: None,
             host_call_timeout: DEFAULT_TIMEOUT,
             frame_write_timeout: Duration::from_secs(5),
@@ -276,6 +279,11 @@ impl Runtime {
     }
 
     /// Starts a VM with a fresh private root and waits for its applications to boot.
+    ///
+    /// Returns [`Error::InvalidOptions`] for invalid options, including scratch paths
+    /// that cannot be used in the guest root. Component compilation failures
+    /// return [`Error::Preparation`].
+    ///
     /// Call on a Tokio runtime with I/O and time enabled.
     /// Execution runs as a Tokio task without a dedicated OS thread. Dropping the
     /// returned [`Vm`] cancels it; [`Vm::shutdown`] also waits for cleanup.
@@ -308,22 +316,24 @@ impl Runtime {
         tokio::time::timeout(options.boot_timeout, self.start_vm(options))
             .await
             .map_err(|_| Error::BootDeadline)?
-            .map_err(Error::Boot)
     }
 
-    async fn start_vm(&self, options: VmOptions) -> Result<Vm> {
+    async fn start_vm(&self, options: VmOptions) -> Result<Vm, Error> {
         let runtime = self.clone();
         let usage = Arc::<Usage>::default();
         let metered = options.max_fuel.is_some();
         let guest_usage = usage.clone();
         let (root, guest, prepared) = tokio::task::spawn_blocking(move || {
-            let root = tempfile::tempdir().context("create private VM directory")?;
+            let root = tempfile::tempdir()
+                .context("create private VM directory")
+                .map_err(Error::Boot)?;
             let guest = GuestOptions {
                 max_memory: options.max_memory,
                 max_fuel: options.max_fuel,
                 max_lifetime: options.max_lifetime,
                 network: options.network,
                 http: options.http,
+                filesystem: options.filesystem,
                 env: [(
                     "KETTLECORN_MAX_GUEST_FRAME_BYTES".into(),
                     protocol::MAX_FRAME_BYTES.to_string(),
@@ -333,17 +343,20 @@ impl Runtime {
                 preload: options.preload,
                 ..GuestOptions::new(root.path().join("root"))
             };
-            runtime.populate_root(
-                &guest.root,
-                &RootOptions {
-                    app: options.app_dir,
-                    ..RootOptions::default()
-                },
-            )?;
+            runtime
+                .populate_root(
+                    &guest.root,
+                    &RootOptions {
+                        app: options.app_dir,
+                        ..RootOptions::default()
+                    },
+                )
+                .map_err(Error::Boot)?;
             let prepared = runtime.prepare(&guest)?;
-            Ok::<_, anyhow::Error>((root, guest, prepared))
+            Ok::<_, Error>((root, guest, prepared))
         })
-        .await??;
+        .await
+        .map_err(|error| Error::Boot(error.into()))??;
 
         let (mut streams, peer) = Streams::memory(NonZeroUsize::new(STREAM_BYTES).unwrap());
         let stdout = options.stdout;
@@ -415,7 +428,7 @@ impl Runtime {
                 .await
                 .err()
                 .unwrap_or_else(|| anyhow!("guest is stopped"));
-            return Err(error);
+            return Err(Error::Boot(error));
         }
         Ok(vm)
     }

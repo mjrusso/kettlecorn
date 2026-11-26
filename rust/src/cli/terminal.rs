@@ -22,17 +22,16 @@ impl Terminal {
             .read(true)
             .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC)
             .open(root)?;
-        let temporary =
-            crate::unix::open_at(&directory, "tmp", libc::O_RDONLY | libc::O_DIRECTORY)?;
+        // Keep the size file read-only to guests even when /tmp is writable scratch.
         let file = crate::unix::open_at(
-            &temporary,
+            &directory,
             &name,
             libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
         )?;
         let terminal = Self {
             file,
             fd,
-            guest_path: format!("/tmp/{name}"),
+            guest_path: format!("/{name}"),
         };
         terminal.update()?;
         Ok(Some(terminal))

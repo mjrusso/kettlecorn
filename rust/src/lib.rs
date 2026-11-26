@@ -34,7 +34,9 @@ pub use application::{
 #[cfg(feature = "cli")]
 #[doc(hidden)]
 pub use cli::main as launch_cli;
-pub use engine::{NetworkAccess, NetworkRule, NetworkRules, Preload, Runtime};
+pub use engine::{
+    Filesystem, NetworkAccess, NetworkRule, NetworkRules, Preload, Runtime, WritableDirs,
+};
 pub use error::Error;
 pub use num_bigint::BigInt;
 pub use protocol::Value;

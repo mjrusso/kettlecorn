@@ -23,9 +23,10 @@ pub(crate) fn http_proxy_configured() -> Result<bool> {
 }
 pub use network::{NetworkAccess, NetworkRule, NetworkRules};
 pub(crate) use root::RootOptions;
+pub use root::WritableDirs;
 pub(crate) use runtime::GuestOptions;
 pub(crate) use runtime::Mode;
-pub use runtime::{Preload, Runtime};
+pub use runtime::{Filesystem, Preload, Runtime};
 pub(crate) use tokio_util::sync::CancellationToken as Cancellation;
 pub(crate) use usage::Usage;
 
@@ -38,7 +39,7 @@ use usage::{Limits, Metered};
 use wasmtime::component::{Component, Linker, ResourceTable};
 use wasmtime::{CallHook, Config, Engine, Store, StoreLimitsBuilder, Trap, UpdateDeadline};
 use wasmtime_wasi::p3::bindings::Command;
-use wasmtime_wasi::{I32Exit, WasiCtx, WasiCtxView, WasiView};
+use wasmtime_wasi::{FsPerms, I32Exit, WasiCtx, WasiCtxView, WasiView};
 
 pub(crate) const WASMTIME_VERSION: &str = env!("KETTLECORN_WASMTIME_VERSION");
 
@@ -127,14 +128,17 @@ fn engine(fuel: bool) -> Result<Engine> {
 }
 
 impl Runtime {
-    pub(crate) fn prepare(&self, options: &GuestOptions) -> Result<PreparedRuntime> {
-        self.validate(options)?;
+    pub(crate) fn prepare(&self, options: &GuestOptions) -> Result<PreparedRuntime, crate::Error> {
+        self.validate(options)
+            .map_err(crate::Error::InvalidOptions)?;
+        options.filesystem.stage(&options.root)?;
         self.prepare_variant(
             options.http.granted(),
             options.max_fuel.is_some(),
             &options.cache,
             Some(&options.root),
         )
+        .map_err(crate::Error::Preparation)
     }
 
     pub(crate) fn prepare_variant(
@@ -180,9 +184,9 @@ impl Runtime {
 }
 
 impl PreparedRuntime {
-    /// Runs one guest with this prepared HTTP/fuel configuration. Limits,
-    /// streams, root, and cancellation belong to this execution. The cache is
-    /// used only by preparation; running does not access component source files.
+    /// Returns a failed outcome if HTTP or fuel enablement differs from preparation.
+    /// For writable scratch paths, use the root and filesystem options
+    /// passed to `Runtime::prepare`, which creates those directories.
     pub(crate) async fn run(
         &self,
         options: GuestOptions,
@@ -249,7 +253,17 @@ impl PreparedRuntime {
             .envs(&self.runtime.environment(&options))
             .args(&self.runtime.arguments(&options))
             .allow_blocking_current_thread(options.blocking_filesystem);
-        builder.preopened_dir(&options.root, "/", wasmtime_wasi::FsPerms::ReadWrite)?;
+        match &options.filesystem {
+            Filesystem::ReadWrite => {
+                builder.preopened_dir(&options.root, "/", FsPerms::ReadWrite)?;
+            }
+            Filesystem::ReadOnly { writable_dirs } => {
+                builder.preopened_dir(&options.root, "/", FsPerms::ReadOnly)?;
+                for (host_path, guest_path) in writable_dirs.mounts(&options.root) {
+                    builder.preopened_dir(host_path, guest_path, FsPerms::ReadWrite)?;
+                }
+            }
+        }
         if options.network.granted() {
             builder
                 .allow_tcp(true)
@@ -419,6 +433,23 @@ mod tests {
         fs::write(directory.path().join("manifest.json"), manifest.to_string()).unwrap();
         let error = Runtime::load(directory.path()).err().unwrap();
         assert!(error.to_string().contains("runtime protocol"));
+    }
+
+    #[tokio::test]
+    async fn start_rejects_a_nonempty_writable_directory_as_invalid_options() {
+        let (base, runtime, _) = fixture();
+        let dir = base.path().join("runtime/root/home");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("file"), "").unwrap();
+        let mut options = crate::VmOptions::default();
+        options.filesystem = Filesystem::ReadOnly {
+            writable_dirs: WritableDirs::new(["/home".into()]).unwrap(),
+        };
+        assert!(matches!(
+            runtime.start(options).await,
+            Err(crate::Error::InvalidOptions(error))
+                if format!("{error:#}").contains("directory must be empty after staging")
+        ));
     }
 
     #[tokio::test]

@@ -7,9 +7,14 @@
 * Upgrade Kettlecorn and install its matching protocol 3 runtime with
   `Runtime::install()` and the `installer` feature, or replace your deployed
   runtime. Rebuild existing bundles before starting them on the new runtime.
+* If you match `Error::Boot` from `Runtime::start`, also handle
+  `Error::InvalidOptions` for invalid options such as scratch paths and
+  `Error::Preparation` for failures such as component compilation.
 
 ### New capabilities
 
+* Set `VmOptions::filesystem` to `Filesystem::ReadOnly { writable_dirs }`
+  to limit writes to private scratch paths.
 * Build Elixir and Erlang application bundles in a guest with `Runtime::compile`.
 * Combine existing bundles with `Runtime::compose_bundles`.
 * Set `CompileOptions::calls` or use `Runtime::calls` to report imports, literal

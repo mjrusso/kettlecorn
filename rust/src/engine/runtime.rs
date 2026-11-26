@@ -1,5 +1,6 @@
 use super::{
-    CompilationCache, NetworkAccess, Preparation, RootOptions, Usage, WASMTIME_VERSION, root,
+    CompilationCache, NetworkAccess, Preparation, RootOptions, Usage, WASMTIME_VERSION,
+    WritableDirs, root,
 };
 use crate::Error;
 use anyhow::{Context, Result, bail, ensure};
@@ -41,6 +42,28 @@ pub enum Preload {
     Strict,
 }
 
+/// Guest access to the private root.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Filesystem {
+    /// The guest can write throughout the root.
+    #[default]
+    ReadWrite,
+    /// Limit guest writes to the listed scratch directories.
+    ReadOnly {
+        /// Absolute guest paths that must be missing or empty after staging.
+        writable_dirs: WritableDirs,
+    },
+}
+
+impl Filesystem {
+    pub(crate) fn stage(&self, root: &Path) -> Result<(), Error> {
+        if let Self::ReadOnly { writable_dirs } = self {
+            writable_dirs.stage(root).map_err(Error::InvalidOptions)?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct GuestOptions {
     pub root: PathBuf,
@@ -51,6 +74,7 @@ pub(crate) struct GuestOptions {
     pub max_lifetime: Option<Duration>,
     pub network: NetworkAccess,
     pub http: NetworkAccess,
+    pub filesystem: Filesystem,
     pub schedulers: usize,
     pub env: BTreeMap<String, String>,
     pub apps: Vec<String>,
@@ -77,6 +101,7 @@ impl GuestOptions {
             max_lifetime: None,
             network: NetworkAccess::Denied,
             http: NetworkAccess::Denied,
+            filesystem: Filesystem::default(),
             schedulers: 1,
             env: BTreeMap::new(),
             apps: Vec::new(),
@@ -354,7 +379,11 @@ impl Runtime {
     /// Arguments for optional manual debugging with the matching Wasmtime CLI.
     #[cfg(feature = "cli")]
     pub(crate) fn wasmtime_command(&self, options: &GuestOptions) -> anyhow::Result<Vec<String>> {
-        anyhow::ensure!(
+        ensure!(
+            matches!(options.filesystem, Filesystem::ReadWrite),
+            "the Wasmtime command can't express --read-only"
+        );
+        ensure!(
             options.network.rules().is_none() && options.http.rules().is_none(),
             "the Wasmtime command can't express network allowlists"
         );

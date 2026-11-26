@@ -3,8 +3,9 @@ mod fd;
 mod terminal;
 
 use crate::engine::{
-    Cancellation, CompilationCache, ExecutionOutcome, GuestOptions, Mode, NetworkAccess,
-    NetworkRules, Preload, RootOptions, Runtime, Usage, WASMTIME_VERSION, streams::Streams,
+    Cancellation, CompilationCache, ExecutionOutcome, Filesystem, GuestOptions, Mode,
+    NetworkAccess, NetworkRules, Preload, RootOptions, Runtime, Usage, WASMTIME_VERSION,
+    streams::Streams,
 };
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -94,6 +95,12 @@ struct Args {
     /// an optional `:port`
     #[arg(long, value_name = "RULE")]
     http_allow: Vec<crate::NetworkRule>,
+    /// Make the guest root read-only
+    #[arg(long, conflicts_with = "prepare_root", overrides_with = "read_only")]
+    read_only: bool,
+    /// Grant writes to a missing or empty guest directory in read-only mode (repeatable)
+    #[arg(long = "writable-dir", value_name = "PATH", requires = "read_only")]
+    writable_dirs: Vec<PathBuf>,
     /// Start an interactive guest IEx session
     #[arg(long)]
     iex: bool,
@@ -255,6 +262,13 @@ async fn execute(args: Args, usage: Arc<Usage>) -> Result<ExecutionOutcome> {
         .or_else(|| args.lifetime_ms.map(Duration::from_millis));
     options.network = access(args.network, args.network_allow);
     options.http = access(args.http, args.http_allow);
+    options.filesystem = if args.read_only {
+        Filesystem::ReadOnly {
+            writable_dirs: crate::WritableDirs::new(args.writable_dirs)?,
+        }
+    } else {
+        Filesystem::ReadWrite
+    };
     options.schedulers = args.schedulers;
     options.env = args.env.into_iter().collect::<BTreeMap<_, _>>();
     options.apps = args.apps;
@@ -346,9 +360,8 @@ async fn execute(args: Args, usage: Arc<Usage>) -> Result<ExecutionOutcome> {
             return Ok(ExecutionOutcome::Cancelled);
         }
         let (prepared, options) = tokio::task::spawn_blocking(move || {
-            runtime
-                .prepare(&options)
-                .map(|prepared| (prepared, options))
+            let prepared = runtime.prepare(&options)?;
+            Ok::<_, anyhow::Error>((prepared, options))
         })
         .await??;
         Ok(prepared.run(options, streams, cancel.clone()).await)

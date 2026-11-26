@@ -1,8 +1,38 @@
-use kettlecorn::{EvalOptions, Language, Preload, Runtime, Value, VmOptions};
+use kettlecorn::{EvalOptions, Filesystem, Language, Preload, Runtime, Value, VmOptions, WritableDirs};
 use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Notify;
+
+#[tokio::test]
+async fn read_only_vm_can_write_to_explicit_scratch_space() {
+    let Some(directory) = std::env::var_os("KETTLECORN_TEST_RUNTIME") else {
+        return;
+    };
+    let runtime = Runtime::load(directory).unwrap();
+    let mut options = VmOptions::default();
+    options.filesystem = Filesystem::ReadOnly {
+        writable_dirs: WritableDirs::new(["/home".into()]).unwrap(),
+    };
+    let vm = runtime.start(options).await.unwrap();
+    let result = vm
+        .eval(
+            r#"
+            {:error, _} = File.write("/tmp/output", "denied")
+            path = Path.join(System.user_home!(), "output")
+            File.write!(path, "scratch")
+            File.read!(path)
+            "#,
+            EvalOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        result.result.unwrap().value,
+        Some(Value::Binary(b"scratch".to_vec()))
+    );
+    vm.shutdown().await.result.unwrap();
+}
 
 #[tokio::test]
 async fn oversized_eval_results_keep_inspected_output_and_leave_the_vm_running() {

@@ -28,14 +28,18 @@ pub(crate) fn populate(
             copy_directory(app, &root.join("app"), &mut HashSet::new())?;
         }
         for (source, destination) in &options.directories {
-            copy_directory(source, &guest_path(root, destination)?, &mut HashSet::new())?;
+            let destination = root.join(guest_relative_path(destination)?);
+            copy_directory(source, &destination, &mut HashSet::new())?;
         }
         for (source, destination) in &options.files {
-            copy_file(source, &guest_path(root, destination)?)?;
+            copy_file(source, &root.join(guest_relative_path(destination)?))?;
         }
         if let Some(certificates) = &options.certificates {
             let path = certificate_path.context("runtime does not define KETTLECORN_CACERTFILE")?;
-            copy_file(certificates, &guest_path(root, Path::new(path))?)?;
+            copy_file(
+                certificates,
+                &root.join(guest_relative_path(Path::new(path))?),
+            )?;
         }
         Ok(())
     })();
@@ -45,25 +49,90 @@ pub(crate) fn populate(
     result
 }
 
-fn guest_path(root: &Path, path: &Path) -> Result<PathBuf> {
+fn guest_relative_path(path: &Path) -> Result<PathBuf> {
     ensure!(
         path.is_absolute(),
         "guest destination must be absolute: {}",
         path.display()
     );
-    let mut destination = root.to_path_buf();
+    let mut relative = PathBuf::new();
     for component in path.components() {
         match component {
             Component::RootDir => {}
-            Component::Normal(name) => destination.push(name),
+            Component::Normal(name) => relative.push(name),
             _ => anyhow::bail!("invalid guest destination: {}", path.display()),
         }
     }
     ensure!(
-        destination != root,
+        !relative.as_os_str().is_empty(),
         "guest destination cannot replace the root"
     );
-    Ok(destination)
+    Ok(relative)
+}
+
+/// Validated absolute guest paths for writable scratch directories.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WritableDirs(Vec<(PathBuf, String)>);
+
+impl WritableDirs {
+    /// Rejects invalid, non-UTF-8, and overlapping guest paths.
+    pub fn new(paths: impl IntoIterator<Item = PathBuf>) -> Result<Self, crate::Error> {
+        Self::parse(paths).map_err(crate::Error::InvalidOptions)
+    }
+
+    fn parse(paths: impl IntoIterator<Item = PathBuf>) -> Result<Self> {
+        let mut directories: Vec<(PathBuf, String)> = Vec::new();
+        for path in paths {
+            let relative = guest_relative_path(&path)?;
+            let guest = Path::new("/")
+                .join(&relative)
+                .into_os_string()
+                .into_string()
+                .map_err(|_| anyhow::anyhow!("writable directory must be UTF-8"))?;
+            ensure!(
+                !directories
+                    .iter()
+                    .any(|(other, _)| relative.starts_with(other) || other.starts_with(&relative)),
+                "overlapping writable directories at {guest}"
+            );
+            directories.push((relative, guest));
+        }
+        Ok(Self(directories))
+    }
+
+    pub(crate) fn stage(&self, root: &Path) -> Result<()> {
+        for (relative, guest) in &self.0 {
+            check_scratch(root, relative).with_context(|| format!("writable directory {guest}"))?;
+        }
+        for (host, guest) in self.mounts(root) {
+            fs::create_dir_all(host)
+                .with_context(|| format!("create writable directory {guest}"))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn mounts(&self, root: &Path) -> impl Iterator<Item = (PathBuf, &str)> {
+        self.0
+            .iter()
+            .map(|(relative, guest)| (root.join(relative), guest.as_str()))
+    }
+}
+
+fn check_scratch(root: &Path, path: &Path) -> Result<()> {
+    let mut target = root.to_path_buf();
+    for component in path.components() {
+        target.push(component.as_os_str());
+        match fs::symlink_metadata(&target) {
+            Ok(metadata) => ensure!(metadata.is_dir(), "{} is not a directory", target.display()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let entry = fs::read_dir(&target)
+        .and_then(|mut entries| entries.next().transpose())
+        .with_context(|| format!("read {}", target.display()))?;
+    ensure!(entry.is_none(), "directory must be empty after staging");
+    Ok(())
 }
 
 fn copy_directory(
@@ -146,6 +215,47 @@ fn copy_file(source: &Path, destination: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn writable_paths_are_validated_before_staging() {
+        for (paths, expected) in [
+            (vec!["/"], "cannot replace the root"),
+            (vec!["relative"], "must be absolute"),
+            (vec!["/tmp/../home"], "invalid guest destination"),
+            (
+                vec!["/tmp", "/tmp/child"],
+                "overlapping writable directories",
+            ),
+            (vec!["/tmp", "/tmp/."], "overlapping writable directories"),
+        ] {
+            let result = WritableDirs::new(paths.into_iter().map(PathBuf::from));
+            let Err(crate::Error::InvalidOptions(error)) = result else {
+                panic!("expected invalid options for {expected}");
+            };
+            assert!(error.to_string().contains(expected), "{error:#}");
+        }
+    }
+
+    #[test]
+    fn writable_mounts_require_empty_real_directories() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("tmp")).unwrap();
+        fs::write(root.path().join("tmp/file"), "").unwrap();
+        symlink(root.path().join("tmp"), root.path().join("link")).unwrap();
+        for (path, expected) in [
+            ("/tmp", "directory must be empty after staging"),
+            ("/link/nested", "is not a directory"),
+            ("/tmp/file", "is not a directory"),
+        ] {
+            let directories = WritableDirs::new([path.into()]).unwrap();
+            let error = directories.stage(root.path()).unwrap_err();
+            assert!(format!("{error:#}").contains(expected));
+        }
+
+        let directories = WritableDirs::new(["/scratch/nested".into()]).unwrap();
+        directories.stage(root.path()).unwrap();
+        assert!(root.path().join("scratch/nested").is_dir());
+    }
 
     #[test]
     fn assembles_writable_copies_with_app_code_files_and_selected_certificates() {
