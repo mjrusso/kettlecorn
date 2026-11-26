@@ -33,7 +33,7 @@ directory. Distribute that directory with the runtime.
 |---|---|---|
 | [Erlang/OTP](https://github.com/erlang/otp) 29.1.2 | the emulator (`beam.wasm`, `beam-http.wasm`) and the kernel, stdlib, compiler, crypto, asn1, public_key and ssl applications, built with Popcorn's and Kettlecorn's patches | Apache-2.0 (and the licenses in `licenses/otp/LICENSES`) |
 | [Popcorn](https://github.com/software-mansion/popcorn) | its OTP patches, compiled into the emulator | Apache-2.0 |
-| [Elixir](https://github.com/elixir-lang/elixir) 1.20 | the elixir, logger, iex, eex and ex_unit applications | Apache-2.0 (and the licenses in `licenses/elixir/LICENSES`) |
+| [Elixir](https://github.com/elixir-lang/elixir) 1.20 | the elixir, logger, iex, eex, ex_unit and mix applications | Apache-2.0 (and the licenses in `licenses/elixir/LICENSES`) |
 | [wasi-libc](https://github.com/WebAssembly/wasi-libc) | statically linked into the emulator | Apache-2.0 WITH LLVM-exception, Apache-2.0, MIT |
 | [LLVM compiler-rt](https://github.com/llvm/llvm-project) builtins | statically linked into the emulator | Apache-2.0 WITH LLVM-exception |
 | [OpenSSL](https://www.openssl.org) 3.5 | statically linked into the emulator (`:crypto`) | Apache-2.0 |

@@ -3,7 +3,8 @@
 # launch/module and http-module select the emulator for each HTTP grant.
 # launch/engine-version records the embedded Wasmtime version.
 # launch/libraries lists the applications in root/lib that bundles may replace.
-# Each VM must run on a private, writable copy of root/.
+# Each VM must run on a private, writable copy of root/. tools/mix holds Mix,
+# which only the project compiler guest gets.
 { lib, stdenvNoCC, jq, wasm-tools, elixir, otp, guestDeps, licenseSources, manifest, launcher }:
 let
   launchFiles = {
@@ -71,8 +72,9 @@ stdenvNoCC.mkDerivation {
     chmod -R u+w $root
 
     # The guest app, compiled with Req on the code path so that its Req
-    # adapter (Kettlecorn.HTTP.ReqAdapter) is included.
-    pa=()
+    # adapter (Kettlecorn.HTTP.ReqAdapter) is included, and Mix for the
+    # project compiler's SCM.
+    pa=(-pa ${elixir}/lib/elixir/lib/mix/ebin)
     for app in ${guestDeps}/*; do pa+=(-pa $app/ebin); done
     elixirc "''${pa[@]}" -o $root/lib/kettlecorn_guest/ebin $(find lib -name '*.ex')
     substitute kettlecorn_guest.app.src $root/lib/kettlecorn_guest/ebin/kettlecorn_guest.app \
@@ -90,6 +92,9 @@ stdenvNoCC.mkDerivation {
     cp -R ${launcher}/share/licenses/kettlecorn-launcher $out/licenses/launcher
     cp ${otp}/beam.wasm ${otp}/beam-http.wasm $out/
     cp -R root $out/
+    # Outside root/, so that VMs don't copy it.
+    mkdir -p $out/tools/mix
+    cp -R ${elixir}/lib/elixir/lib/mix/ebin $out/tools/mix/
     # Record required host interfaces in the manifest.
     imports() {
       wasm-tools component wit "$1" | sed -n 's/^ *import \(.*\);$/\1/p' | sort -u | jq -R . | jq -s .
