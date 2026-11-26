@@ -11,6 +11,9 @@
 #                       applications replace the runtime's, and it starts
 #                       first, like `mix run` / `iex -S mix`
 #   --iex               start IEx (raw-mode line editing in a terminal)
+#   --read-only         make the guest root read-only
+#   --writable-dir PATH allow writes to an empty or missing guest directory
+#                       (repeatable, requires --read-only)
 #   --max-memory BYTES  maximum WebAssembly linear memory (default: unlimited)
 #   --timeout DURATION  lifetime, including compilation, boot and output draining (e.g. 2s, 500ms)
 #   --fuel N            Wasmtime execution budget, including guest boot
@@ -45,7 +48,7 @@ set -euo pipefail
 runtime="${KETTLECORN_RUNTIME:-}"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 [[ -z "${runtime}" && -f "${here}/../manifest.json" ]] && runtime="$(cd "${here}/.." && pwd)"
-limits=()
+forwarded_options=()
 network=false
 sockets=false
 http=false
@@ -78,9 +81,15 @@ while [[ $# -gt 0 ]]; do
         --runtime) runtime="$2"; shift 2 ;;
         --app) app="$(cd "$2" && pwd -P)"; shift 2 ;;
         --iex) iex=true; shift ;;
-        --max-memory) limits+=(--max-memory "$2"); shift 2 ;;
-        --timeout) limits+=(--timeout "$2"); shift 2 ;;
-        --fuel) limits+=(--fuel "$2"); shift 2 ;;
+        --read-only) forwarded_options+=("$1"); shift ;;
+        --writable-dir|--max-memory|--timeout|--fuel)
+            [[ $# -ge 2 && -n "$2" && "$2" != --* ]] || {
+                echo "kettlecorn-run: $1 requires a value" >&2
+                exit 64
+            }
+            forwarded_options+=("$1" "$2")
+            shift 2
+            ;;
         --network) network=true; sockets=true; shift ;;
         --cacertfile) cacertfile="$2"; shift 2 ;;
         --http) http=true; shift ;;
@@ -186,4 +195,4 @@ if [[ "${iex}" == true && -t 0 && -t 1 ]]; then
     read -r rows cols < <(stty size) || true
     options+=(--env "TERM=${TERM:-xterm}" --env "COLUMNS=${cols:-80}" --env "LINES=${rows:-24}")
 fi
-run_child "${runtime}/bin/kettlecorn-launch" "${options[@]}" ${limits[@]+"${limits[@]}"} -- ${extra[@]+"${extra[@]}"}
+run_child "${runtime}/bin/kettlecorn-launch" "${options[@]}" ${forwarded_options[@]+"${forwarded_options[@]}"} -- ${extra[@]+"${extra[@]}"}
