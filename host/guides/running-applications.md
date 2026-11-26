@@ -208,6 +208,8 @@ directory. To make a standalone copy, dereference the symlinks (`cp -RL`).
 `Kettlecorn.Source.compile/2` (Elixir) and `Runtime::compile` (Rust) build
 an OTP application in a guest using the runtime's Elixir and Erlang compilers.
 Use guest compilation for source code you don't trust.
+[Compiling code in the guest](../notebooks/compiling-code.livemd) walks
+through compiling, checking, combining, and reloading.
 
 ```elixir
 {:ok, %{dir: dir}} =
@@ -399,6 +401,10 @@ replacement bundle for the same runtime and load it into the running VM:
 {:ok, %{loaded: ["Elixir.Plugin"]}} = Kettlecorn.reload(vm, v2)
 {:ok, %{"value" => 43}} = Kettlecorn.eval(vm, "Plugin.answer()")
 ```
+
+[Pulse Field](https://github.com/mjrusso/kettlecorn/blob/main/examples/README.md#hot-reloading)
+uses `Runtime::compile` and `Vm::reload` to load a new version of an Elixir
+script into its running VM each time the file is saved.
 
 Reloading requires a writable root. The guest first checks that every module
 in the bundle is new to the VM or belongs to one of the bundle's applications;

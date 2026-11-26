@@ -153,8 +153,8 @@ GenServer.start(Discount, 0.1, name: :discount)
 {:ok, 90.0} = Kettlecorn.call(rules, :discount, {:price, 100})
 ```
 
-A call that exceeds its timeout returns `{:error, :timeout}`. Stop the
-plugin's VM before replacing it:
+The call returns `{:error, :timeout}` while the guest handler is still
+running. Stop the VM to end it.
 
 ```elixir
 {:error, :timeout} = Kettlecorn.call(rules, :discount, :hang, 1_000)
@@ -163,6 +163,9 @@ Kettlecorn.stop(rules)
 
 A plugin that needs Hex packages can be packaged as a Mix application with
 `mix kettlecorn.cook` and started with `Kettlecorn.start_link(app: dir)`.
+To compile a plugin from source you don't trust, check what it calls, and
+update it without restarting its VM, see
+[Compiling code in the guest](compiling-code.livemd).
 
 ## Run submission tests with ExUnit
 

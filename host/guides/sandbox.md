@@ -444,6 +444,9 @@ Review the behavior of each allowed API.
 The report includes calls from `on_load` callbacks. Stripping removes
 persisted attributes, so `module_info(:attributes)` returns an empty list.
 
+[Compiling code in the guest](../notebooks/compiling-code.livemd#check-a-program-against-an-allowlist)
+implements this check and shows the report for a module it refuses.
+
 ## Process isolation
 
 ### Elixir host and CLI

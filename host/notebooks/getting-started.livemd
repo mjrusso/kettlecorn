@@ -241,6 +241,8 @@ Kettlecorn.stop(vm)
   GenServers, messages, host calls, and returned guest values.
 * The [use cases notebook](use-cases.livemd) runs untrusted code in a
   service, exposes operations through host calls, and runs submission tests.
+* [Compiling code in the guest](compiling-code.livemd) compiles source in
+  a disposable guest, checks what it calls, and reloads a running VM.
 * The [internals notebook](internals.livemd) looks at the runtime, the
   launcher command line and the protocol.
 * [Troubleshooting](../guides/running-applications.md#troubleshooting) covers

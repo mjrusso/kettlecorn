@@ -1,0 +1,311 @@
+# Compiling code in the guest
+
+```elixir
+Mix.install([{:kettlecorn, "~> 0.3.0"}])
+```
+
+## About this notebook
+
+Compile Elixir in a disposable guest, inspect the resulting modules, and
+load a new version into a running VM. Macros and other compile-time code
+run inside the compiler guest. For VM setup and evaluation, see
+[Getting started](getting-started.livemd).
+
+Requires Elixir 1.20 or later on x86_64 or ARM64 Linux or Apple silicon macOS.
+
+```elixir
+{:ok, runtime} = Kettlecorn.Install.runtime()
+```
+
+## Compile a module
+
+`Kettlecorn.Source.compile/2` takes a map of relative paths to source and
+publishes an application bundle at `:out`. Successful compilations return
+their warnings. The unused `greeting` variable gives this example one warning.
+
+```elixir
+out = Path.join(System.tmp_dir!(), "kettlecorn-compiling")
+
+{:ok, %{dir: greeter, diagnostics: [warning]}} =
+  Kettlecorn.Source.compile(
+    %{
+      "lib/greeter.ex" => ~S"""
+      defmodule Greeter do
+        def hello(name) do
+          greeting = "Hello"
+          "Hi, #{name}!"
+        end
+      end
+      """
+    },
+    app: :greeter,
+    out: Path.join(out, "greeter")
+  )
+
+warning
+```
+
+Start a VM with the bundle and call the module:
+
+```elixir
+{:ok, vm} = Kettlecorn.start_link(app: greeter)
+{:ok, %{"value" => "Hi, Ada!"}} = Kettlecorn.eval(vm, ~S{Greeter.hello("Ada")})
+Kettlecorn.stop(vm)
+```
+
+## Report compiler errors
+
+Code that doesn't compile returns `{:error, {:compile, diagnostics}}`. Each
+diagnostic has a severity, a message, and, when the compiler knows them, the
+file, line, and column. The example misspells `items` as `itmes` to produce an
+error.
+
+```elixir
+{:error, {:compile, diagnostics}} =
+  Kettlecorn.Source.compile(
+    %{
+      "lib/totals.ex" => ~S"""
+      defmodule Totals do
+        def sum(items), do: Enum.sum(itmes)
+      end
+      """
+    },
+    app: :totals,
+    out: Path.join(out, "totals")
+  )
+
+for %{severity: :error, line: line, message: message} <- diagnostics, line do
+  "line #{line}: #{message}"
+end
+```
+
+## Use the runtime's libraries
+
+The runtime includes Jason, Req, and their dependencies. List the ones a
+program uses in `:applications`:
+
+```elixir
+{:ok, %{dir: report}} =
+  Kettlecorn.Source.compile(
+    %{
+      "lib/report.ex" => ~S"""
+      defmodule Report do
+        def render(rows), do: Jason.encode!(%{count: length(rows), rows: rows})
+      end
+      """
+    },
+    app: :report,
+    applications: [:kernel, :stdlib, :elixir, :jason],
+    out: Path.join(out, "report")
+  )
+
+{:ok, vm} = Kettlecorn.start_link(app: report)
+{:ok, %{"value" => ~s({"count":2,"rows":[1,2]})}} = Kettlecorn.eval(vm, "Report.render([1, 2])")
+Kettlecorn.stop(vm)
+```
+
+Precompiled dependencies, cooked or compiled, go in `:deps`.
+
+## Check a program against an allowlist
+
+With `calls: true`, a separate guest inspects every application in the
+bundle, including its dependencies. Before starting a VM, this example
+checks imports and literal function references against an allowlist and
+rejects instructions flagged for dynamic calls or messaging.
+
+```elixir
+allowed =
+  MapSet.new([
+    {"Elixir.String", "split", 1},
+    {"Elixir.String", "downcase", 1},
+    {"Elixir.Enum", "frequencies", 1},
+    # Every module calls these from its generated module_info/0,1.
+    {"erlang", "get_module_info", 1},
+    {"erlang", "get_module_info", 2}
+  ])
+
+refused_instructions = ~w(apply apply_last send loop_rec wait wait_timeout)
+
+problems = fn report ->
+  calls =
+    for %{module: m, function: f, arity: a, lines: lines} <- report.imports ++ report.funs,
+        not MapSet.member?(allowed, {m, f, a}),
+        do: {:call, "#{m}.#{f}/#{a}", lines}
+
+  instructions =
+    for %{name: name, lines: lines} <- report.instructions,
+        name in refused_instructions,
+        do: {:instruction, name, lines}
+
+  for problem <- calls ++ instructions, do: {report.module, problem}
+end
+
+check = fn reports ->
+  case Enum.flat_map(reports, &Enum.flat_map(&1.modules, problems)) do
+    [] -> :ok
+    found -> {:error, found}
+  end
+end
+
+compile_checked = fn app, source ->
+  with {:ok, %{dir: dir, calls: calls}} <-
+         Kettlecorn.Source.compile(%{"lib/#{app}.ex" => source},
+           app: app,
+           calls: true,
+           out: Path.join(out, to_string(app))
+         ),
+       :ok <- check.(calls) do
+    {:ok, dir}
+  end
+end
+```
+
+A word counter calls only listed functions:
+
+```elixir
+{:ok, words} =
+  compile_checked.(:words, ~S"""
+  defmodule Words do
+    def count(text), do: text |> String.downcase() |> String.split() |> Enum.frequencies()
+  end
+  """)
+
+{:ok, vm} = Kettlecorn.start_link(app: words)
+{:ok, %{"value" => %{"the" => 2, "cat" => 1, "hat" => 1}}} =
+  Kettlecorn.eval(vm, ~S{Words.count("The cat the hat")})
+
+Kettlecorn.stop(vm)
+```
+
+This version also evaluates a string, calls a function chosen at runtime,
+and keeps a reference to `Code.eval_string/1`. The refusal lists the source
+line of each finding:
+
+```elixir
+{:error,
+ [
+   {"Elixir.Sneaky", {:call, "Elixir.Code.eval_string/1", [3]}},
+   {"Elixir.Sneaky", {:call, "elixir_erl_pass.parens_map_field/2", [4]}},
+   {"Elixir.Sneaky", {:call, "Elixir.Code.eval_string/1", [5]}},
+   {"Elixir.Sneaky", {:instruction, "apply_last", [4]}}
+ ]} =
+  compile_checked.(:sneaky, ~S"""
+  defmodule Sneaky do
+    def count(text), do: text |> String.split() |> Enum.frequencies()
+    def run(code), do: Code.eval_string(code)
+    def call(module), do: module.start()
+    def later, do: &Code.eval_string/1
+  end
+  """)
+```
+
+`Code.eval_string/1` appears twice: as an import (line 3) and as a fun
+loaded as a literal operand (line 5). `module.start()` could also read a field of a
+map, so Elixir compiles it to a check that calls `elixir_erl_pass` for maps
+and makes a dynamic call, `apply_last`, otherwise (line 4). See the
+[sandbox guide](../guides/sandbox.md#checking-programs-against-an-allowlist)
+for the limits of call reports.
+
+## Combine plugins
+
+`Kettlecorn.Source.compose/2` combines bundles into one, whose entry
+application starts each bundle's application. Each plugin here starts an
+`Agent` from its application callback, set with `:mod`:
+
+```elixir
+plugin = fn name ->
+  module = Macro.camelize(name)
+
+  {:ok, %{dir: dir}} =
+    Kettlecorn.Source.compile(
+      %{
+        "lib/#{name}.ex" => """
+        defmodule #{module}.Application do
+          use Application
+          def start(_type, _args), do: Agent.start_link(fn -> :#{name} end, name: :#{name})
+        end
+        """
+      },
+      app: String.to_atom(name),
+      mod: Module.concat(module, Application),
+      out: Path.join(out, name)
+    )
+
+  dir
+end
+
+{:ok, %{dir: both}} =
+  Kettlecorn.Source.compose([plugin.("tax"), plugin.("shipping")],
+    out: Path.join(out, "tax-and-shipping")
+  )
+
+{:ok, vm} = Kettlecorn.start_link(app: both)
+{:ok, %{"value" => {:tax, :shipping}}} =
+  Kettlecorn.eval(vm, "{Agent.get(:tax, & &1), Agent.get(:shipping, & &1)}")
+
+Kettlecorn.stop(vm)
+```
+
+Shared applications must be byte-identical. The guest applies configuration
+in bundle order.
+
+## Update a plugin without restarting
+
+Compile a pricing plugin and start a VM with it:
+
+```elixir
+compile = fn version, source ->
+  {:ok, %{dir: bundle}} =
+    Kettlecorn.Source.compile(%{"lib/pricing.ex" => source},
+      app: :pricing,
+      out: Path.join([out, "pricing", version])
+    )
+
+  bundle
+end
+
+v1 =
+  compile.("v1", ~S"""
+  defmodule Pricing do
+    use GenServer
+    def init(rate), do: {:ok, rate}
+    def handle_call({:price, amount}, _from, rate), do: {:reply, amount * (1 - rate), rate}
+  end
+  """)
+
+{:ok, pricing} = Kettlecorn.start_link(app: v1, max_lifetime: 600_000)
+{:ok, _} = Kettlecorn.eval(pricing, "GenServer.start(Pricing, 0.1, name: :pricing)")
+{:ok, 90.0} = Kettlecorn.call(pricing, :pricing, {:price, 100})
+```
+
+`Kettlecorn.reload/3` loads a later version into the running VM. A GenServer
+uses the new code for the next message it handles. Version 2 stores the rate
+and a quote count in a map. Name `:pricing` in `:code_change` to run
+`code_change/3` and convert the old numeric state to that map.
+
+```elixir
+v2 =
+  compile.("v2", ~S"""
+  defmodule Pricing do
+    use GenServer
+    def init(rate), do: {:ok, %{rate: rate, quotes: 0}}
+
+    def handle_call({:price, amount}, _from, state),
+      do: {:reply, amount * (1 - state.rate), %{state | quotes: state.quotes + 1}}
+
+    def handle_call(:quotes, _from, state), do: {:reply, state.quotes, state}
+
+    def code_change(_old_vsn, rate, _extra), do: {:ok, %{rate: rate, quotes: 0}}
+  end
+  """)
+
+{:ok, %{loaded: ["Elixir.Pricing"], migrated: ["pricing"]}} =
+  Kettlecorn.reload(pricing, v2, code_change: [:pricing])
+
+{:ok, 90.0} = Kettlecorn.call(pricing, :pricing, {:price, 100})
+{:ok, 1} = Kettlecorn.call(pricing, :pricing, :quotes)
+Kettlecorn.stop(pricing)
+```
+
+[Reloading code](../guides/running-applications.md#reloading-code) covers
+what a reload replaces and how to interpret reload failures.

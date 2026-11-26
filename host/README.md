@@ -185,6 +185,7 @@ install the published package and runtime. The remaining notebooks are
 independent:
 
 * [Use cases](notebooks/use-cases.livemd): user code, plugins, and submission tests.
+* [Compiling code in the guest](notebooks/compiling-code.livemd): source compilation, call reports, and reloads.
 * [Network access](notebooks/network.livemd): sockets, HTTP, and denied operations.
 * [Validating guest data](notebooks/guest-data.livemd): constructors and nested results.
 
