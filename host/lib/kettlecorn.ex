@@ -52,6 +52,7 @@ defmodule Kettlecorn do
 
   alias Kettlecorn.Options
   alias Kettlecorn.Protocol
+  alias Kettlecorn.Reload
   alias Kettlecorn.Timeout
   alias Kettlecorn.VM
   alias Kettlecorn.VM.HostCalls
@@ -374,6 +375,102 @@ defmodule Kettlecorn do
   def stats(vm) do
     {instance, os_pid} = GenServer.call(vm, :stats_source)
     VM.Stats.read(instance, os_pid)
+  end
+
+  @reload_schema NimbleOptions.new!(
+                   purge: [
+                     type: {:in, [:soft, :hard]},
+                     default: :soft,
+                     doc: """
+                     What to do with processes still running a version of a changed module older
+                     than the current one. `:soft` leaves them running and refuses the reload with
+                     `{:old_code_in_use, modules}`; `:hard` kills them.
+                     """
+                   ],
+                   code_change: [
+                     type: {:list, :atom},
+                     default: [],
+                     doc: """
+                     Registered names of `gen_server`, `gen_statem`, or other `:sys`-compliant
+                     processes whose state to convert. When the reload loads any module, each one
+                     is suspended before the new code loads, its `code_change/3` callback runs
+                     with its callback module's previous `vsn` attribute and `[]`, and it is
+                     resumed.
+                     """
+                   ],
+                   timeout: [
+                     type: :timeout,
+                     default: 30_000,
+                     doc: """
+                     Milliseconds to wait for the reply. The guest can continue a reload after
+                     the caller times out.
+                     """
+                   ]
+                 )
+
+  @doc """
+  Replaces the code of the applications in `bundle`, a cooked or compiled bundle
+  for this runtime, while the VM runs. Reloading requires a writable root.
+
+  The guest writes each application's files to a new directory and loads every
+  module that is new or whose code differs from the loaded version, all at once:
+  either every module loads or none does. Modules that left an application's
+  `ebin` are deleted. A successful reload replaces the applications' other files,
+  such as those in `priv/`, even when no module changed, and moves each
+  application to a new directory, so `Application.app_dir/1` returns a new path.
+
+  Running processes keep their state. A call to `Module.function(...)` enters
+  the current version of `Module`. Local calls within the module stay in the
+  version already running. To migrate state, name the process in `:code_change`
+  to run its `code_change/3` callback.
+
+  Applications that are new to the VM are added to the code path and their
+  modules loaded, but they are not started. Configuration and application
+  specifications do not change until the VM restarts. Modules loaded by a reload
+  are not late loads, so this works with `preload: :strict`.
+
+  Returns `{:ok, %{loaded: modules, removed: modules, unchanged: count,
+  migrated: names}}` with module and process names as strings, where `loaded`
+  lists the modules that loaded and is empty when only other files changed, or
+  `{:error, reason}`: `:incompatible_bundle`, `{:module_conflict, modules}`,
+  `{:no_process, names}`, `{:not_written, [message]}`, `{:invalid_modules, modules}`,
+  `{:old_code_in_use, modules}`, `{:not_suspended, names}`, `{:not_loaded, modules}`,
+  `{:code_change_failed, names}`, `{:not_resumed, names}`, or a reason `call/4`
+  returns. `:invalid_modules` includes new or changed modules with `on_load` hooks.
+  Restart the VM with the new bundle to load those modules.
+  `:module_conflict` names modules that belong to an application the
+  bundle omits, to the runtime, or to two of the bundle's applications. The guest
+  checks the request and writes the new files before it purges or suspends
+  anything. After `{:code_change_failed, names}` the new code is loaded, those
+  processes were resumed with the state they had, and the other processes in
+  `:code_change` were converted. `{:not_resumed, names}` is returned in place of
+  any other result when those processes may still be suspended; the new code may
+  or may not be loaded. The guest's other refusals come before any new code loads:
+  they leave the current code and the application files as they were, but by
+  `{:old_code_in_use, modules}`, `{:not_suspended, names}`, or
+  `{:not_loaded, modules}` the guest may already have purged the old versions of
+  changed modules, which with `purge: :hard` kills the processes running them.
+  The bundle's files are sent in one request, which is limited to 64 MiB.
+
+  #{NimbleOptions.docs(@reload_schema)}
+  """
+  @spec reload(vm(), Path.t(), keyword()) ::
+          {:ok,
+           %{
+             loaded: [String.t()],
+             removed: [String.t()],
+             unchanged: non_neg_integer(),
+             migrated: [String.t()]
+           }}
+          | {:error, term()}
+  def reload(vm, bundle, opts \\ []) do
+    opts = Options.validate!(opts, @reload_schema)
+
+    with {:ok, request} <- Reload.request(bundle, opts) do
+      vm
+      |> guest_call("kettlecorn_reloader", request, Timeout.request(opts[:timeout]))
+      |> Reload.decode()
+    end
   end
 
   @doc "Stops the VM and its launcher process."

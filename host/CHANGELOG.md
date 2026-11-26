@@ -19,6 +19,9 @@
 * Combine existing bundles with `Kettlecorn.Source.compose/2`.
 * Set `calls: true` to report imports, literal function references, and
   selected instructions for each application.
+* [Reload a bundle's code](guides/running-applications.md#reloading-code)
+  into a running VM with `Kettlecorn.reload/3`. Name processes in
+  `:code_change` to run their `code_change/3` callbacks.
 * Guest applications can use [`Kettlecorn.Budget`](guides/guest-api.md#reduction-budgets)
   to count and limit reductions for a worker and its descendants.
 

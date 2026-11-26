@@ -1,0 +1,128 @@
+defmodule Kettlecorn.ReloadTest do
+  # Compiles bundles in disposable guests, which are CPU-heavy.
+  use ExUnit.Case, async: false
+
+  @moduletag :tmp_dir
+  @moduletag :integration
+
+  defp version(tmp, n, extra \\ "") do
+    compile(tmp, "v#{n}", """
+    defmodule Counter do
+      def version, do: #{n}
+
+      def wait do
+        receive do
+          :stop -> :ok
+        end
+      end
+    end
+    #{extra}
+    """)
+  end
+
+  defp compile(tmp, name, source) do
+    {:ok, %{dir: dir}} =
+      Kettlecorn.Source.compile(%{"lib/counter.ex" => source},
+        app: :counter,
+        out: Path.join(tmp, name),
+        runtime: TestRuntime.runtime(),
+        cache: false
+      )
+
+    dir
+  end
+
+  defp store(tmp, name, get, code_change) do
+    compile(tmp, name, """
+    defmodule Store do
+      use GenServer
+      def init(state), do: {:ok, state}
+      def handle_call(:get, _from, state), do: {:reply, #{get}, state}
+      #{code_change}
+    end
+    """)
+  end
+
+  defp value(vm, code) do
+    {:ok, %{"value" => value}} = Kettlecorn.eval(vm, code)
+    value
+  end
+
+  test "replaces, adds, and removes modules in a running VM", %{tmp_dir: tmp} do
+    {:ok, vm} = Kettlecorn.start_link(TestRuntime.opts(app: version(tmp, 1), preload: :strict))
+    assert value(vm, "Counter.version()") == 1
+
+    v2 = version(tmp, 2, "defmodule Counter.Extra do\n  def hi, do: :hi\nend")
+    assert {:ok, %{loaded: loaded, removed: [], unchanged: 0}} = Kettlecorn.reload(vm, v2)
+    assert Enum.sort(loaded) == ["Elixir.Counter", "Elixir.Counter.Extra"]
+    assert value(vm, "{Counter.version(), Counter.Extra.hi()}") == {2, :hi}
+
+    assert {:ok, %{loaded: [], unchanged: 2}} = Kettlecorn.reload(vm, v2)
+
+    assert {:ok, %{loaded: ["Elixir.Counter"], removed: ["Elixir.Counter.Extra"]}} =
+             Kettlecorn.reload(vm, version(tmp, 3))
+
+    assert value(vm, "{Counter.version(), :code.is_loaded(Counter.Extra)}") == {3, false}
+    assert [_current] = value(vm, ~S{File.ls!("/app/reloads")})
+  end
+
+  test "soft purging refuses to replace code a process still runs", %{tmp_dir: tmp} do
+    {:ok, vm} = Kettlecorn.start_link(TestRuntime.opts(app: version(tmp, 1)))
+    assert value(vm, "Process.register(spawn(&Counter.wait/0), :waiter)")
+
+    # The waiter keeps running version 1, which becomes old code.
+    assert {:ok, _} = Kettlecorn.reload(vm, version(tmp, 2))
+    v3 = version(tmp, 3)
+    assert {:error, {:old_code_in_use, ["Elixir.Counter"]}} = Kettlecorn.reload(vm, v3)
+    assert value(vm, "Counter.version()") == 2
+
+    assert {:ok, %{loaded: ["Elixir.Counter"]}} = Kettlecorn.reload(vm, v3, purge: :hard)
+    assert value(vm, "{Counter.version(), Process.whereis(:waiter)}") == {3, nil}
+  end
+
+  test "converts the state of named processes", %{tmp_dir: tmp} do
+    {:ok, vm} = Kettlecorn.start_link(TestRuntime.opts(app: store(tmp, "v1", "state", "")))
+    assert {:ok, _} = Kettlecorn.eval(vm, "GenServer.start(Store, 1, name: :store)")
+
+    v2 =
+      store(tmp, "v2", "{:v2, state.count}", """
+      def code_change(vsn, count, []) when is_integer(vsn), do: {:ok, %{count: count}}
+      """)
+
+    assert {:error, {:no_process, ["missing"]}} =
+             Kettlecorn.reload(vm, v2, code_change: [:store, :missing])
+
+    assert {:ok, %{loaded: ["Elixir.Store"], migrated: ["store"]}} =
+             Kettlecorn.reload(vm, v2, code_change: [:store])
+
+    assert value(vm, "GenServer.call(:store, :get)") == {:v2, 1}
+    assert {:ok, %{loaded: [], migrated: []}} = Kettlecorn.reload(vm, v2, code_change: [:store])
+
+    v3 = store(tmp, "v3", "{:v3, state.count}", "def code_change(_, _, _), do: {:error, :no}")
+
+    assert {:error, {:code_change_failed, ["store"]}} =
+             Kettlecorn.reload(vm, v3, code_change: [:store])
+
+    assert value(vm, "GenServer.call(:store, :get)") == {:v3, 1}
+
+    # The callback outlasts the reloader's five-second wait.
+    v4 =
+      store(tmp, "v4", "{:v4, state.count}", """
+      def code_change(_, state, []), do: (Process.sleep(6_000); {:ok, %{count: state.count + 1}})
+      """)
+
+    assert {:ok, %{migrated: ["store"]}} = Kettlecorn.reload(vm, v4, code_change: [:store])
+    assert value(vm, "GenServer.call(:store, :get)") == {:v4, 2}
+  end
+
+  test "refuses a bundle for another runtime", %{tmp_dir: tmp} do
+    {:ok, vm} = Kettlecorn.start_link(TestRuntime.opts())
+    bundle = Path.join(tmp, "other")
+    File.mkdir_p!(Path.join(bundle, "lib/other/ebin"))
+    File.write!(Path.join(bundle, "kettlecorn.json"), ~s({"protocol": 0}))
+
+    assert {:error, :incompatible_bundle} = Kettlecorn.reload(vm, bundle)
+    assert {:error, message} = Kettlecorn.reload(vm, Path.join(tmp, "missing"))
+    assert message =~ "not an application bundle"
+  end
+end
