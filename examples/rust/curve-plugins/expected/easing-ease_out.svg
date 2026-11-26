@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300" viewBox="0 0 300 300">
+  <rect width="100%" height="100%" fill="#ffffff"/>
+  <line x1="40.00" y1="40.00" x2="40.00" y2="260.00" stroke="#868e96" stroke-width="1.5" stroke-opacity="0.9"/>
+  <text x="40.00" y="274" text-anchor="middle" font-family="sans-serif" font-size="10" fill="#868e96">0.0</text>
+  <line x1="150.00" y1="40.00" x2="150.00" y2="260.00" stroke="#868e96" stroke-width="1" stroke-opacity="0.3"/>
+  <text x="150.00" y="274" text-anchor="middle" font-family="sans-serif" font-size="10" fill="#868e96">0.5</text>
+  <line x1="260.00" y1="40.00" x2="260.00" y2="260.00" stroke="#868e96" stroke-width="1" stroke-opacity="0.3"/>
+  <text x="260.00" y="274" text-anchor="middle" font-family="sans-serif" font-size="10" fill="#868e96">1.0</text>
+  <line x1="40.00" y1="260.00" x2="260.00" y2="260.00" stroke="#868e96" stroke-width="1.5" stroke-opacity="0.9"/>
+  <text x="36" y="260.00" text-anchor="end" dominant-baseline="middle" font-family="sans-serif" font-size="10" fill="#868e96">0.0</text>
+  <line x1="40.00" y1="150.00" x2="260.00" y2="150.00" stroke="#868e96" stroke-width="1" stroke-opacity="0.3"/>
+  <text x="36" y="150.00" text-anchor="end" dominant-baseline="middle" font-family="sans-serif" font-size="10" fill="#868e96">0.5</text>
+  <line x1="40.00" y1="40.00" x2="260.00" y2="40.00" stroke="#868e96" stroke-width="1" stroke-opacity="0.3"/>
+  <text x="36" y="40.00" text-anchor="end" dominant-baseline="middle" font-family="sans-serif" font-size="10" fill="#868e96">1.0</text>
+  <polyline points="40.00,260.00 117.00,40.00" fill="none" stroke="#adb5bd" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <polyline points="194.00,40.00 260.00,40.00" fill="none" stroke="#adb5bd" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <polyline points="40.00,260.00 42.31,253.47 44.62,247.06 46.93,240.79 49.24,234.64 51.55,228.62 53.86,222.73 56.17,216.96 58.47,211.31 60.78,205.79 63.09,200.38 65.40,195.09 67.70,189.92 70.01,184.87 72.31,179.93 74.61,175.11 76.91,170.39 79.22,165.79 81.52,161.30 83.81,156.92 86.11,152.64 88.41,148.47 90.70,144.40 93.00,140.44 95.29,136.57 97.58,132.81 99.87,129.15 102.15,125.58 104.44,122.11 106.72,118.74 109.00,115.46 111.28,112.27 113.56,109.18 115.83,106.17 118.11,103.25 120.38,100.42 122.65,97.67 124.91,95.01 127.18,92.43 129.44,89.94 131.70,87.52 133.95,85.18 136.21,82.92 138.46,80.74 140.70,78.64 142.95,76.60 145.19,74.64 147.43,72.75 149.66,70.93 151.90,69.18 154.13,67.50 156.35,65.88 158.57,64.33 160.79,62.84 163.01,61.41 165.22,60.05 167.43,58.74 169.63,57.49 171.83,56.30 174.03,55.16 176.22,54.08 178.41,53.05 180.60,52.07 182.78,51.14 184.96,50.26 187.13,49.43 189.30,48.65 191.46,47.91 193.62,47.21 195.78,46.55 197.93,45.94 200.07,45.37 202.21,44.83 204.35,44.33 206.48,43.87 208.61,43.44 210.73,43.04 212.85,42.68 214.96,42.34 217.07,42.04 219.17,41.76 221.26,41.51 223.35,41.28 225.44,41.08 227.52,40.90 229.59,40.74 231.66,40.60 233.73,40.48 235.78,40.38 237.84,40.29 239.88,40.22 241.92,40.16 243.95,40.11 245.98,40.08 248.00,40.05 250.02,40.03 252.03,40.01 254.03,40.01 256.03,40.00 258.02,40.00 260.00,40.00" fill="none" stroke="#1c7ed6" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="40.00" cy="260.00" r="5" fill="#d9480f"/>
+  <circle cx="117.00" cy="40.00" r="5" fill="#d9480f"/>
+  <circle cx="194.00" cy="40.00" r="5" fill="#d9480f"/>
+  <circle cx="260.00" cy="40.00" r="5" fill="#d9480f"/>
+</svg>

@@ -139,6 +139,8 @@
           inherit release;
         };
 
+        rust-curve-plugins = pkgs.callPackage ./nix/rust-curve-plugins.nix { inherit runtime; };
+
         versionsDoc = ./host/guides/development.md;
         versions = pkgs.callPackage ./nix/versions.nix {
           inherit erlang elixirVersion popcorn wasi-libc wasmtimeVersion openssl nixpkgs;
@@ -197,7 +199,7 @@
       {
         packages = {
           default = runtime;
-          inherit runtime kettlecorn-run guestDeps openssl versions release launcher rust-device-monitor;
+          inherit runtime kettlecorn-run guestDeps openssl versions release launcher rust-device-monitor rust-curve-plugins;
           otp = otpWasi;
           inherit (toolchain) resourceDir sysroot compat cc;
         };
@@ -213,6 +215,7 @@
         };
 
         checks.rust-device-monitor = rust-device-monitor;
+        checks.rust-curve-plugins = rust-curve-plugins;
 
         checks.protocol-version = pkgs.runCommand "kettlecorn-protocol-version" { } ''
           rust_version=$(sed -nE 's/^pub\(crate\) const VERSION: u32 = ([0-9]+);$/\1/p' ${./rust/src/protocol/mod.rs})

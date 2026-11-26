@@ -1,0 +1,5 @@
+%{
+  "curves": {:hex, :curves, "1.1.0", "148f8dda4ff3ee3351b78b87251c50b747c770a82e04504d7403998fa7803434", [:mix], [], "hexpm", "67eeb0c51f1fdfd11843c08900a771bf750d45e54ec8581b9570a8e19db0d683"},
+  "decimal": {:hex, :decimal, "3.2.0", "f1235f05d841a211fda78a08fdb9777f2ff51a71f18455233fae186ff76187c6", [:mix], [], "hexpm", "190bca80580ce61aa69bb0eacadd7677710205c770225c2c2c07e32a5c31b234"},
+  "zoi": {:hex, :zoi, "0.20.0", "9bce4e37627c305639f62d74f0790e233db8ab2c22e5265f0ab8a1726678ebcf", [:mix], [{:decimal, "~> 2.2 or ~> 3.0", [hex: :decimal, repo: "hexpm", optional: false]}, {:phoenix_html, "~> 2.14.2 or ~> 3.0 or ~> 4.1", [hex: :phoenix_html, repo: "hexpm", optional: true]}], "hexpm", "7a270e58f524c49887bf6a41c64c970c981f7aafcb5a86e0307d073775fdb6d0"},
+}

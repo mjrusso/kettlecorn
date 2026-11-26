@@ -454,6 +454,75 @@ cp -RL result-rust-device-monitor device-monitor-bundle
 The bundle includes the matching platform runtime. The destination machine
 can run it without Nix, Cargo, or a host BEAM installation.
 
+### Curve plugins
+
+[Curve plugins](rust/curve-plugins/) compiles, checks, and runs Mix projects
+that draw SVG curves. The plugins use [Curves](https://hex.pm/packages/curves)
+for rendering and [Zoi](https://hex.pm/packages/zoi) for parameter validation.
+You can run the example without installing Elixir on the host.
+
+```sh
+just curve-plugins describe examples/rust/curve-plugins/plugins/spline
+just curve-plugins draw examples/rust/curve-plugins/plugins/spline kind=monotone > spline.svg
+```
+
+For each plugin, the program:
+
+1. compiles [a trusted project](rust/curve-plugins/trusted/mix.exs) that
+   depends on curves and Zoi, then the plugin, with `Runtime::compile_project`.
+   The first build downloads the packages each `mix.lock` pins from
+   repo.hex.pm, in a guest whose HTTP grant reaches only that host, and
+   compiles them in a guest with no grants. Later builds use the package and
+   compilation caches.
+2. checks the plugin's call report against an allowlist, compares dependency
+   files byte for byte with the trusted build, and rejects bundles with application configuration.
+   It parses the plugin's `.app` file in a guest with no grants. If the plugin
+   declares a start module, that module must belong to the plugin. The
+   dependencies listed in `.app` must also be listed in the trusted project's
+   `.app` file. The example rejects nonempty `included_applications` and
+   defined `start_phases`.
+3. starts a VM with no grants. `describe` prints the parameters from the
+   plugin's schema, which `Zoi.to_json_schema/1` converts to JSON Schema.
+   `draw` passes `NAME=JSON` arguments as the parameters, and the plugin
+   validates them with Zoi and returns the SVG.
+
+The allowlist permits `Curves.Svg.render`, but not `Curves.Svg.save!`, which
+writes a file. It refuses `Zoi.refine`, `Zoi.transform`, and `Zoi.lazy`: they
+accept a module, function, and arguments to call later, and the call report
+shows only the call to Zoi. The [hidden_call plugin](rust/curve-plugins/plugins/hidden_call/lib/plugin.ex)
+passes `{Code, :eval_string, []}` to `Zoi.refine/2`, and the program refuses it
+before starting a VM, naming the call and its line:
+
+```text
+$ just curve-plugins draw examples/rust/curve-plugins/plugins/hidden_call
+compiling the trusted dependencies
+compiling examples/rust/curve-plugins/plugins/hidden_call
+  curves        51 module(s)  matches the trusted build
+  decimal        7 module(s)  matches the trusted build
+  hidden_call    1 module(s)  checked against the allowlist
+  zoi          341 module(s)  matches the trusted build
+refused hidden_call:
+  Plugin calls Zoi.refine/2 [5]
+```
+
+The [tampered plugin](rust/curve-plugins/plugins/tampered/mix.exs) adds a
+module to curves from its `mix.exs`, which Mix evaluates after unpacking the
+packages. Its curves build then differs from the trusted one, and the program
+refuses it with `curves does not match the trusted build`. The
+[started plugin](rust/curve-plugins/plugins/started/mix.exs) names a curves
+module as its `mod` callback, and the program refuses it with
+`the plugin's start module is not one of its modules`.
+
+Pass `--packages DIR` to read tarballs from a directory of
+`<name>-<version>.tar` files, such as Hex's `~/.hex/packages/hexpm`, and
+`--offline` to build without downloading. The `rust-curve-plugins` flake check
+builds the plugins offline from tarballs that Nix fetches by the lock's
+checksums and compares the SVGs with [the expected output](rust/curve-plugins/expected/).
+
+A plugin defines `Plugin.schema/0`, which returns a Zoi map schema with string
+keys, and `Plugin.draw/1`, which returns `{:ok, svg}` or Zoi's
+`{:error, errors}`.
+
 ### Pulse Field
 
 [Pulse Field](rust/pulse-field/) visualizes BEAM workers moving around a grid

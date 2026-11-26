@@ -75,6 +75,11 @@ device-monitor:
       "$bundle/bin/device-monitor" "$bundle/telemetry.jsonl" \
         "$bundle/plugins/sustained_heat.exs" "$bundle/plugins/rapid_rise.exs"
 
+# Compile a curve plugin with its Hex packages, check it, and run it:
+# just curve-plugins draw examples/rust/curve-plugins/plugins/spline kind=monotone
+curve-plugins +args:
+    @{{runtime}} && cargo run --quiet --locked --manifest-path examples/rust/curve-plugins/Cargo.toml --target-dir rust/target -- "$KETTLECORN_RUNTIME" {{args}}
+
 # Open Pulse Field with a preset or an Elixir script path.
 pulse-field setup="cover":
     #!/usr/bin/env bash
