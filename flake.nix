@@ -232,6 +232,9 @@
           doCheck = true;
           cargoTestFlags = [ ];
           KETTLECORN_TEST_RUNTIME = "${runtime}";
+          preCheck = ''
+            export XDG_CACHE_HOME=$TMPDIR/cache
+          '';
         });
 
         checks.stdio = pkgs.runCommand "kettlecorn-stdio-tests"
