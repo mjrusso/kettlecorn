@@ -1,14 +1,14 @@
 use anyhow::{Context, Result, bail};
 use kettlecorn::{
-    ApplicationBundle, CallReport, CompileDiagnostic, CompileOutcome, EvalOptions, ModuleCalls,
-    ProjectOptions, ProjectRequest, Runtime, Value, VmOptions,
+    ApplicationBundle, CallReport, CompileDiagnostic, CompileOutcome, EvalOptions, LockOutcome,
+    ModuleCalls, ProjectOptions, ProjectRequest, Runtime, Value, VmOptions,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: curve-plugins RUNTIME (describe | draw) PLUGIN [NAME=JSON ...] \
-                     [--packages DIR] [--offline]";
+const USAGE: &str = "usage: curve-plugins RUNTIME (lock | describe | draw) PLUGIN \
+                     [NAME=JSON ...] [--packages DIR] [--offline]";
 
 /// The project that defines the dependencies a plugin may use. A plugin's build
 /// runs its own code, which can change any file in its bundle, so a dependency is
@@ -295,6 +295,19 @@ async fn main() -> Result<ExitCode> {
     let runtime = Runtime::load(&args.runtime)?;
     let project = ProjectRequest::from_directory(&args.plugin)?;
     let name = args.plugin.display().to_string();
+
+    if args.command == "lock" {
+        eprintln!("resolving {name}");
+        return match runtime.lock_project(project, args.options).await? {
+            LockOutcome::Locked { lock } => {
+                let path = args.plugin.join("mix.lock");
+                std::fs::write(&path, lock)?;
+                eprintln!("wrote {}", path.display());
+                Ok(ExitCode::SUCCESS)
+            }
+            LockOutcome::Failed { diagnostics } => Ok(report(diagnostics)),
+        };
+    }
 
     eprintln!("compiling the trusted dependencies");
     let files = TRUSTED.map(|(path, bytes)| (path.to_owned(), bytes.to_vec()));

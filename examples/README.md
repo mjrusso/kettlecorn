@@ -466,6 +466,10 @@ just curve-plugins describe examples/rust/curve-plugins/plugins/spline
 just curve-plugins draw examples/rust/curve-plugins/plugins/spline kind=monotone > spline.svg
 ```
 
+Run `just curve-plugins lock PATH` to generate or update `PATH/mix.lock`.
+It uses `Runtime::lock_project` to resolve the plugin's Hex dependencies
+in the sandbox.
+
 For each plugin, the program:
 
 1. compiles [a trusted project](rust/curve-plugins/trusted/mix.exs) that
