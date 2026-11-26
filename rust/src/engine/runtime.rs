@@ -4,18 +4,21 @@ use super::{
 use crate::Error;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashSet};
 use std::env;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use std::{fs, io};
 
 pub(super) const RELEASE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Clone, Debug)]
 pub(crate) enum Mode {
     Boot,
+    Compile,
     #[cfg(any(feature = "cli", test))]
     Cli {
         iex: bool,
@@ -91,6 +94,7 @@ impl GuestOptions {
 pub struct Runtime {
     directory: PathBuf,
     pub(super) preparation: Arc<Mutex<Preparation>>,
+    application_digest: Arc<Mutex<Option<[u8; 32]>>>,
     launch: Launch,
 }
 
@@ -170,6 +174,7 @@ impl Runtime {
     /// Loads a bundled or locally built runtime, resolving its directory's symlinks.
     /// Checks the protocol and exact Wasmtime version, then reads the launch configuration.
     /// This is synchronous and does not download, copy, compile, or boot the runtime.
+    /// Keep the runtime assets and their symlink targets unchanged while using this handle.
     ///
     /// Unlike [`Runtime::find`]'s cache lookup, explicit loading does not require the
     /// runtime's release version or platform metadata to match this crate. A Wasmtime
@@ -189,7 +194,7 @@ impl Runtime {
         };
         let read = || {
             let root = directory.canonicalize().context("runtime directory")?;
-            let json = std::fs::read(root.join("manifest.json")).context("read manifest.json")?;
+            let json = fs::read(root.join("manifest.json")).context("read manifest.json")?;
             let (manifest, release) = match source {
                 LoadSource::Explicit => {
                     serde_json::from_slice(&json).map(|manifest| (manifest, None))
@@ -214,6 +219,7 @@ impl Runtime {
             directory: root,
             launch,
             preparation: Arc::default(),
+            application_digest: Arc::default(),
         })
     }
 
@@ -223,6 +229,33 @@ impl Runtime {
         } else {
             &self.launch.module
         })
+    }
+
+    pub(crate) fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    pub(crate) fn application_digest(&self) -> Result<[u8; 32]> {
+        let mut cached = self
+            .application_digest
+            .lock()
+            .map_err(|_| anyhow::anyhow!("runtime digest lock poisoned"))?;
+        if let Some(digest) = *cached {
+            return Ok(digest);
+        }
+
+        let mut digest = Sha256::new();
+        for asset in [
+            self.directory.join("manifest.json"),
+            self.directory.join("launch"),
+            self.directory.join("root"),
+            self.component(false),
+        ] {
+            digest.update(asset_digest(&asset)?);
+        }
+        let digest = digest.finalize().into();
+        *cached = Some(digest);
+        Ok(digest)
     }
 
     pub(crate) fn validate(&self, options: &GuestOptions) -> Result<()> {
@@ -273,6 +306,9 @@ impl Runtime {
             Preload::Strict => args.extend(["-kettlecorn_preload".into(), "strict".into()]),
         }
         match &options.mode {
+            Mode::Compile => {
+                args.extend(["-run", "Elixir.Kettlecorn.Compiler", "run"].map(str::to_owned));
+            }
             #[cfg(any(feature = "cli", test))]
             Mode::Cli {
                 iex: true,
@@ -349,6 +385,44 @@ impl Runtime {
         args.extend(self.arguments(options));
         Ok(args)
     }
+}
+
+fn asset_digest(path: &Path) -> Result<[u8; 32]> {
+    digest_asset(path, &mut HashSet::new())
+        .with_context(|| format!("hash runtime asset {}", path.display()))
+}
+
+fn digest_asset(path: &Path, ancestors: &mut HashSet<PathBuf>) -> Result<[u8; 32]> {
+    let metadata = fs::metadata(path)?;
+    let mut digest = Sha256::new();
+    if metadata.is_file() {
+        digest.update(b"file");
+        io::copy(&mut fs::File::open(path)?, &mut digest)?;
+    } else {
+        ensure!(
+            metadata.is_dir(),
+            "not a directory or regular file: {}",
+            path.display()
+        );
+        digest.update(b"directory");
+        let canonical = path.canonicalize()?;
+        ensure!(
+            ancestors.insert(canonical.clone()),
+            "directory symlink cycle: {}",
+            path.display()
+        );
+        let mut entries = fs::read_dir(&canonical)?.collect::<io::Result<Vec<_>>>()?;
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let name = entry.file_name();
+            let bytes = name.as_encoded_bytes();
+            digest.update((bytes.len() as u64).to_be_bytes());
+            digest.update(bytes);
+            digest.update(digest_asset(&entry.path(), ancestors)?);
+        }
+        ancestors.remove(&canonical);
+    }
+    Ok(digest.finalize().into())
 }
 
 #[derive(Deserialize)]

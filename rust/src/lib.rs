@@ -12,7 +12,10 @@
 //! installs the matching release into the cache shared with Elixir.
 //! Call [`Runtime::start`] from a Tokio runtime to boot a VM and evaluate
 //! code with [`Vm::eval`].
+//! Use [`Runtime::compile`] to build an OTP application in a separate guest
+//! and boot the resulting [`ApplicationBundle`] with [`VmOptions::app_dir`].
 
+mod application;
 #[cfg(feature = "cli")]
 mod cli;
 mod engine;
@@ -21,6 +24,10 @@ mod protocol;
 mod unix;
 mod vm;
 
+pub use application::{
+    ApplicationBundle, ApplicationCache, ApplicationSpec, CompileDiagnostic, CompileOptions,
+    CompileOutcome, CompileRequest, DiagnosticSeverity,
+};
 #[cfg(feature = "cli")]
 #[doc(hidden)]
 pub use cli::main as launch_cli;

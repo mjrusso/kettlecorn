@@ -107,6 +107,58 @@ shutdown.result?;
 
 Call `vm.stats()` to read counters while the VM is running.
 
+## Compile guest applications from source
+
+`Runtime::compile` uses the runtime's Elixir and Erlang compilers in a
+disposable VM. Supply source files and any precompiled dependency bundles.
+Compiler diagnostics come back separately from errors starting or running
+the compiler VM.
+
+The compilation examples use the runtime from the [quickstart](#quickstart).
+
+```rust
+use kettlecorn::{
+    ApplicationSpec, CompileOptions, CompileOutcome, CompileRequest, EvalOptions, VmOptions,
+};
+
+let request = CompileRequest {
+    application: ApplicationSpec {
+        name: "workspace_script".into(),
+        version: "1.0.0".into(),
+        applications: vec!["kernel".into(), "stdlib".into(), "elixir".into()],
+        start_module: None,
+    },
+    sources: [(
+        "lib/workspace_script.ex".into(),
+        b"defmodule WorkspaceScript do\n  def answer, do: 42\nend\n".to_vec(),
+    )].into(),
+    dependencies: vec![],
+};
+
+match runtime.compile(request, CompileOptions::default()).await? {
+    CompileOutcome::Compiled { bundle, .. } => {
+        let mut options = VmOptions::default();
+        options.app_dir = Some(bundle.path().into());
+        let vm = runtime.start(options).await?;
+        let answer = vm.eval("WorkspaceScript.answer()", EvalOptions::default()).await;
+        vm.shutdown().await.result?;
+        println!("{}", answer?.result?.inspected);
+    }
+    CompileOutcome::Failed { diagnostics } => {
+        for diagnostic in diagnostics {
+            eprintln!("{}", diagnostic.message);
+        }
+    }
+}
+```
+
+This prints `42` on success.
+
+Use `Runtime::compose_bundles` to boot several cooked or source-compiled
+applications together. See
+[compiling guest applications](https://github.com/mjrusso/kettlecorn/blob/main/host/guides/running-applications.md#compiling-guest-applications)
+for dependency startup, cache policy, and the bundle layout.
+
 ## Runtime setup and deployment
 
 The runtime is separate from the crate and contains OTP, Elixir, and the

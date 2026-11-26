@@ -11,7 +11,7 @@ mod runtime;
 pub(crate) mod streams;
 mod usage;
 
-pub(crate) use cache::CompilationCache;
+pub(crate) use cache::{CompilationCache, read_artifact, write_artifact};
 
 /// Whether the environment names a proxy for the HTTP grant.
 #[cfg(feature = "cli")]
@@ -24,7 +24,6 @@ pub(crate) fn http_proxy_configured() -> Result<bool> {
 pub use network::{NetworkAccess, NetworkRule, NetworkRules};
 pub(crate) use root::RootOptions;
 pub(crate) use runtime::GuestOptions;
-#[cfg(any(feature = "cli", test))]
 pub(crate) use runtime::Mode;
 pub use runtime::{Preload, Runtime};
 pub(crate) use tokio_util::sync::CancellationToken as Cancellation;

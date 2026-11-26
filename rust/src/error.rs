@@ -21,6 +21,7 @@ pub enum Error {
     Deadline,
     Stopped,
     Execution(anyhow::Error),
+    Application(anyhow::Error),
     Protocol(anyhow::Error),
     GuestCall(Value),
 }
@@ -53,6 +54,9 @@ impl fmt::Display for Error {
             Self::Deadline => formatter.write_str("guest reply deadline exceeded"),
             Self::Stopped => formatter.write_str("guest is stopped"),
             Self::Execution(error) => write!(formatter, "guest execution failed: {error:#}"),
+            Self::Application(error) => {
+                write!(formatter, "guest application operation failed: {error:#}")
+            }
             Self::Protocol(error) => write!(formatter, "guest protocol error: {error:#}"),
             Self::GuestCall(reason) => write!(
                 formatter,
@@ -73,6 +77,7 @@ impl std::error::Error for Error {
             | Self::Boot(error)
             | Self::InvalidRequest(error)
             | Self::Execution(error)
+            | Self::Application(error)
             | Self::Protocol(error) => Some(error.as_ref()),
             _ => None,
         }

@@ -20,6 +20,12 @@ pub enum CompilationCache {
 
 impl Default for CompilationCache {
     fn default() -> Self {
+        Self::per_user("components")
+    }
+}
+
+impl CompilationCache {
+    pub(crate) fn per_user(namespace: &str) -> Self {
         let base = std::env::var_os("XDG_CACHE_HOME")
             .map(PathBuf::from)
             .or_else(|| {
@@ -32,13 +38,11 @@ impl Default for CompilationCache {
                 })
             });
         match base {
-            Some(base) => Self::Directory(base.join("kettlecorn/components")),
+            Some(base) => Self::Directory(base.join("kettlecorn").join(namespace)),
             None => Self::Disabled,
         }
     }
-}
 
-impl CompilationCache {
     pub(crate) fn compile(
         &self,
         engine: &Engine,
@@ -78,6 +82,21 @@ impl CompilationCache {
             }
         }
         Ok(component)
+    }
+}
+
+pub(crate) fn read_artifact(path: &Path, key: &str) -> Option<Vec<u8>> {
+    let directory = trusted_directory(path, None).ok()?;
+    let mut file = artifact(&directory, key, &pointer(&directory, key).ok()?).ok()?;
+    file.rewind().ok()?;
+    read(&mut file).ok()
+}
+
+pub(crate) fn write_artifact(path: &Path, key: &str, bytes: &[u8]) {
+    if let Ok(directory) = trusted_directory(path, None)
+        && save(&directory, key, bytes).is_ok()
+    {
+        evict(&directory);
     }
 }
 

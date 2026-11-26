@@ -10,6 +10,8 @@
 
 ### New capabilities
 
+* Build Elixir and Erlang application bundles in a guest with `Runtime::compile`.
+* Combine existing bundles with `Runtime::compose_bundles`.
 * Guest applications can use [`Kettlecorn.Budget`](https://github.com/mjrusso/kettlecorn/blob/main/host/guides/guest-api.md#reduction-budgets)
   to count and limit reductions for a worker and its descendants.
 
