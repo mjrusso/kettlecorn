@@ -254,6 +254,39 @@ confirms delivery to the proxy. A cast uses this payload.
 Unread stdin never blocks delivery of other host frames. See the
 [architecture guide](host/guides/architecture.md#framed-stdio) for details.
 
+## Reloading application code
+
+A reload calls the target `kettlecorn_reloader` with the bundle's
+`kettlecorn.json` and every regular file under `lib/<app>/`, keyed by its path
+relative to the application directory:
+
+```elixir
+{:reload, %{
+  "kettlecorn" => json,
+  "applications" => %{"app" => %{"ebin/Elixir.Mod.beam" => bytes}},
+  "purge" => "soft", # or "hard"
+  "code_change" => ["registered_name"]
+}}
+```
+
+On success:
+
+```elixir
+{:ok, %{
+  "loaded" => loaded_modules,
+  "removed" => removed_modules,
+  "unchanged" => unchanged_module_count,
+  "migrated" => migrated_processes
+}}
+```
+
+On failure it returns `{:error, %{"reason" => reason, "names" => names}}`.
+The reason is one of `"incompatible_bundle"`, `"module_conflict"`,
+`"no_process"`, `"not_written"`, `"invalid_modules"`, `"old_code_in_use"`,
+`"not_suspended"`, `"not_loaded"`, `"code_change_failed"`, `"not_resumed"`, and
+`"invalid_request"`. Module and process names are strings. For
+`"not_written"`, `"names"` contains the error message.
+
 ## Cooked applications
 
 `/app/kettlecorn.json` records `protocol` (an integer), `otp` (the compiler's

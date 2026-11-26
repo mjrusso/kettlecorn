@@ -159,6 +159,22 @@ applications together. See
 [compiling guest applications](https://github.com/mjrusso/kettlecorn/blob/main/host/guides/running-applications.md#compiling-guest-applications)
 for dependency startup, cache policy, and the bundle layout.
 
+## Reload application code
+
+Start a VM with the original bundle and keep it running with a writable
+root. Compile the replacement with the same runtime. Here, `vm` is the running
+VM and `new_bundle` is the replacement `ApplicationBundle`.
+
+```rust
+use kettlecorn::ReloadOptions;
+
+let reloaded = vm.reload(new_bundle.path(), ReloadOptions::default()).await?;
+println!("Loaded modules: {:?}", reloaded.loaded);
+```
+
+Set `ReloadOptions::code_change` to run state migration callbacks for named
+processes. See [converting process state](https://github.com/mjrusso/kettlecorn/blob/main/host/guides/running-applications.md#converting-process-state).
+
 ## Runtime setup and deployment
 
 The runtime is separate from the crate and contains OTP, Elixir, and the

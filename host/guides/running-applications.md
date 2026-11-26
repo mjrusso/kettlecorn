@@ -221,6 +221,9 @@ Use guest compilation for source code you don't trust.
 {:ok, %{"value" => 42}} = Kettlecorn.eval(vm, "Plugin.answer()")
 ```
 
+Keep the VM running to try [reloading code](#reloading-code). When you're
+finished with it, call `Kettlecorn.stop(vm)`.
+
 Supply the application's name and UTF-8 relative paths with the contents of
 each `.ex`, `.erl`, or `.hrl` file. List runtime and application
 dependencies in `:applications` (`ApplicationSpec::applications`). Supply
@@ -374,6 +377,102 @@ the guest. Configuration is read at cook time; the guest does not evaluate
 Source-compiled applications use the same paths. Composed bundles can place
 several configuration terms in `sys.config`, each ending with a period.
 The guest applies the terms in file order before starting the entrypoint.
+
+### Reloading code
+
+`Kettlecorn.reload/3` (`Vm::reload` in Rust) replaces application code and
+files while the VM runs. Start newly loaded applications explicitly.
+Restart with the new bundle to apply changes to configuration or application
+specifications.
+For this example, use the VM from
+[Compiling guest applications](#compiling-guest-applications). Build a
+replacement bundle for the same runtime and load it into the running VM:
+
+```elixir
+{:ok, %{dir: v2}} =
+  Kettlecorn.Source.compile(
+    %{"lib/plugin.ex" => "defmodule Plugin do\n  def answer, do: 43\nend\n"},
+    app: :plugin,
+    out: "_kettlecorn/plugin-v2"
+  )
+
+{:ok, %{loaded: ["Elixir.Plugin"]}} = Kettlecorn.reload(vm, v2)
+{:ok, %{"value" => 43}} = Kettlecorn.eval(vm, "Plugin.answer()")
+```
+
+Reloading requires a writable root. The guest first checks that every module
+in the bundle is new to the VM or belongs to one of the bundle's applications;
+a module of another application or of the runtime fails the reload with
+`{:error, {:module_conflict, modules}}`. It writes the bundle's applications to
+a new directory, loads from there every module that is new or that differs from
+the loaded one, and then removes the applications' previous directories. Either
+all of them load or none does. Modules that left an application's `ebin` are
+deleted. Applications in the VM but not in the bundle are left as they are.
+
+A reload returns `{:error, {:invalid_modules, modules}}` if a new or changed
+module declares an `on_load` hook. Restart the VM with the new bundle to load
+that module.
+
+`loaded` lists modules only. A reload that changes only other files, such as
+those in `priv/`, returns `loaded: []` and still replaces them. Each successful
+reload moves the bundle's applications to new directories, so
+`Application.app_dir/1` and `:code.lib_dir/1` return a new path afterwards;
+look up the path again after a reload.
+
+`:timeout` (`ReloadOptions::timeout`) defaults to 30 seconds. The guest can continue
+a reload after the caller times out.
+
+Running processes keep their state. A call to `Module.function(...)` enters
+the current version of `Module`. Local calls within the module stay in the
+version already running. A GenServer invokes each callback through its
+module, so the next message it handles uses the new code with the existing
+state. A receive loop that recurses through a local call continues running
+the old version.
+
+A module can have a current and an old version. Loading a new version
+requires purging the old one. If a process still runs old code, the default
+`purge: :soft` returns `{:error, {:old_code_in_use, modules}}`. Use
+`purge: :hard` to kill processes that still run old code.
+
+### Converting process state
+
+When new code expects a different state format, name the processes whose state
+to convert:
+
+```elixir
+Kettlecorn.reload(vm, v2, code_change: [:plugin_server])
+```
+
+Each named process must be registered and handle `:sys` messages, as
+`GenServer` and `:gen_statem` do. If any module changes, the guest suspends
+every named process before loading the new code. It then calls
+`code_change(old_vsn, state, [])` with the callback module's previous `vsn`
+and resumes the process. This also migrates processes whose state depends on changes in
+other modules. For modules stripped by
+`calls: true`, `old_vsn` is `:undefined`. The reply's `migrated` list names
+the processes whose state was converted.
+
+- A failure before loading leaves the current code and application files in
+  place. The guest may already have purged earlier versions. Examples include
+  `{:no_process, names}` and `{:not_suspended, names}`. If a suspension times
+  out, the guest queues a resume request for that process.
+- With `{:error, {:code_change_failed, names}}`, the new code is loaded. The
+  named processes resume with their previous state, and the other processes
+  keep their converted state.
+- `{:error, {:not_resumed, names}}` takes precedence over other results.
+  The named processes may still be suspended. This error can occur before
+  or after loading the new code.
+
+The guest sends callback requests in the order of `:code_change`, waiting
+up to five seconds per process before sending the next request. A callback
+can keep running after that wait and overlap later callbacks. The guest
+then resumes the processes in the same order, waiting up to five seconds
+per process.
+
+Reloaded modules are loaded explicitly, so they are not late loads under
+`preload: :strict`. The bundle's files travel in
+one request of at most 64 MiB from `Kettlecorn.reload/3` or 8 MiB from
+`Vm::reload`.
 
 ## Deploying
 

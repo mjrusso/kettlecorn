@@ -327,6 +327,22 @@ application's `ebin/`, the dependencies' included. The compiler guest cannot
 produce the report: compile-time code runs there and could rewrite it. The
 launcher's `calls` subcommand runs the reader on an existing bundle.
 
+#### Reloading application code
+
+Reloads go through the proxy to `Kettlecorn.Reloader` (`:kettlecorn_reloader`).
+The host sends the bundle's files. The guest checks `kettlecorn.json` against
+its runtime and compares each module's BEAM fingerprint with the fingerprint
+from its original file or the one saved at the last reload. The guest
+checks that each module belongs to one of the bundle's applications or is new,
+looks up the processes named for `code_change`, and writes the bundle's
+applications to a new directory under `/app/reloads`. It then prepares every
+changed module with `code:prepare_loading/1`, purges old code, suspends the
+named processes when any module changes, and finishes loading in one step.
+It adds the new directories to the code path, sends each suspended process
+the same system request as `:sys.change_code/5`, and resumes the processes.
+It then removes the previous directories. A failure before loading deletes
+the new directory. The reloader processes one request at a time.
+
 ## Mix task
 
 `mix kettlecorn.run` discovers an installed runtime and invokes its
