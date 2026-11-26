@@ -121,8 +121,10 @@ runs `just lint typecheck docs` and `just test-rust-examples`.
   describes. Never compute the report in the compiler guest.
 - Mix project compilation reads `mix.lock` as literal data in a guest that runs
   no package code, and downloads packages only with an HTTP grant limited to
-  repo.hex.pm. Project and package code runs only in the compiler guest, which
-  has no grants. Every tarball must match the lock's checksum.
+  repo.hex.pm. Project and package code runs only in guests with no grants.
+  Every tarball must match the lock's checksum. Dependency resolution reads
+  `mix.exs` in a guest with no grants; the host checks the requirements before
+  the guest that reaches repo.hex.pm gets them.
 - No native code in the guest: no NIFs or ports beyond what is linked into
   the emulator. `Kettlecorn.Cook` warns about `.so` files in `priv/`.
 - Bundled guest and cooked `.beam` files are compiled with the host Erlang/Elixir from the

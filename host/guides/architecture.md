@@ -338,11 +338,11 @@ The launcher's `calls` subcommand runs the reader on an existing bundle.
 
 `Runtime::compile_project` runs each build job in a separate guest. The first
 runs `Kettlecorn.Packages` under `/packages`. It reads `mix.lock` as literal
-data with `Code.string_to_quoted/2` and reports the Hex packages it pins. Rust looks for each tarball in the package directory and
-then in the package cache, which uses the artifact cache's rules keyed by
-checksum. For missing packages, a second `Kettlecorn.Packages` job with an HTTP
-grant limited to `repo.hex.pm:443` downloads them; Rust checks each SHA-256
-before caching it.
+data with `Code.string_to_quoted/2` and reports the Hex packages it pins.
+Rust looks for each tarball in the package directory, then in the package
+cache by checksum. A second `Kettlecorn.Packages` job downloads missing
+packages with an HTTP grant limited to `repo.hex.pm:443`. Rust checks each
+tarball's SHA-256 before caching it.
 
 `Kettlecorn.ProjectCompiler` runs under `/project` and unpacks each tarball
 under its application name. The job adds the runtime's Mix from
@@ -366,6 +366,24 @@ bundle rules, which protect applications in `tools/`. When call reports are
 enabled, Rust replaces the `.beam` files with the reader's stripped copies.
 The launcher's `compile-project` subcommand takes a JSON request naming the
 project directory.
+
+#### Resolving dependencies
+
+`Runtime::lock_project` runs `Kettlecorn.ProjectCompiler` in `requirements`
+mode over the whole project, which writes the Hex dependencies that Mix selects
+for the production environment and host target from `Mix.Project.config()[:deps]`.
+Rust checks the reported package names and version requirements. A
+`Kettlecorn.Packages` job with the runtime's `tools/hex_core` and
+`tools/hex_solver` on its code path and an HTTP grant limited to
+`repo.hex.pm:443` then runs `HexSolver.run/4` over a registry module that reads
+packages with `:hex_repo.get_package/2` through an adapter for
+`Kettlecorn.HTTP`. The solver treats the project's direct dependencies as
+required and respects existing pins. If a direct dependency's pin no longer
+matches its requirement or refers to a different package, the resolver
+unlocks it and its transitive dependencies. The job downloads each chosen
+tarball, which `:hex_tarball.unpack/3` checks against
+both checksums, reads its build tools from the metadata, and writes the lock in
+Mix's format; Rust caches the tarballs by their SHA-256.
 
 #### Reloading application code
 

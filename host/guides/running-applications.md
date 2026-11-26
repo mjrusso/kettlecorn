@@ -323,19 +323,52 @@ application based on stripped copies. The bundle keeps its original files.
 
 ### Compiling Mix projects
 
-`Kettlecorn.Source.compile_project/2` (`Runtime::compile_project`) compiles a
-Mix project and the Hex packages its `mix.lock` pins, with the runtime's Mix,
-in the `prod` environment:
+Use an existing Mix project. If it depends on Hex packages, make sure
+`mix.lock` pins every package the production build needs. For a trusted
+project, generate the lock on the host with `mix deps.get`. To resolve the
+dependencies in a guest, use `Kettlecorn.Source.lock_project/2`
+(`Runtime::lock_project` in Rust), then write the returned lock on the host.
+
+```elixir
+{:ok, lock} = Kettlecorn.Source.lock_project("plugin")
+File.write!("plugin/mix.lock", lock)
+```
+
+Compile the project in `plugin/` with `Kettlecorn.Source.compile_project/2`
+(`Runtime::compile_project` in Rust).
 
 ```elixir
 {:ok, %{dir: dir, calls: calls}} =
   Kettlecorn.Source.compile_project("plugin", out: "_kettlecorn/plugin", calls: true)
 ```
 
-It reads `mix.exs`, `mix.lock`, and the files under `config/`, `include/`,
-`lib/`, `priv/`, and `src/` (`ProjectRequest::from_directory`). The lock must
-pin every Hex package the project uses: Kettlecorn doesn't resolve versions.
-Create the lock with `mix deps.get`.
+If you use an allowlist, check `calls` before starting the VM.
+
+```elixir
+{:ok, vm} = Kettlecorn.start_link(app: dir)
+```
+
+Call `Kettlecorn.stop(vm)` when you're finished. The compiler uses the runtime's
+Mix with `MIX_ENV=prod`. It reads `mix.exs`, `mix.lock` if present, and the
+files under `config/`, `include/`, `lib/`, `priv/`, and `src/`
+(`ProjectRequest::from_directory`).
+
+`lock_project/2` uses Hex's solver for the production build. When a direct
+requirement no longer matches its pin or names a different package, the
+solver can select new versions for that dependency and its transitive
+dependencies. The lock omits packages used only in `:dev` or `:test`.
+Dependency resolution supports packages from the public Hex repository (`hexpm`).
+
+A guest with no grants evaluates `mix.exs`. The host validates the reported
+requirements. A separate guest reads the signed registry and downloads the
+chosen packages from `repo.hex.pm`. Resolving a lock requires network access.
+Hex requests use the launcher's bundled public CAs. If your proxy presents
+TLS certificates signed by a private CA, use a direct connection to
+`repo.hex.pm` where your network permits it. See
+[proxy settings](sandbox.md#proxies).
+
+To compile offline, supply an existing lock and set `download: false`.
+The tarballs must be in the local package directory or cache.
 
 For each locked package it needs, the launcher checks these sources in order.
 

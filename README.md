@@ -81,10 +81,19 @@ mix kettlecorn.run script.exs arg1 arg2
 See [CLI installation and usage](host/guides/running-applications.md#command-line)
 for expressions, IEx, and runtime selection.
 
-To run a Mix application in the sandbox, use `mix kettlecorn.cook` to bundle
-its compiled code and dependencies. See
-[cooking and running Mix applications](host/guides/running-applications.md#cooking-mix-applications)
-for packaging and launch instructions.
+#### Build an application bundle
+
+A bundle is a directory containing compiled application files and configuration.
+
+- Cook a trusted Mix project on the host with `mix kettlecorn.cook`.
+  See [cooking Mix applications](host/guides/running-applications.md#cooking-mix-applications).
+- Build a Mix project in a guest with `Kettlecorn.Source.compile_project/2`.
+  See [compiling Mix projects](host/guides/running-applications.md#compiling-mix-projects).
+- Compile individual `.ex` or `.erl` files in a guest with `Kettlecorn.Source.compile/2`.
+  See [compiling guest applications](host/guides/running-applications.md#compiling-guest-applications).
+
+Start the result with `Kettlecorn.start_link(app: dir)`, where `dir` is the
+path to the bundle.
 
 See the [package documentation](host/README.md) for the API and deployment.
 

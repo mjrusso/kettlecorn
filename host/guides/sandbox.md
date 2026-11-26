@@ -449,6 +449,14 @@ implements this check and shows the report for a module it refuses.
 
 ## Compiling Mix projects
 
+`Kettlecorn.Source.lock_project/2` and `Runtime::lock_project` resolve a
+project's dependencies in two guests. The first, with no grants, evaluates
+`mix.exs` and reports its Hex requirements. The host checks their names and
+requirements, and the second, with an HTTP grant limited to `repo.hex.pm:443`,
+reads the registry, whose signatures `hex_core` verifies, solves the
+requirements, and downloads the chosen packages. It runs no project or package
+code, but the requested package names reach repo.hex.pm.
+
 `Kettlecorn.Source.compile_project/2` and `Runtime::compile_project` run each
 phase in its own disposable guest. A guest with no grants parses
 `mix.lock` as literal data. A separate guest receives the missing package

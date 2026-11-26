@@ -140,20 +140,21 @@ prints the inspected result. Pass `--erlang` to evaluate Erlang.
 
 ## Mix applications
 
-`mix kettlecorn.cook` packages a Mix application and its dependencies for
-the guest. Start it with `Kettlecorn.start_link(app: dir)`.
+`mix kettlecorn.cook` packages a trusted Mix application and its
+dependencies for the guest. Cooking compiles code and evaluates project
+configuration on the host. Use `Kettlecorn.Source.compile_project/2` to
+[compile a Mix project in a guest](guides/running-applications.md#compiling-mix-projects),
+or `Kettlecorn.Source.compile/2` to
+[compile individual source files in a guest](guides/running-applications.md#compiling-guest-applications).
 
-Cooking compiles code and evaluates configuration on the host, outside
-the guest sandbox. Cook trusted projects and dependencies, or isolate the
-build separately. Use `Kettlecorn.Source.compile_project/2` to compile a Mix
-project in the guest. See [Cooking Mix applications](guides/running-applications.md#cooking-mix-applications)
-and [Compiling Mix projects](guides/running-applications.md#compiling-mix-projects).
+Start the result with `Kettlecorn.start_link(app: dir)`, where `dir` is the
+bundle directory.
 
-Compile guest `.beam` files with the runtime's OTP major release and
-**exact Elixir version**, recorded in its `manifest.json`. This also applies
-to dependencies loaded through `code_paths`. Set `preload: :strict` to
-load modules during boot and stop the VM if it later loads a module on
-demand. See [preloading modules](guides/sandbox.md#preloading-modules).
+When building on the host, compile the guest's `.beam` files with the OTP
+major release and **exact Elixir version** in the runtime's `manifest.json`.
+This also applies to dependencies loaded through `code_paths`. Set
+`preload: :strict` to load modules during boot and stop the VM if it later
+loads a module on demand. See [preloading modules](guides/sandbox.md#preloading-modules).
 
 ## Configuration and deployment
 

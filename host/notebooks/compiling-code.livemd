@@ -250,12 +250,10 @@ end
 Kettlecorn.stop(vm)
 ```
 
-A project that depends on Hex packages needs a `mix.lock` that pins them.
-Missing packages are downloaded from repo.hex.pm in a separate guest whose
-HTTP grant reaches only that host, checked against the lock's checksums, and
-compiled with the project in a guest with no grants. With `calls: true`, the
-report has one entry per application, so a check can treat the project's
-modules differently from its dependencies'. See
+A project with Hex dependencies needs a `mix.lock` that pins them. Use
+`Kettlecorn.Source.lock_project/2` to resolve them in a guest and get the
+lockfile contents to write. With `calls: true`, you get a separate report
+for the project and each bundled dependency. See
 [Compiling Mix projects](../guides/running-applications.md#compiling-mix-projects).
 
 ## Combine plugins
