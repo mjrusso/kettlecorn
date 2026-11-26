@@ -1,12 +1,7 @@
 defmodule Kettlecorn.ProjectCompiler do
   @moduledoc false
-  # Compiles a Mix project and the Hex packages its lock pins with Mix, in the
-  # prod environment. In "packages" mode it compiles only the packages and writes each one's build
-  # directory to output/<app>. In "project" mode it copies the package builds in
-  # restore/ to Mix's build path, where Mix keeps those whose lock entry and
-  # Elixir version still match, compiles, and writes the build as a bundle in
-  # output/: lib/<app>/{ebin,priv}, app, and sys.config. The project's and the
-  # packages' code runs here.
+  # Keep evaluation of mix.exs and project configuration in this guest.
+  # The registry guest has HTTP access and receives requirements as data.
 
   @workspace "/project"
   @sources @workspace <> "/src"
@@ -51,10 +46,8 @@ defmodule Kettlecorn.ProjectCompiler do
   def run do
     {:ok, _apps} = Application.ensure_all_started(:elixir)
 
-    %{"packages" => packages} =
-      request = @workspace |> Path.join("request.json") |> File.read!() |> JSON.decode!()
-
-    mode = Map.get(request, "mode", "project")
+    %{"packages" => packages, "mode" => mode} =
+      @workspace |> Path.join("request.json") |> File.read!() |> JSON.decode!()
 
     Enum.each(packages, &unpack/1)
 
@@ -99,6 +92,11 @@ defmodule Kettlecorn.ProjectCompiler do
     Mix.Task.run("loadconfig")
 
     case mode do
+      "requirements" ->
+        File.mkdir_p!(@output)
+        File.write!(Path.join(@output, "requirements.json"), JSON.encode!(requirements()))
+        {:ok, []}
+
       "packages" ->
         Mix.Task.run("deps.loadpaths")
         {:ok, []}
@@ -119,6 +117,32 @@ defmodule Kettlecorn.ProjectCompiler do
     end
   end
 
+  defp requirements do
+    for dependency <- Mix.Project.config()[:deps] || [],
+        {app, requirement, options} = normalize(dependency),
+        selected?(options[:only], Mix.env()) and selected?(options[:targets], Mix.target()) do
+      if source = Enum.find([:path, :git, :github, :in_umbrella], &options[&1]),
+        do: Mix.raise("#{app} is a #{source} dependency; only Hex packages are supported")
+
+      if options[:repo] || options[:organization],
+        do: Mix.raise("#{app} comes from another repository; only hexpm is supported")
+
+      %{
+        app: app,
+        package: options[:hex] || app,
+        requirement: requirement || ">= 0.0.0",
+        override: options[:override] == true
+      }
+    end
+  end
+
+  defp selected?(nil, _value), do: true
+  defp selected?(values, value), do: value in List.wrap(values)
+
+  defp normalize({app, options}) when is_list(options), do: {app, nil, options}
+  defp normalize({app, requirement}), do: {app, requirement, []}
+  defp normalize({app, requirement, options}), do: {app, requirement, options}
+
   defp diagnostic(%{severity: severity, file: file, position: position, message: message}) do
     severity = if severity == :error, do: :error, else: :warning
     Kettlecorn.Compiler.diagnostic(severity, file, position, message, @sources)
@@ -131,6 +155,8 @@ defmodule Kettlecorn.ProjectCompiler do
     apps = if File.dir?(@restore), do: File.ls!(@restore), else: []
     for app <- apps, do: copy(Path.join(@restore, app), Path.join(lib, app))
   end
+
+  defp write("requirements"), do: :ok
 
   defp write("packages") do
     File.mkdir_p!(@output)
