@@ -108,6 +108,10 @@ kettlecorn-run --max-memory 536870912 --fuel 50000000000 --timeout 30s script.ex
 
 `kettlecorn-run --help` is the authoritative list of options and their defaults.
 
+Use `--read-only` to prevent guest writes. Pass `--read-only --writable-dir /tmp`
+to allow writes to `/tmp`. Repeat `--writable-dir PATH` to add
+[scratch directories](sandbox.md#read-only-filesystem).
+
 `--preload strict` loads modules at boot and exits with status 1 if a
 module later loads on demand. See [preloading modules](sandbox.md#preloading-modules).
 
@@ -502,7 +506,9 @@ replacement bundle for the same runtime and load it into the running VM:
 uses `Runtime::compile` and `Vm::reload` to load a new version of an Elixir
 script into its running VM each time the file is saved.
 
-Reloading requires a writable root. The guest first checks that every module
+Reloading requires a writable root. With `filesystem: :read_only`,
+`Kettlecorn.reload/3` returns `{:error, {:not_written, message}}`.
+ The guest first checks that every module
 in the bundle is new to the VM or belongs to one of the bundle's applications;
 a module of another application or of the runtime fails the reload with
 `{:error, {:module_conflict, modules}}`. It writes the bundle's applications to
@@ -619,8 +625,8 @@ symlink and its target directories must travel together in the release.
 config :kettlecorn, runtime: Application.app_dir(:my_app, "priv/kettlecorn")
 ```
 
-The runtime can be read-only because each VM uses a private writable copy
-of the guest files.
+Each VM gets a private copy of the guest files, so the installed runtime can
+be read-only.
 
 ### Runtime downloads
 

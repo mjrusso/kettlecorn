@@ -14,6 +14,11 @@
 
 ### New capabilities
 
+* Set `filesystem: :read_only` for a
+  [read-only guest root](guides/sandbox.md#read-only-filesystem). Use
+  `filesystem: [writable_dirs: paths]` to allow writes to scratch directories.
+  On the CLI, pass `--read-only` and repeat `--writable-dir PATH` for each
+  scratch directory.
 * [Compile guest applications](guides/running-applications.md#compiling-guest-applications)
   with `Kettlecorn.Source.compile/2`.
 * Combine existing bundles with `Kettlecorn.Source.compose/2`.

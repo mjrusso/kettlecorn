@@ -1,7 +1,7 @@
 # Sandbox and resource limits
 
-Each VM gets a private, writable copy of the runtime's `root/` mounted at
-`/` (the source runtime is never written). It gets only the
+Each VM gets a private copy of the runtime's `root/` mounted at
+`/`, writable by default. It gets only the
 environment variables Kettlecorn passes, and stdio. The guest cannot start
 OS processes or load native code. These guest restrictions apply to both
 host APIs and the CLI. The Elixir host and CLI run VMs in separate launcher
@@ -24,6 +24,32 @@ sets no resource limits unless you pass the corresponding options.
 
 Set finite `max_fuel` and `max_lifetime` limits for untrusted workloads;
 fuel limits guest execution, not the number of bytes delivered to the host.
+
+## Read-only filesystem
+
+In read-only mode, the guest can read files copied into its VM, including its
+application bundle. Wasmtime allows writes only in the scratch directories
+you grant.
+
+| Interface | Read-only root | Read-only with writable `/tmp` |
+|---|---|---|
+| Elixir | `filesystem: :read_only` | `filesystem: [writable_dirs: ["/tmp"]]` |
+| Rust (`VmOptions::filesystem`) | `Filesystem::ReadOnly { writable_dirs: WritableDirs::default() }` | `Filesystem::ReadOnly { writable_dirs: WritableDirs::new(["/tmp".into()])? }` |
+| `kettlecorn-run` | `--read-only` | `--read-only --writable-dir /tmp` |
+
+Repeat `--writable-dir PATH` to grant more directories on the CLI. An empty
+`writable_dirs` list in Elixir is equivalent to `filesystem: :read_only`.
+
+Use absolute guest paths. Each path must be missing or an empty directory
+after the launcher copies the runtime, application, and other inputs. The
+launcher rejects `/`, overlapping paths, and paths that traverse files or
+symlinks. It removes the scratch directories when it removes the VM's private
+root. The guest's `HOME` is `/home`. Add `/home` to the scratch paths
+for applications that write there.
+
+With `filesystem: :read_only`, `Kettlecorn.reload/3` returns
+`{:error, {:not_written, message}}`. To update the application, start a new VM
+with the replacement bundle.
 
 ## Measuring resource use
 

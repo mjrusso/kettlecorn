@@ -102,9 +102,9 @@ runs `just lint typecheck docs`, `just test-rust-examples`, and
 - Private-root population is implemented in the Rust launcher and invoked by
   both entrypoints. Certificate selection stays at the host/CLI boundary;
   only native code reads the guest certificate destination from launch config.
-- Each VM runs on its own writable copy of the runtime's root; the runtime
-  in the Nix store is never written. Make copies writable explicitly (the
-  store is read-only for non-root users).
+- Each VM runs on a private copy of the runtime's root. Make the host's
+  staging copy writable explicitly because the Nix store is read-only for
+  non-root users. A VM can mount that copy read-only.
 - Rust runtime preparation owns reusable engines and compiled components, and
   serializes compilation across clones. Executions own their stores and
   cancellation state; running a guest submits no compilation work.

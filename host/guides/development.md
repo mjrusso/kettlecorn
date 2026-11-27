@@ -304,4 +304,4 @@ rm -rf "$root"
 ```
 
 The printed command is for manual debugging. Port-close cancellation,
-network allowlists, and guest HTTP proxies require the native launcher.
+read-only roots, network allowlists, and guest HTTP proxies require the native launcher.

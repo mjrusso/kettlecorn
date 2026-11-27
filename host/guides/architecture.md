@@ -268,8 +268,13 @@ of a loaded runtime. It retains up to two engines (with and without fuel
 instrumentation) and four HTTP/fuel component variants. The CLI and embedded
 Rust VMs submit preparation to Tokio's blocking executor.
 `PreparedRuntime::run` reuses that code and owns only its store, limits, streams,
-and cancellation state. The engine creates each execution's private writable
-root with the internal `Runtime::populate_root` method and `RootOptions`.
+and cancellation state. The launcher creates a private host-side copy of the
+runtime root with `Runtime::populate_root` and `RootOptions`. VM options
+determine which paths the guest can write.
+It validates scratch paths against that assembled root before boot. Each store
+sets the access mode of the `/` WASI preopen and adds a writable preopen for
+each scratch directory. Compiler and inspector guests use writable roots for
+their outputs.
 The execution's HTTP and fuel instrumentation settings must match the prepared
 component.
 

@@ -281,6 +281,11 @@ Kettlecorn uses experimental Wasmtime component-model threading. Review
 before running untrusted workloads. The memory limit covers WebAssembly
 linear memory; host memory and disk use need separate controls.
 
+Each VM gets a writable private root by default. Set `VmOptions::filesystem`
+to `Filesystem::ReadOnly { writable_dirs }` to restrict writes to the scratch
+directories you list. See [read-only filesystems](https://github.com/mjrusso/kettlecorn/blob/main/host/guides/sandbox.md#read-only-filesystem)
+for path requirements.
+
 Reuse a loaded `Runtime` across VMs to share prepared components. Call
 `Runtime::warm_up(&options)` to prepare a component before starting the first
 VM. Preparation is reused when the HTTP setting and the presence of a fuel
