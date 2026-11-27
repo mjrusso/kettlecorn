@@ -95,8 +95,8 @@ runs `just lint typecheck docs` and `just test-rust-examples`.
   exists on the host arrive as `Kettlecorn.Struct`; unknown module atoms stay
   in ordinary maps as `{:unknown_atom, name}`.
 - The guest decodes host payloads with `ERL_NIF_BIN2TERM_SAFE`: no new atoms.
-- Grants default to off. A VM gets the network or HTTP only when asked
-  (`network: true`, `http: true`, `--network`, `--http`). `beam.wasm` doesn't
+- VMs started by users have network and HTTP grants off by default
+  (`network: true`, `http: true`, `--network`, `--http` opt in). `beam.wasm` doesn't
   import `wasi:http`; only `beam-http.wasm` does.
 - Private-root population is implemented in the Rust launcher and invoked by
   both entrypoints. Certificate selection stays at the host/CLI boundary;
@@ -119,12 +119,17 @@ runs `just lint typecheck docs` and `just test-rust-examples`.
 - Call reports come from a guest that runs no program code, and the bundle
   published with a report holds exactly the stripped `.beam` files the report
   describes. Never compute the report in the compiler guest.
+- Mix project compilation reads `mix.lock` as literal data in a guest that runs
+  no package code, and downloads packages only with an HTTP grant limited to
+  repo.hex.pm. Project and package code runs only in the compiler guest, which
+  has no grants. Every tarball must match the lock's checksum.
 - No native code in the guest: no NIFs or ports beyond what is linked into
   the emulator. `Kettlecorn.Cook` warns about `.so` files in `priv/`.
 - Bundled guest and cooked `.beam` files are compiled with the host Erlang/Elixir from the
   flake, which must have the guest's OTP major release (the flake asserts it)
-  and Elixir version. `Runtime::compile` and `Kettlecorn.Source.compile/2` build application
-  `.beam` files in a separate guest using the runtime's compilers.
+  and Elixir version. The source and Mix compilation APIs in Rust and
+  `Kettlecorn.Source` build application `.beam` files in separate guests using
+  the runtime's compilers.
 - Guest arguments and environment are defined in `nix/runtime.nix` and written
   to the runtime's `launch/` files. The Rust library reads them for both host
   VMs and `bin/kettlecorn-run`. Engine configuration and grants are implemented

@@ -136,7 +136,7 @@ Start with [Getting started](host/notebooks/getting-started.livemd), then
 install the package and runtime. The other notebooks run independently:
 
 * [Use cases](host/notebooks/use-cases.livemd): user code, plugins, and submission tests.
-* [Compiling code in the guest](host/notebooks/compiling-code.livemd): source compilation, call reports, and reloads.
+* [Compiling code in the guest](host/notebooks/compiling-code.livemd): source and Mix compilation, bundle composition, call reports, and reloads.
 * [Network access](host/notebooks/network.livemd): sockets, HTTP, and denied operations.
 * [Validating guest data](host/notebooks/guest-data.livemd): constructors and nested results.
 

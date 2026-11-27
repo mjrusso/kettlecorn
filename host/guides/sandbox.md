@@ -447,6 +447,22 @@ persisted attributes, so `module_info(:attributes)` returns an empty list.
 [Compiling code in the guest](../notebooks/compiling-code.livemd#check-a-program-against-an-allowlist)
 implements this check and shows the report for a module it refuses.
 
+## Compiling Mix projects
+
+`Kettlecorn.Source.compile_project/2` and `Runtime::compile_project` run each
+phase in its own disposable guest. A guest with no grants parses
+`mix.lock` as literal data. A separate guest receives the missing package
+names, versions, and checksums and can reach only `repo.hex.pm:443`.
+Project and package code runs in the compiler guest with no grants. When
+requested, a separate guest inspects the compiled modules for the call
+report without running them. The host checks each tarball's SHA-256
+against the lock before caching or using it, and checks the bundle as it
+checks any input bundle.
+
+Treat the result as untrusted code: check its call report and give its VM
+only the grants it needs. See
+[Compiling Mix projects](running-applications.md#compiling-mix-projects).
+
 ## Process isolation
 
 ### Elixir host and CLI

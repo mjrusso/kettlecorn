@@ -321,6 +321,59 @@ Names in the report are strings. To inspect an existing bundle, call
 `Kettlecorn.Source.calls/2` (`Runtime::calls`). It returns one entry per
 application based on stripped copies. The bundle keeps its original files.
 
+### Compiling Mix projects
+
+`Kettlecorn.Source.compile_project/2` (`Runtime::compile_project`) compiles a
+Mix project and the Hex packages its `mix.lock` pins, with the runtime's Mix,
+in the `prod` environment:
+
+```elixir
+{:ok, %{dir: dir, calls: calls}} =
+  Kettlecorn.Source.compile_project("plugin", out: "_kettlecorn/plugin", calls: true)
+```
+
+It reads `mix.exs`, `mix.lock`, and the files under `config/`, `include/`,
+`lib/`, `priv/`, and `src/` (`ProjectRequest::from_directory`). The lock must
+pin every Hex package the project uses: Kettlecorn doesn't resolve versions.
+Create the lock with `mix deps.get`.
+
+For each locked package it needs, the launcher checks these sources in order.
+
+1. `:package_dir` (`ProjectOptions::package_directory`), a directory of
+   `<name>-<version>.tar` files, such as Hex's `~/.hex/packages/hexpm`;
+2. the package cache, `:packages` (`ProjectOptions::packages`), which keeps
+   downloaded tarballs by checksum, per user by default;
+3. `repo.hex.pm`, if downloads are enabled with `:download` (`ProjectOptions::download`).
+
+A guest with no grants parses `mix.lock` as literal data. A separate guest
+receives the list of missing packages and downloads them from
+`repo.hex.pm:443`. The host uses a tarball only if its SHA-256 matches the
+lock's outer checksum.
+
+With `download: false`, a missing package produces a diagnostic for
+`mix.lock`. Diagnostics also identify unsupported repositories and lockfiles
+that contain expressions.
+
+The compiler guest has no grants. It unpacks the packages, and Mix evaluates
+the `mix.exs` files and compiles the packages and then the project, so their
+compile-time code runs only there. Mix generates each application's
+`.app` file. The project's `config/config.exs` becomes the bundle's
+`sys.config`. The guest does not evaluate `config/runtime.exs`, and protocols
+are not consolidated.
+
+The bundle contains the project and its production runtime dependencies.
+The launcher checks the output for protected OTP, Elixir, Mix, and
+`kettlecorn_guest` applications and modules. With `calls: true`, each
+application gets its own report, so you can apply different checks to the
+project's code and its dependencies.
+
+Packages that build with Mix are supported. Those that need rebar3, `make`, or
+native code fail to compile, as do `:git` and `:path` dependencies and `.xrl`
+or `.yrl` sources, which need `parsetools`. Each guest defaults to 1 GiB of
+memory and five minutes. Compiled projects are cached like compiled
+applications, keyed by the project's files, which include the lock's
+checksums.
+
 ## Running the cooked application
 
 Run the launcher from the installed runtime:

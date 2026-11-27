@@ -206,6 +206,58 @@ and makes a dynamic call, `apply_last`, otherwise (line 4). See the
 [sandbox guide](../guides/sandbox.md#checking-programs-against-an-allowlist)
 for the limits of call reports.
 
+## Compile a Mix project
+
+`Kettlecorn.Source.compile_project/2` compiles a Mix project with the
+runtime's Mix. This project has no Hex dependencies, so it needs no
+`mix.lock`. Its `mix.exs` sets the application callback, and
+`config/config.exs` becomes the bundle's configuration.
+
+```elixir
+project = Path.join(out, "greeter-project")
+File.mkdir_p!(Path.join(project, "lib"))
+File.mkdir_p!(Path.join(project, "config"))
+
+File.write!(Path.join(project, "mix.exs"), """
+defmodule Greeter.MixProject do
+  use Mix.Project
+  def project, do: [app: :greeter, version: "0.1.0"]
+  def application, do: [mod: {Greeter.Application, []}]
+end
+""")
+
+File.write!(Path.join(project, "config/config.exs"), """
+import Config
+config :greeter, greeting: "Hello"
+""")
+
+File.write!(Path.join(project, "lib/greeter.ex"), """
+defmodule Greeter.Application do
+  use Application
+
+  def start(_type, _args) do
+    greeting = Application.fetch_env!(:greeter, :greeting)
+    Agent.start_link(fn -> greeting end, name: Greeter)
+  end
+end
+""")
+
+{:ok, %{dir: greeter_project, calls: [%{application: "greeter"}]}} =
+  Kettlecorn.Source.compile_project(project, out: Path.join(out, "greeter-bundle"), calls: true)
+
+{:ok, vm} = Kettlecorn.start_link(app: greeter_project)
+{:ok, %{"value" => "Hello"}} = Kettlecorn.eval(vm, "Agent.get(Greeter, & &1)")
+Kettlecorn.stop(vm)
+```
+
+A project that depends on Hex packages needs a `mix.lock` that pins them.
+Missing packages are downloaded from repo.hex.pm in a separate guest whose
+HTTP grant reaches only that host, checked against the lock's checksums, and
+compiled with the project in a guest with no grants. With `calls: true`, the
+report has one entry per application, so a check can treat the project's
+modules differently from its dependencies'. See
+[Compiling Mix projects](../guides/running-applications.md#compiling-mix-projects).
+
 ## Combine plugins
 
 `Kettlecorn.Source.compose/2` combines bundles into one, whose entry

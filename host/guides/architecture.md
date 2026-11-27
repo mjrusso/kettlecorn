@@ -293,7 +293,7 @@ When it exits, Rust reads bounded diagnostics and the `.beam` files in the
 output directory, and rejects any other output. The guest never receives the
 `ApplicationSpec`; Rust writes the `.app` resource file.
 
-Rust lists the modules of each application in the runtime's `root/lib`.
+Rust lists the modules of each application in the runtime's `root/lib` and `tools/`.
 Applications named in `launch/libraries` (the guest's Hex dependencies) may be
 replaced by bundles; the others are core. Compiled modules may not share a name
 with any runtime module, and input bundles may not contain a core application
@@ -320,12 +320,41 @@ receives the `.beam` files under `/inspect` as data and runs no program code.
 It strips each file with `:beam_lib.strip/1`, checks it with
 `erlang:prepare_loading/2`, and reads the stripped binary with `beam_lib` and
 `beam_disasm`, so the report uses the runtime's own OTP release to decode
-literals and instructions. Rust checks that the report and the stripped files
+literals and instructions. The reader rejects missing line tables, filenames
+that differ from module names, duplicate chunks, and surviving attributes.
+Rust checks that the report and the stripped files
 name exactly the staged files, bounds their size, and publishes the stripped
-files in place of the compiler's. It reads the `.beam` files in each bundled
-application's `ebin/`, the dependencies' included. The compiler guest cannot
-produce the report: compile-time code runs there and could rewrite it. The
-launcher's `calls` subcommand runs the reader on an existing bundle.
+files in place of the compiler's. The reader inspects the `.beam` files in
+each bundled application's `ebin/`, including dependencies. `Runtime::compile` and
+`Runtime::compile_project` finish their bundles the same way
+(`application/artifact.rs`). Rust validates the bundle against the runtime,
+inspects its modules when requested, then caches and publishes the result.
+On a cache hit, Rust checks the bundle's structure and module
+ownership against the runtime and reuses the saved reports. The compiler guest
+cannot produce the report: compile-time code runs there and could rewrite it.
+The launcher's `calls` subcommand runs the reader on an existing bundle.
+
+#### Building Mix projects
+
+`Runtime::compile_project` runs each build job in a separate guest. The first
+runs `Kettlecorn.Packages` under `/packages`. It reads `mix.lock` as literal
+data with `Code.string_to_quoted/2` and reports the Hex packages it pins. Rust looks for each tarball in the package directory and
+then in the package cache, which uses the artifact cache's rules keyed by
+checksum. For missing packages, a second `Kettlecorn.Packages` job with an HTTP
+grant limited to `repo.hex.pm:443` downloads them; Rust checks each SHA-256
+before caching it.
+
+The third job runs `Kettlecorn.ProjectCompiler` under
+`/project` with the project's files, the tarballs, and the runtime's
+`tools/mix` at `/tools/mix` on its code path. Mix is outside `root/` so that
+other VMs don't copy it. A Mix SCM resolves each dependency without `:path`
+or `:git` to its unpacked package.
+
+The guest writes the build as a bundle. Rust checks it against the input
+bundle rules, which protect applications in `tools/`. When call reports are
+enabled, Rust replaces the `.beam` files with the reader's stripped copies.
+The launcher's `compile-project` subcommand takes a JSON request naming the
+project directory.
 
 #### Reloading application code
 

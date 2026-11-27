@@ -144,8 +144,10 @@ prints the inspected result. Pass `--erlang` to evaluate Erlang.
 the guest. Start it with `Kettlecorn.start_link(app: dir)`.
 
 Cooking compiles code and evaluates configuration on the host, outside
-the guest sandbox. Cook trusted projects and dependencies, or isolate
-the build separately. See [Cooking Mix applications](guides/running-applications.md#cooking-mix-applications).
+the guest sandbox. Cook trusted projects and dependencies, or isolate the
+build separately. Use `Kettlecorn.Source.compile_project/2` to compile a Mix
+project in the guest. See [Cooking Mix applications](guides/running-applications.md#cooking-mix-applications)
+and [Compiling Mix projects](guides/running-applications.md#compiling-mix-projects).
 
 Compile guest `.beam` files with the runtime's OTP major release and
 **exact Elixir version**, recorded in its `manifest.json`. This also applies
@@ -185,7 +187,7 @@ install the published package and runtime. The remaining notebooks are
 independent:
 
 * [Use cases](notebooks/use-cases.livemd): user code, plugins, and submission tests.
-* [Compiling code in the guest](notebooks/compiling-code.livemd): source compilation, call reports, and reloads.
+* [Compiling code in the guest](notebooks/compiling-code.livemd): source and Mix compilation, bundle composition, call reports, and reloads.
 * [Network access](notebooks/network.livemd): sockets, HTTP, and denied operations.
 * [Validating guest data](notebooks/guest-data.livemd): constructors and nested results.
 
