@@ -126,6 +126,10 @@ test-rust-examples: test-pulse-field
 test-pulse-field:
     {{runtime}} && KETTLECORN_TEST_RUNTIME="$KETTLECORN_RUNTIME" cargo test --locked --manifest-path examples/rust/pulse-field/Cargo.toml --target-dir rust/target
 
+# Resolve Mix dependencies against repo.hex.pm, which the Nix sandbox cannot reach.
+test-network:
+    {{runtime}} && KETTLECORN_TEST_RUNTIME="$KETTLECORN_RUNTIME" KETTLECORN_TEST_NETWORK=1 cargo test --locked --manifest-path rust/Cargo.toml --test project
+
 # Runs every notebook's cells (host/notebooks) against the runtime.
 notebooks:
     {{runtime}} && cd host && for nb in notebooks/*.livemd; do mix run scripts/livebook_test.exs "$nb" || exit 1; done
@@ -134,7 +138,7 @@ notebooks:
 check: flake-check ci
 
 [private]
-ci: lint typecheck docs test-apps test-rust-examples
+ci: lint typecheck docs test-apps test-rust-examples test-network
 
 # Run the flake's sandboxed checks.
 flake-check:

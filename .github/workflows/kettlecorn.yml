@@ -71,7 +71,7 @@ jobs:
         run: |
           nix build .#release -o release
           nix develop .#ci -c just test-runtime-cache release/*.tar.gz
-      - run: nix develop .#ci -c just test-rust-examples
+      - run: nix develop .#ci -c just test-rust-examples test-network
 
   release-archives:
     name: Runtime archive (${{ matrix.os }})

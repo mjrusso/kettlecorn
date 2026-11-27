@@ -124,7 +124,9 @@ on Linux on every push and pull request. Both platforms run
 The recipe runs the Rust installer tests and verifies publication and cache
 loading in both languages without a download. The Linux checks job also runs
 `just test-rust-examples`, which runs Pulse Field with the current runtime
-and without a display. To run those tests directly, use `just test-pulse-field`.
+and without a display, and `just test-network`, which runs the dependency
+resolver's tests against repo.hex.pm. To run the Pulse Field tests directly,
+use `just test-pulse-field`.
 
 See [AGENTS.md](https://github.com/mjrusso/kettlecorn/blob/main/AGENTS.md)
 for code invariants and required validation when changing the project, and

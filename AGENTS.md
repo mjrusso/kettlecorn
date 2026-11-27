@@ -85,7 +85,8 @@ CI (`.github/workflows/kettlecorn.yml`) runs `nix flake check` and `just test-ap
 on Linux and macOS on every push and pull request. Both platforms run
 `just test-runtime-cache` against a locally built release archive, including
 the Rust unit tests with the `installer` feature. The Linux checks job also
-runs `just lint typecheck docs` and `just test-rust-examples`.
+runs `just lint typecheck docs`, `just test-rust-examples`, and
+`just test-network` (the dependency resolver against repo.hex.pm).
 
 ## Invariants
 
