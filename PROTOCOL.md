@@ -1,6 +1,6 @@
 # Host ⇄ VM stdio protocol
 
-Protocol version 2.
+Protocol version 3.
 Runtimes and libraries with different protocol versions cannot be used together.
 
 The guest exchanges frames over its stdin and stdout. The native launcher
@@ -261,8 +261,13 @@ OTP major release string), and `elixir` (its exact version string). The map
 must contain exactly these three fields with matching values. The host checks
 the original bundle against the runtime manifest before copying.
 `Kettlecorn.Boot` checks the copied metadata inside the guest before adding
-cooked code paths or loading configuration.
+application code paths or loading configuration.
 The guest's runtime manifest is available at `/manifest.json`.
+
+`/app/sys.config` contains Erlang configuration terms, each
+terminated by a period. The guest applies them in file order before starting
+the entry application. Protocol version 3 allows multiple terms so composed
+bundles can preserve the configuration order of their inputs.
 
 ## Native root population
 

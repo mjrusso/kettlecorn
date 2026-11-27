@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Upgrading
+
+* Upgrade Kettlecorn and install its matching protocol 3 runtime with
+  `Runtime::install()` and the `installer` feature, or replace your deployed
+  runtime. Rebuild existing bundles before starting them on the new runtime.
+
 ### New capabilities
 
 * Guest applications can use [`Kettlecorn.Budget`](https://github.com/mjrusso/kettlecorn/blob/main/host/guides/guest-api.md#reduction-budgets)

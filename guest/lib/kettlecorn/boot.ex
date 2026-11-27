@@ -92,9 +92,12 @@ defmodule Kettlecorn.Boot do
 
   defp load_config(entrypoint) do
     case :file.consult(@cooked_config) do
-      {:ok, [config]} ->
-        # Preserve these values when application loading reads defaults from .app files.
-        Application.put_all_env(config, persistent: true)
+      {:ok, configs} when is_list(configs) ->
+        Enum.each(configs, fn config ->
+          # Preserve these values when application loading reads defaults from .app files.
+          Application.put_all_env(config, persistent: true)
+        end)
+
         {:ok, [entrypoint]}
 
       error ->

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Upgrading
+
+* Upgrade Kettlecorn and install its matching protocol 3 runtime with
+  `mix kettlecorn.install` or replace your deployed runtime. Rebuild existing
+  bundles before starting them on the new runtime.
+
 ### New capabilities
 
 * Guest applications can use [`Kettlecorn.Budget`](guides/guest-api.md#reduction-budgets)
