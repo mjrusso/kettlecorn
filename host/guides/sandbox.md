@@ -403,6 +403,47 @@ supplied seed. The Lua example supplies the receipt time and code with
 each request. See the
 [cooked examples](https://github.com/mjrusso/kettlecorn/blob/main/examples/README.md#cooked-apps).
 
+## Checking programs against an allowlist
+
+Set `calls: true` to get a call report. Your host application decides which
+calls to allow and whether to start the VM. Build an allowlist of module,
+function, and arity entries.
+
+Compilation with `calls: true` returns a bundle containing the same stripped
+`.beam` files the report describes. `Kettlecorn.Source.calls/2` and
+`Runtime::calls` inspect stripped copies and leave the original bundle files
+untouched. See [call reports](running-applications.md#call-reports).
+
+1. Reject imports of functions outside the allowlist.
+2. Reject literal references to functions outside the allowlist.
+3. Reject `apply` and `apply_last`, which can call functions chosen at runtime.
+4. Reject `send`, `loop_rec`, `wait`, and `wait_timeout` when the program
+   should be unable to exchange messages.
+
+Leave code evaluation, compilation, and loading APIs off the allowlist.
+Functions that take a module and function name, such as `Task.start/3` or
+`spawn/3`, can call code the report cannot see. Calls inside an anonymous
+function appear in the report for the module that defines it.
+
+Review which functions the program can obtain and invoke, including functions
+returned by allowed APIs. Host payloads cannot contain functions. A program
+that receives messages can get function values from other guest processes.
+
+Review the behavior of each allowed API.
+
+- `:erlang.send/2` (`Kernel.send/2`) reaches registered processes that do privileged work when given
+  the right message, such as `:code_server` and `:init`. Refuse it, and the
+  `send` instruction, unless the program needs messages.
+- `receive` makes a program's results depend on message timing.
+- `Access` functions on a struct-shaped map call `M.fetch/2`, and
+  `Kernel.struct/2` calls `M.__struct__/1`, with `M` taken from program data.
+  Protocol dispatch also follows the `__struct__` field.
+- `:erlang.binary_to_term/1` builds export funs of existing modules from
+  bytes, even with `[:safe]`.
+
+The report includes calls from `on_load` callbacks. Stripping removes
+persisted attributes, so `module_info(:attributes)` returns an empty list.
+
 ## Process isolation
 
 ### Elixir host and CLI

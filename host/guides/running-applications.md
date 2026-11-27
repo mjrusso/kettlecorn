@@ -286,22 +286,14 @@ inputs outside the request, such as the current time.
 
 ### Call reports
 
-Set `calls: true` (`CompileOptions::calls`) to report imports, literal
-function references, and selected instructions for each application in the
-bundle, including dependencies. A second guest inspects the `.beam` files
-without loading the modules. Use the report to check the bundle against an
-allowlist before running it.
-
-The reader processes each `.beam` file in three steps.
-
-1. Strip the file with `:beam_lib.strip/1`. Reject a missing line table, a
-   filename that differs from the module name, duplicate chunks, or
-   attributes left after stripping.
-2. Call `:erlang.prepare_loading(module, binary)` to validate the stripped file
-   without installing the module or running `on_load`.
-3. Report imports (including BIFs), function references loaded from literals,
-   and uses of `apply`, `apply_last`, `send`, `loop_rec`, `wait`, and
-   `wait_timeout`. Include source lines when available.
+Set `calls: true` (`CompileOptions::calls`) to inspect every application in
+the bundle, including dependencies. A separate guest reads the `.beam`
+files without loading the modules. It reports imports (including built-in
+functions), literal function references, and uses of `apply`, `apply_last`,
+`send`, `loop_rec`, `wait`, and `wait_timeout`, with source lines when
+available. Use the report to
+[check the bundle against an allowlist](sandbox.md#checking-programs-against-an-allowlist)
+before running it.
 
 The published bundle contains the exact stripped `.beam` files the report
 describes. Stripping removes debug info, docs, and persisted attributes.
@@ -320,10 +312,9 @@ file, the build returns an error diagnostic.
 # e.g. %{module: "Elixir.DateTime", function: "utc_now", arity: 0, lines: [12]} in imports
 ```
 
-Names are strings; the host never creates atoms from them.
-`Kettlecorn.Source.calls/2` (`Runtime::calls`) reports on an existing bundle,
-one entry per application, after stripping its files the same way. It does not
-change the bundle.
+Names in the report are strings. To inspect an existing bundle, call
+`Kettlecorn.Source.calls/2` (`Runtime::calls`). It returns one entry per
+application based on stripped copies. The bundle keeps its original files.
 
 ## Running the cooked application
 
