@@ -344,11 +344,22 @@ checksum. For missing packages, a second `Kettlecorn.Packages` job with an HTTP
 grant limited to `repo.hex.pm:443` downloads them; Rust checks each SHA-256
 before caching it.
 
-The third job runs `Kettlecorn.ProjectCompiler` under
-`/project` with the project's files, the tarballs, and the runtime's
-`tools/mix` at `/tools/mix` on its code path. Mix is outside `root/` so that
-other VMs don't copy it. A Mix SCM resolves each dependency without `:path`
-or `:git` to its unpacked package.
+`Kettlecorn.ProjectCompiler` runs under `/project` and unpacks each tarball
+under its application name. The job adds the runtime's Mix from
+`/tools/mix` to its code path. Keeping Mix outside the runtime root avoids
+copying it into other guests.
+
+With `reuse_package_builds`, a cache miss runs the compiler in `packages`
+mode with the project files outside `lib/` and `src/`. It writes each
+dependency build directory. Rust caches the builds after the finished
+bundle passes its checks, using those input files and the runtime as the key.
+
+The full project build copies saved dependency builds to
+`Mix.Project.build_path()` after evaluating `mix.exs`, then runs Mix
+compilation. The SCM reports packages as fetchable, so Mix reuses a build
+when `.mix/compile.elixir_scm` matches the Elixir version, SCM, and lock.
+Mix is outside `root/` so that other VMs don't copy it. A Mix SCM resolves
+Hex dependencies to their unpacked packages.
 
 The guest writes the build as a bundle. Rust checks it against the input
 bundle rules, which protect applications in `tools/`. When call reports are

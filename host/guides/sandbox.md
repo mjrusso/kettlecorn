@@ -455,7 +455,9 @@ phase in its own disposable guest. A guest with no grants parses
 names, versions, and checksums and can reach only `repo.hex.pm:443`.
 Project and package code runs in the compiler guest with no grants. When
 requested, a separate guest inspects the compiled modules for the call
-report without running them. The host checks each tarball's SHA-256
+report without running them. With `:reuse_package_builds`, the guest that
+produces cached dependency builds sees `mix.exs` and configuration but does
+not receive `lib/` or `src/`. The host checks each tarball's SHA-256
 against the lock before caching or using it, and checks the bundle as it
 checks any input bundle.
 

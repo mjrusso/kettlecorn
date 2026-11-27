@@ -370,9 +370,19 @@ project's code and its dependencies.
 Packages that build with Mix are supported. Those that need rebar3, `make`, or
 native code fail to compile, as do `:git` and `:path` dependencies and `.xrl`
 or `.yrl` sources, which need `parsetools`. Each guest defaults to 1 GiB of
-memory and five minutes. Compiled projects are cached like compiled
-applications, keyed by the project's files, which include the lock's
-checksums.
+memory and five minutes.
+
+The project cache key includes the runtime and all staged project files,
+including `mix.lock`. Enable `:reuse_package_builds`
+(`ProjectOptions::reuse_package_builds`) to reuse dependency builds when only
+`lib/` or `src/` changes. Use it only if `mix.exs` and configuration can run
+without those directories and configure dependencies the same way.
+`cache: false` disables reuse.
+
+On a dependency cache miss, a guest builds the packages with only the files
+outside `lib/` and `src/`. The dependency cache key uses those same files
+and the runtime. If that build fails, the full project build compiles the
+dependencies without populating the dependency cache.
 
 ## Running the cooked application
 
