@@ -56,8 +56,13 @@ pub struct ProjectOptions {
     /// Also report the calls of every application in the bundle, as
     /// [`super::CompileOptions::calls`] does for one.
     pub calls: bool,
-    /// Where compiled projects are cached.
+    /// Where compiled projects and their package builds are cached.
     pub cache: ApplicationCache,
+    /// Reuse dependency builds when only `lib/` or `src/` changes. Enable this
+    /// only if `mix.exs` and configuration can run without those directories and
+    /// configure dependencies the same way. [`ApplicationCache::Disabled`]
+    /// also disables reuse.
+    pub reuse_package_builds: bool,
     /// A directory of `<name>-<version>.tar` files, such as Hex's
     /// `~/.hex/packages/hexpm`, searched before the package cache.
     pub package_directory: Option<PathBuf>,
@@ -79,6 +84,7 @@ impl Default for ProjectOptions {
             },
             calls: false,
             cache: ApplicationCache::PerUser,
+            reuse_package_builds: false,
             package_directory: None,
             packages: ApplicationCache::PerUser,
             download: true,
@@ -92,7 +98,8 @@ impl Runtime {
     /// directory, then in the package cache. If downloads are enabled, a separate
     /// guest fetches missing packages from repo.hex.pm. That guest has HTTP access
     /// only to repo.hex.pm and runs no package code. Every package must match its
-    /// checksum in the lock.
+    /// checksum in the lock. With [`ProjectOptions::reuse_package_builds`], package
+    /// builds are also cached apart from the project's code.
     /// Call on a Tokio runtime with I/O and time enabled.
     pub async fn compile_project(
         &self,
@@ -101,15 +108,16 @@ impl Runtime {
     ) -> Result<CompileOutcome, Error> {
         options.limits.check()?;
         let runtime = self.clone();
-        let (cache, installed, files) = {
+        let Prepared {
+            installed,
+            cache,
+            builds,
+            files,
+        } = {
             let options = options.clone();
             match blocking(move || prepare(&runtime, request, &options)).await?? {
-                Prepared::Cached(outcome) => return Ok(outcome),
-                Prepared::Run {
-                    cache,
-                    installed,
-                    files,
-                } => (cache, installed, files),
+                Prepare::Cached(outcome) => return Ok(outcome),
+                Prepare::Run(prepared) => prepared,
             }
         };
 
@@ -117,12 +125,62 @@ impl Runtime {
             Ok(packages) => packages,
             Err(diagnostic) => return Ok(failed(diagnostic)),
         };
-        let built = match self.build(files, packages, &options).await? {
-            Ok(built) => built,
-            Err(outcome) => return Ok(outcome),
+        let (restore, unsaved) = match builds {
+            Some(entry) if !packages.is_empty() => {
+                let cached = {
+                    let entry = entry.clone();
+                    blocking(move || entry.read()).await?
+                };
+                match cached {
+                    Some(builds) => (builds, None),
+                    None => match self.build_packages(&packages, &files, &options).await {
+                        Some(builds) => (builds.clone(), Some((entry, builds))),
+                        None => (Files::new(), None),
+                    },
+                }
+            }
+            _ => (Files::new(), None),
         };
-        self.finish(built, installed, options.calls, &options.limits, cache)
-            .await
+        let mode = Mode::Project { packages, restore };
+        let compiled = match self.mix_job(mode, files, &options).await? {
+            Ok(compiled) => compiled,
+            Err(diagnostics) => return Ok(CompileOutcome::Failed { diagnostics }),
+        };
+        let built = Built {
+            image: BundleImage::from_files(compiled.output).map_err(Error::Application)?,
+            diagnostics: compiled.diagnostics,
+        };
+        let outcome = self
+            .finish(built, installed, options.calls, &options.limits, cache)
+            .await?;
+        if let (CompileOutcome::Compiled { .. }, Some((entry, builds))) = (&outcome, unsaved) {
+            blocking(move || entry.write(&builds)).await?;
+        }
+        Ok(outcome)
+    }
+
+    /// Compiles the locked packages in a guest that sees only the project files their
+    /// cache key covers, and returns each package's Mix build directory as
+    /// `<app>/...`. None if that guest fails in any way or its builds exceed the
+    /// bundle limit; the project's own build then compiles the packages.
+    async fn build_packages(
+        &self,
+        packages: &[(Package, Vec<u8>)],
+        files: &Files,
+        options: &ProjectOptions,
+    ) -> Option<Files> {
+        let inputs = files
+            .iter()
+            .filter(|(path, _)| package_build_input(path))
+            .map(|(path, bytes)| (path.clone(), bytes.clone()))
+            .collect();
+        let mode = Mode::Packages {
+            packages: packages.to_vec(),
+        };
+        match self.mix_job(mode, inputs, options).await {
+            Ok(Ok(compiled)) => Some(compiled.output),
+            _ => None,
+        }
     }
 
     /// The locked packages and their tarballs, from the package directory, the
@@ -273,13 +331,14 @@ impl Runtime {
         .map_err(Error::Application)
     }
 
-    /// Compiles the project in a guest with Mix and reads its bundle.
-    async fn build(
+    /// Runs `Kettlecorn.ProjectCompiler` over the whole project in a guest with no
+    /// grants, and returns its output and diagnostics.
+    async fn mix_job(
         &self,
+        mode: Mode,
         files: Files,
-        packages: Vec<(Package, Vec<u8>)>,
         options: &ProjectOptions,
-    ) -> Result<Result<Built, CompileOutcome>, Error> {
+    ) -> Result<Result<Compiled, Vec<CompileDiagnostic>>, Error> {
         let runtime = self.clone();
         let limits = options.limits.clone();
         let job = blocking(move || {
@@ -298,12 +357,20 @@ impl Runtime {
                 |workspace| {
                     bundle::write_files(&workspace.join("src"), &files)?;
                     std::fs::create_dir(workspace.join("packages"))?;
-                    for (package, tarball) in &packages {
-                        let name = format!("{}.tar", package.checksum);
-                        std::fs::write(workspace.join("packages").join(name), tarball)?;
+                    let (name, packages) = match &mode {
+                        Mode::Packages { packages } => ("packages", &packages[..]),
+                        Mode::Project { packages, restore } => {
+                            std::fs::create_dir(workspace.join("restore"))?;
+                            bundle::write_files(&workspace.join("restore"), restore)?;
+                            ("project", &packages[..])
+                        }
+                    };
+                    for (package, tarball) in packages {
+                        let file = format!("{}.tar", package.checksum);
+                        std::fs::write(workspace.join("packages").join(file), tarball)?;
                     }
                     let listed: Vec<_> = packages.iter().map(|(package, _)| package).collect();
-                    let request = serde_json::json!({"packages": listed});
+                    let request = serde_json::json!({"packages": listed, "mode": name});
                     std::fs::write(
                         workspace.join("request.json"),
                         serde_json::to_vec(&request)?,
@@ -315,7 +382,7 @@ impl Runtime {
         .await?
         .map_err(Error::Preparation)?;
         job.run().await.map_err(Error::Execution)?;
-        let collected = blocking(move || {
+        blocking(move || {
             let workspace = job.workspace()?;
             let report: Report = serde_json::from_slice(&bundle::read_regular(
                 &workspace.join("report.json"),
@@ -324,72 +391,136 @@ impl Runtime {
             if !report.ok {
                 return Ok(Err(report.diagnostics));
             }
-            let files = bundle::read_tree(&workspace.join("output"))?;
-            Ok(Ok((files, report.diagnostics)))
+            Ok(Ok(Compiled {
+                output: bundle::read_tree(&workspace.join("output"))?,
+                diagnostics: report.diagnostics,
+            }))
         })
         .await?
-        .map_err(Error::Application)?;
-        let (files, diagnostics) = match collected {
-            Ok(built) => built,
-            Err(diagnostics) => return Ok(Err(CompileOutcome::Failed { diagnostics })),
-        };
-        Ok(Ok(Built {
-            image: BundleImage::from_files(files).map_err(Error::Application)?,
-            diagnostics,
-        }))
+        .map_err(Error::Application)
     }
 }
 
-enum Prepared {
-    Cached(CompileOutcome),
-    Run {
-        cache: Option<CacheEntry>,
-        installed: Installed,
-        files: Files,
+/// What `Kettlecorn.ProjectCompiler` does with the project.
+enum Mode {
+    /// Compile only the packages.
+    Packages { packages: Vec<(Package, Vec<u8>)> },
+    /// Compile the project and its packages, starting from earlier package builds.
+    Project {
+        packages: Vec<(Package, Vec<u8>)>,
+        restore: Files,
     },
+}
+
+/// The project compiler's output: the package builds or the bundle.
+struct Compiled {
+    output: Files,
+    diagnostics: Vec<CompileDiagnostic>,
+}
+
+fn check_files(files: &Files) -> Result<()> {
+    bundle::bounded(files)?;
+    for path in files.keys() {
+        ensure!(bundle::relative_path(path), "invalid project path {path:?}");
+    }
+    ensure!(files.contains_key("mix.exs"), "the project has no mix.exs");
+    Ok(())
+}
+
+/// The project files that package builds see and are cached by. Code in `lib/` and
+/// `src/` belongs to the project, which its packages cannot use.
+fn package_build_input(path: &str) -> bool {
+    !path.starts_with("lib/") && !path.starts_with("src/")
+}
+
+enum Prepare {
+    Cached(CompileOutcome),
+    Run(Prepared),
+}
+
+struct Prepared {
+    installed: Installed,
+    cache: Option<CacheEntry>,
+    builds: Option<BuildsEntry>,
+    files: Files,
 }
 
 fn prepare(
     runtime: &Runtime,
     request: ProjectRequest,
     options: &ProjectOptions,
-) -> Result<Prepared, Error> {
+) -> Result<Prepare, Error> {
     let files = request.files;
-    let check = || {
-        bundle::bounded(&files)?;
-        for path in files.keys() {
-            ensure!(bundle::relative_path(path), "invalid project path {path:?}");
-        }
-        ensure!(files.contains_key("mix.exs"), "the project has no mix.exs");
-        Ok(())
-    };
-    check().map_err(Error::InvalidRequest)?;
+    check_files(&files).map_err(Error::InvalidRequest)?;
     let installed = Installed::read(runtime.directory()).map_err(Error::InvalidRuntime)?;
-    let cache = match options.cache.clone().directory("applications") {
-        Some(directory) => {
-            let runtime_digest = runtime
-                .application_digest()
-                .map_err(Error::InvalidRuntime)?;
-            let mut digest = Sha256::new();
-            bundle::hash_bytes(&mut digest, b"kettlecorn-project-2");
-            bundle::hash_bytes(&mut digest, &[u8::from(options.calls)]);
-            bundle::hash_bytes(&mut digest, &runtime_digest);
-            bundle::hash_files(&mut digest, &files);
-            Some(CacheEntry {
-                directory,
-                key: format!("{:x}", digest.finalize()),
-            })
-        }
-        None => None,
+    let Some(directory) = options.cache.clone().directory("applications") else {
+        return Ok(Prepare::Run(Prepared {
+            installed,
+            cache: None,
+            builds: None,
+            files,
+        }));
     };
-    if let Some(outcome) = cache.as_ref().and_then(|cache| cache.read(&installed)) {
-        return Ok(Prepared::Cached(outcome));
+    let runtime_digest = runtime
+        .application_digest()
+        .map_err(Error::InvalidRuntime)?;
+    let key = |kind: &[u8], flags: &[u8], files: &mut dyn Iterator<Item = (&String, &Vec<u8>)>| {
+        let mut digest = Sha256::new();
+        bundle::hash_bytes(&mut digest, kind);
+        bundle::hash_bytes(&mut digest, flags);
+        bundle::hash_bytes(&mut digest, &runtime_digest);
+        for (name, bytes) in files {
+            bundle::hash_bytes(&mut digest, name.as_bytes());
+            bundle::hash_bytes(&mut digest, bytes);
+        }
+        format!("{:x}", digest.finalize())
+    };
+    let cache = CacheEntry {
+        directory: directory.clone(),
+        key: key(
+            b"kettlecorn-project-4",
+            &[
+                u8::from(options.calls),
+                u8::from(options.reuse_package_builds),
+            ],
+            &mut files.iter(),
+        ),
+    };
+    if let Some(outcome) = cache.read(&installed) {
+        return Ok(Prepare::Cached(outcome));
     }
-    Ok(Prepared::Run {
-        cache,
+    let builds = options.reuse_package_builds.then(|| {
+        let mut inputs = files.iter().filter(|(path, _)| package_build_input(path));
+        BuildsEntry {
+            directory,
+            key: key(b"kettlecorn-package-builds-2", &[], &mut inputs),
+        }
+    });
+    Ok(Prepare::Run(Prepared {
         installed,
+        cache: Some(cache),
+        builds,
         files,
-    })
+    }))
+}
+
+/// Where a project's package builds are cached.
+#[derive(Clone)]
+struct BuildsEntry {
+    directory: PathBuf,
+    key: String,
+}
+
+impl BuildsEntry {
+    fn read(&self) -> Option<Files> {
+        serde_json::from_slice(&read_artifact(&self.directory, &self.key)?).ok()
+    }
+
+    fn write(&self, builds: &Files) {
+        if let Ok(bytes) = serde_json::to_vec(builds) {
+            write_artifact(&self.directory, &self.key, &bytes);
+        }
+    }
 }
 
 /// A locked Hex package: its application name, which is the lock's key, and the

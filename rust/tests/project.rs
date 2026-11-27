@@ -1,8 +1,9 @@
 use kettlecorn::{
-    ApplicationCache, CompileOutcome, EvalOptions, ProjectOptions, ProjectRequest, Runtime, Value,
-    VmOptions,
+    ApplicationCache, CompileOutcome, EvalOptions, GuestLimits, ProjectOptions, ProjectRequest,
+    Runtime, Value, VmOptions,
 };
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 fn runtime() -> Option<Runtime> {
     std::env::var_os("KETTLECORN_TEST_RUNTIME").map(|path| Runtime::load(path).unwrap())
@@ -140,6 +141,138 @@ fn project_with_mix(mix: &str) -> ProjectRequest {
 }
 
 #[tokio::test]
+async fn reuses_package_builds_when_only_the_project_code_changes() {
+    let Some(runtime) = runtime() else {
+        return;
+    };
+    let shared = project_with_mix(
+        "defmodule Greeter.MixProject do\n  use Mix.Project\n  \
+         def project, do: [app: :greeter, version: \"0.1.0\", build_per_environment: false, \
+         deps: [{:greeting, \"~> 0.1\"}]]\nend\n",
+    );
+    for request in [project(), shared] {
+        // Let the cache create its directory with private permissions.
+        let cache = tempfile::tempdir().unwrap();
+        let options = ProjectOptions {
+            cache: ApplicationCache::Directory(cache.path().join("cache")),
+            reuse_package_builds: true,
+            ..offline(&fixtures().join("packages"))
+        };
+        let code = r#"{Greeter.hello("ada"), Greeting.compiled_at()}"#;
+        let compile = async |request: ProjectRequest| {
+            let outcome = runtime
+                .compile_project(request, options.clone())
+                .await
+                .unwrap();
+            let Value::Tuple(values) = eval(&runtime, outcome, code).await else {
+                panic!("expected a tuple");
+            };
+            values
+        };
+        let first = compile(request.clone()).await;
+        assert_eq!(first[0], Value::from("HELLO, ADA!"));
+
+        let mut edited = request;
+        let source = String::from_utf8(edited.files["lib/greeter.ex"].clone()).unwrap();
+        edited.files.insert(
+            "lib/greeter.ex".into(),
+            source
+                .replace("Greeting.shout(", "String.downcase(")
+                .into_bytes(),
+        );
+        let second = compile(edited).await;
+        assert_eq!(second[0], Value::from("hello, ada!"));
+        assert_eq!(second[1], first[1], "the package was compiled again");
+    }
+}
+
+#[tokio::test]
+async fn keys_compiled_projects_by_whether_package_builds_are_reused() {
+    let Some(runtime) = runtime() else {
+        return;
+    };
+    let cache = tempfile::tempdir().unwrap();
+    let reuse = ProjectOptions {
+        cache: ApplicationCache::Directory(cache.path().join("cache")),
+        reuse_package_builds: true,
+        ..offline(&fixtures().join("packages"))
+    };
+    // With no time to run a guest, only a cached bundle compiles.
+    let cached_only = |options: &ProjectOptions| ProjectOptions {
+        limits: GuestLimits {
+            max_lifetime: Duration::from_nanos(1),
+            ..options.limits.clone()
+        },
+        ..options.clone()
+    };
+    let compiled = |outcome| matches!(outcome, CompileOutcome::Compiled { .. });
+    let outcome = runtime.compile_project(project(), reuse.clone()).await;
+    assert!(compiled(outcome.unwrap()));
+    let outcome = runtime
+        .compile_project(project(), cached_only(&reuse))
+        .await;
+    assert!(compiled(outcome.unwrap()));
+    let default = ProjectOptions {
+        reuse_package_builds: false,
+        ..reuse
+    };
+    let outcome = runtime
+        .compile_project(project(), cached_only(&default))
+        .await;
+    assert!(
+        outcome.is_err(),
+        "the default build used the bundle built with reuse"
+    );
+}
+
+#[tokio::test]
+async fn compiles_a_project_whose_lock_has_no_prod_packages() {
+    let Some(runtime) = runtime() else {
+        return;
+    };
+    let mut request = project_with_mix(
+        "defmodule Greeter.MixProject do\n  use Mix.Project\n  \
+         def project, do: [app: :greeter, version: \"0.1.0\", \
+         deps: [{:greeting, \"~> 0.1\", only: :dev}]]\nend\n",
+    );
+    request.files.insert(
+        "lib/greeter.ex".into(),
+        b"defmodule Greeter do\n  def hello(name), do: \"hi \" <> name\nend\n".to_vec(),
+    );
+    let outcome = runtime
+        .compile_project(request, offline(&fixtures().join("packages")))
+        .await
+        .unwrap();
+    let value = eval(&runtime, outcome, r#"Greeter.hello("ada")"#).await;
+    assert_eq!(value, Value::from("hi ada"));
+}
+
+#[tokio::test]
+async fn reports_the_calls_of_a_project_with_no_modules() {
+    let Some(runtime) = runtime() else {
+        return;
+    };
+    let mut request = project();
+    request.files.retain(|path, _| !path.starts_with("lib/"));
+    let options = ProjectOptions {
+        calls: true,
+        ..offline(&fixtures().join("packages"))
+    };
+    let outcome = runtime.compile_project(request, options).await.unwrap();
+    let CompileOutcome::Compiled {
+        calls: Some(calls), ..
+    } = outcome
+    else {
+        panic!("{outcome:?}");
+    };
+    let modules: Vec<_> = calls
+        .iter()
+        .map(|report| (report.application.as_str(), report.modules.len()))
+        .collect();
+    assert!(modules.contains(&("greeter", 0)), "{modules:?}");
+}
+
+#[tokio::test]
 async fn unpacks_a_package_under_the_application_name_the_lock_gives_it() {
     let Some(runtime) = runtime() else {
         return;
@@ -171,26 +304,27 @@ async fn unpacks_a_package_under_the_application_name_the_lock_gives_it() {
 }
 
 #[tokio::test]
-async fn reports_the_calls_of_a_project_with_no_modules() {
+async fn compiles_a_project_whose_mix_exs_reads_its_files() {
     let Some(runtime) = runtime() else {
         return;
     };
-    let mut request = project();
-    request.files.retain(|path, _| !path.starts_with("lib/"));
-    let options = ProjectOptions {
-        calls: true,
-        ..offline(&fixtures().join("packages"))
-    };
-    let outcome = runtime.compile_project(request, options).await.unwrap();
-    let CompileOutcome::Compiled {
-        calls: Some(calls), ..
-    } = outcome
-    else {
-        panic!("{outcome:?}");
-    };
-    let modules: Vec<_> = calls
-        .iter()
-        .map(|report| (report.application.as_str(), report.modules.len()))
-        .collect();
-    assert!(modules.contains(&("greeter", 0)), "{modules:?}");
+    let mut request = project_with_mix(
+        "defmodule Greeter.MixProject do\n  use Mix.Project\n  \
+         def project, do: [app: :greeter, version: String.trim(File.read!(\"priv/version\")), \
+         deps: [{:greeting, \"~> 0.1\"}]]\nend\n",
+    );
+    request
+        .files
+        .insert("priv/version".into(), b"0.2.0\n".to_vec());
+    let outcome = runtime
+        .compile_project(request, offline(&fixtures().join("packages")))
+        .await
+        .unwrap();
+    let value = eval(
+        &runtime,
+        outcome,
+        "to_string(Application.spec(:greeter, :vsn))",
+    )
+    .await;
+    assert_eq!(value, Value::from("0.2.0"));
 }

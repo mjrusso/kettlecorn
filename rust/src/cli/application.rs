@@ -92,6 +92,8 @@ struct Project {
     max_fuel: Option<u64>,
     calls: bool,
     cache: ApplicationCache,
+    #[serde(default)]
+    reuse_package_builds: bool,
     package_directory: Option<PathBuf>,
     packages: ApplicationCache,
     download: bool,
@@ -207,6 +209,7 @@ async fn run(command: Command) -> Result<Report> {
                 },
                 calls: request.calls,
                 cache: request.cache,
+                reuse_package_builds: request.reuse_package_builds,
                 package_directory: request.package_directory,
                 packages: request.packages,
                 download: request.download,
