@@ -1,0 +1,3 @@
+%{
+  "greeting": {:hex, :greeting, "0.1.0", "04d9f757b456a6a2c67a0ccfb978134eb745f26caa5fe07d1a57eb3d6529dcfd", [:mix], [], "hexpm", "2a974b93ecedd7ed81801a1c4192331382f0b6bb14642a97ab98251b2e9b3e7d"},
+}

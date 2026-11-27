@@ -1,6 +1,6 @@
 use crate::{
     ApplicationCache, ApplicationSpec, CallReport, CompileDiagnostic, CompileOptions,
-    CompileOutcome, CompileRequest, GuestLimits, Runtime,
+    CompileOutcome, CompileRequest, GuestLimits, ProjectOptions, ProjectRequest, Runtime,
 };
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -24,6 +24,17 @@ enum Command {
         #[arg(long)]
         runtime: PathBuf,
         /// JSON file with the application, sources, dependencies, limits, and cache
+        #[arg(long)]
+        request: PathBuf,
+        /// New directory for the compiled bundle
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Compile a Mix project and the Hex packages its lock pins in disposable guests
+    CompileProject {
+        #[arg(long)]
+        runtime: PathBuf,
+        /// JSON file with the project directory, limits, caches, and download policy
         #[arg(long)]
         request: PathBuf,
         /// New directory for the compiled bundle
@@ -70,6 +81,20 @@ struct Request {
     #[serde(default)]
     calls: bool,
     cache: ApplicationCache,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Project {
+    project: PathBuf,
+    max_memory: usize,
+    max_lifetime_ms: u64,
+    max_fuel: Option<u64>,
+    calls: bool,
+    cache: ApplicationCache,
+    package_directory: Option<PathBuf>,
+    packages: ApplicationCache,
+    download: bool,
 }
 
 #[derive(Serialize)]
@@ -148,6 +173,50 @@ async fn run(command: Command) -> Result<Report> {
             };
             Ok(
                 match Runtime::load(runtime)?.compile(request, options).await? {
+                    CompileOutcome::Compiled {
+                        bundle,
+                        diagnostics,
+                        calls,
+                    } => {
+                        let digest = bundle.digest().to_owned();
+                        bundle.persist(output)?;
+                        Report::Compiled {
+                            digest,
+                            diagnostics,
+                            calls,
+                        }
+                    }
+                    CompileOutcome::Failed { diagnostics } => Report::Failed { diagnostics },
+                },
+            )
+        }
+        Command::CompileProject {
+            runtime,
+            request,
+            output,
+        } => {
+            let request: Project = serde_json::from_slice(
+                &std::fs::read(&request).with_context(|| format!("read {}", request.display()))?,
+            )
+            .context("parse project request")?;
+            let options = ProjectOptions {
+                limits: GuestLimits {
+                    max_memory: request.max_memory,
+                    max_lifetime: Duration::from_millis(request.max_lifetime_ms),
+                    max_fuel: request.max_fuel,
+                },
+                calls: request.calls,
+                cache: request.cache,
+                package_directory: request.package_directory,
+                packages: request.packages,
+                download: request.download,
+            };
+            let project = ProjectRequest::from_directory(&request.project)?;
+            Ok(
+                match Runtime::load(runtime)?
+                    .compile_project(project, options)
+                    .await?
+                {
                     CompileOutcome::Compiled {
                         bundle,
                         diagnostics,

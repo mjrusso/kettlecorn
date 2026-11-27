@@ -38,8 +38,8 @@ impl Compatibility {
     }
 }
 
-/// The runtime's applications in `root/lib` and their modules. Bundles may replace the
-/// libraries that `launch/libraries` lists; the other applications are core.
+/// The runtime's applications in `root/lib` and `tools/` and their modules. Bundles may
+/// replace the libraries that `launch/libraries` lists; the other applications are core.
 pub(super) struct Installed {
     pub compatibility: Compatibility,
     applications: BTreeSet<String>,
@@ -54,20 +54,29 @@ impl Installed {
         let libraries: BTreeSet<&str> = libraries.lines().collect();
         let mut applications = BTreeSet::new();
         let mut modules = BTreeMap::new();
-        for entry in fs::read_dir(runtime.join("root/lib")).context("read root/lib")? {
-            let entry = entry?;
-            let Ok(app) = entry.file_name().into_string() else {
-                continue;
-            };
-            let ebin = entry.path().join("ebin");
-            if ebin.is_dir() {
-                for file in fs::read_dir(ebin)? {
-                    if let Some(module) = file?.file_name().to_str().and_then(module_name) {
-                        modules.insert(module.to_owned(), app.clone());
+        let tools = runtime.join("tools");
+        let directories = [
+            Some(runtime.join("root/lib")),
+            tools.is_dir().then_some(tools),
+        ];
+        for directory in directories.into_iter().flatten() {
+            let entries = fs::read_dir(&directory)
+                .with_context(|| format!("read {}", directory.display()))?;
+            for entry in entries {
+                let entry = entry?;
+                let Ok(app) = entry.file_name().into_string() else {
+                    continue;
+                };
+                let ebin = entry.path().join("ebin");
+                if ebin.is_dir() {
+                    for file in fs::read_dir(ebin)? {
+                        if let Some(module) = file?.file_name().to_str().and_then(module_name) {
+                            modules.insert(module.to_owned(), app.clone());
+                        }
                     }
                 }
+                applications.insert(app);
             }
-            applications.insert(app);
         }
         let core = applications
             .iter()
@@ -381,6 +390,7 @@ impl BundleImage {
     }
 
     pub(super) fn materialize(self, compatibility: &Compatibility) -> Result<ApplicationBundle> {
+        let application = self.entry.clone();
         let mut files = self.into_files();
         files.insert("kettlecorn.json".into(), serde_json::to_vec(compatibility)?);
         let mut digest = Sha256::new();
@@ -388,6 +398,7 @@ impl BundleImage {
         let root = private_tempdir().context("create application bundle")?;
         write_files(root.path(), &files)?;
         Ok(ApplicationBundle {
+            application,
             root,
             digest: format!("{:x}", digest.finalize()),
         })

@@ -159,6 +159,41 @@ applications together. See
 [compiling guest applications](https://github.com/mjrusso/kettlecorn/blob/main/host/guides/running-applications.md#compiling-guest-applications)
 for dependency startup, cache policy, and the bundle layout.
 
+### Mix projects with Hex packages
+
+`Runtime::compile_project` compiles a Mix project and the Hex packages its
+`mix.lock` pins. The runtime supplies Elixir and Mix. Set
+`ProjectOptions::package_directory` to read tarballs from a local directory.
+By default, a guest downloads missing packages from `repo.hex.pm`. Each
+package must match its checksum in the lock. Set `download: false` to build
+offline using the local directory and the package cache.
+
+This example compiles the Mix project in `plugin/`, prints how many modules
+appear in each application's call report, and discards the temporary bundle.
+Use the returned bundle to start a VM or save it with `ApplicationBundle::persist`.
+
+```rust
+use kettlecorn::{CompileOutcome, ProjectOptions, ProjectRequest};
+
+let project = ProjectRequest::from_directory("plugin")?;
+let options = ProjectOptions { calls: true, ..ProjectOptions::default() };
+match runtime.compile_project(project, options).await? {
+    CompileOutcome::Compiled { calls, .. } => {
+        for report in calls.unwrap_or_default() {
+            println!("{}: {} modules", report.application, report.modules.len());
+        }
+    }
+    CompileOutcome::Failed { diagnostics } => {
+        for diagnostic in diagnostics {
+            eprintln!("{}", diagnostic.message);
+        }
+    }
+}
+```
+
+See [compiling Mix projects](https://github.com/mjrusso/kettlecorn/blob/main/host/guides/running-applications.md#compiling-mix-projects)
+for what runs in which guest and which packages are supported.
+
 ## Reload application code
 
 Start a VM with the original bundle and keep it running with a writable

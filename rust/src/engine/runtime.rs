@@ -254,6 +254,10 @@ impl Runtime {
         ] {
             digest.update(asset_digest(&asset)?);
         }
+        let tools = self.directory.join("tools");
+        if tools.is_dir() {
+            digest.update(asset_digest(&tools)?);
+        }
         let digest = digest.finalize().into();
         *cached = Some(digest);
         Ok(digest)

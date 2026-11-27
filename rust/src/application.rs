@@ -2,12 +2,14 @@ mod artifact;
 mod bundle;
 mod inspect;
 mod job;
+mod project;
 mod reload;
 
 use self::artifact::{Built, CacheEntry};
 use self::bundle::{Bundles, Files, Installed};
 pub use self::inspect::{Call, CallReport, Instruction, ModuleCalls};
-use self::job::Job;
+use self::job::{Access, Job};
+pub use self::project::{ProjectOptions, ProjectRequest};
 pub use self::reload::{Purge, ReloadOptions, Reloaded};
 use crate::engine::CompilationCache;
 use crate::{Error, Runtime};
@@ -100,6 +102,20 @@ pub enum ApplicationCache {
     Directory(PathBuf),
 }
 
+impl ApplicationCache {
+    /// The cache directory, under `namespace` for the per-user cache.
+    fn directory(self, namespace: &str) -> Option<PathBuf> {
+        match self {
+            Self::PerUser => match CompilationCache::per_user(namespace) {
+                CompilationCache::Directory(directory) => Some(directory),
+                CompilationCache::Disabled => None,
+            },
+            Self::Disabled => None,
+            Self::Directory(directory) => Some(directory),
+        }
+    }
+}
+
 impl From<ApplicationCache> for CompilationCache {
     fn from(cache: ApplicationCache) -> Self {
         match cache {
@@ -127,6 +143,7 @@ pub enum DiagnosticSeverity {
     Error,
 }
 
+/// The result of [`Runtime::compile`] and [`Runtime::compile_project`].
 #[derive(Debug)]
 pub enum CompileOutcome {
     Compiled {
@@ -135,9 +152,9 @@ pub enum CompileOutcome {
         /// One report per application in the bundle, when calls were requested.
         calls: Option<Vec<CallReport>>,
     },
-    Failed {
-        diagnostics: Vec<CompileDiagnostic>,
-    },
+    /// The sources, lock, or packages could not be compiled, the bundle would
+    /// replace a runtime module, or the reader refused a module.
+    Failed { diagnostics: Vec<CompileDiagnostic> },
 }
 
 /// A private bundle directory ready for [`crate::VmOptions::app_dir`].
@@ -145,11 +162,18 @@ pub enum CompileOutcome {
 /// or [`persist`](Self::persist) it.
 #[derive(Debug)]
 pub struct ApplicationBundle {
+    application: String,
     root: TempDir,
     digest: String,
 }
 
 impl ApplicationBundle {
+    /// The application the VM starts: the compiled application, the project's, or,
+    /// for a composed bundle, a generated one that depends on each bundle's entry.
+    pub fn application(&self) -> &str {
+        &self.application
+    }
+
     pub fn path(&self) -> &Path {
         self.root.path()
     }
@@ -495,6 +519,7 @@ fn plan(
         runtime,
         ("compiler", "Elixir.Kettlecorn.Compiler", "compile"),
         &options.limits,
+        Access::default(),
         |workspace| {
             bundle::write_files(workspace, &work.input)?;
             for (app, files) in &work.dependencies.applications {

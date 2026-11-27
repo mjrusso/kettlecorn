@@ -12,8 +12,10 @@
 //! installs the matching release into the cache shared with Elixir.
 //! Call [`Runtime::start`] from a Tokio runtime to boot a VM and evaluate
 //! code with [`Vm::eval`].
-//! Use [`Runtime::compile`] to build an OTP application in a separate guest
-//! and boot the resulting [`ApplicationBundle`] with [`VmOptions::app_dir`].
+//! Use [`Runtime::compile`] for Elixir and Erlang sources or
+//! [`Runtime::compile_project`] for Mix projects. Both build the application
+//! in a separate guest. Boot the resulting [`ApplicationBundle`] with
+//! [`VmOptions::app_dir`].
 
 mod application;
 #[cfg(feature = "cli")]
@@ -27,7 +29,7 @@ mod vm;
 pub use application::{
     ApplicationBundle, ApplicationCache, ApplicationSpec, Call, CallReport, CompileDiagnostic,
     CompileOptions, CompileOutcome, CompileRequest, DiagnosticSeverity, GuestLimits, Instruction,
-    ModuleCalls, Purge, ReloadOptions, Reloaded,
+    ModuleCalls, ProjectOptions, ProjectRequest, Purge, ReloadOptions, Reloaded,
 };
 #[cfg(feature = "cli")]
 #[doc(hidden)]

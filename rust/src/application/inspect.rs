@@ -1,6 +1,6 @@
 use super::GuestLimits;
 use super::bundle::{self, Applications, Files};
-use super::job::Job;
+use super::job::{Access, Job};
 use crate::Runtime;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -79,6 +79,7 @@ pub(super) async fn inspect(
             &runtime,
             ("reader", "Elixir.Kettlecorn.Inspector", "inspect"),
             &limits,
+            Access::default(),
             |workspace| {
                 std::fs::create_dir(workspace.join("input"))?;
                 // An application with no modules still gets a report.

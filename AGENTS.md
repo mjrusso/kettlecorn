@@ -111,9 +111,11 @@ runs `just lint typecheck docs` and `just test-rust-examples`.
   capped at 64 KiB, before decoding or owner delivery. Re-arm delivery only
   after frame processing, including when no owner is configured.
 - Source compilation and composition never let a bundle replace an OTP,
-  Elixir, or `kettlecorn_guest` application or module, and compiled modules
-  never replace any runtime module. `launch/libraries` (written by
-  `nix/runtime.nix`) lists the applications bundles may replace.
+  Elixir, or `kettlecorn_guest` application or module. `Runtime::compile`
+  also rejects any newly compiled module that already exists in the runtime.
+  Mix compilation checks the result against the same protected application
+  and module rules as composition. `launch/libraries` (written by
+  `nix/runtime.nix`) lists the runtime libraries bundles may replace.
 - Call reports come from a guest that runs no program code, and the bundle
   published with a report holds exactly the stripped `.beam` files the report
   describes. Never compute the report in the compiler guest.
