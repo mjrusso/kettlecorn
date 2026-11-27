@@ -145,16 +145,20 @@ struct BundleBudget {
 
 impl BundleBudget {
     fn new() -> Self {
+        Self::within(MAX_BYTES)
+    }
+
+    fn within(bytes: u64) -> Self {
         Self {
             files: MAX_FILES,
-            bytes: MAX_BYTES,
+            bytes,
         }
     }
 
     fn add(&mut self, bytes: &[u8]) -> Result<()> {
         ensure!(
             self.files > 0 && bytes.len() as u64 <= self.bytes,
-            "application files exceed the bundle size limit"
+            "application files exceed the size limit"
         );
         self.files -= 1;
         self.bytes -= bytes.len() as u64;
@@ -199,9 +203,14 @@ pub(super) fn require_directory(path: &Path) -> Result<()> {
 }
 
 pub(super) fn read_tree(directory: &Path) -> Result<Files> {
+    read_tree_within(directory, MAX_BYTES)
+}
+
+/// Reads the tree, failing once its files hold more than `bytes`.
+pub(super) fn read_tree_within(directory: &Path, bytes: u64) -> Result<Files> {
     require_directory(directory)?;
     let mut files = Files::new();
-    read_tree_into(directory, "", &mut BundleBudget::new(), &mut files)?;
+    read_tree_into(directory, "", &mut BundleBudget::within(bytes), &mut files)?;
     Ok(files)
 }
 

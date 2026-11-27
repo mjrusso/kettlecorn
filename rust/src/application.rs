@@ -1,10 +1,12 @@
 mod bundle;
 mod inspect;
 mod job;
+mod reload;
 
 use self::bundle::{Applications, Bundles, Files, Installed};
 pub use self::inspect::{Call, CallReport, Instruction, ModuleCalls};
 use self::job::Job;
+pub use self::reload::{Purge, ReloadOptions, Reloaded};
 use crate::engine::{CompilationCache, read_artifact, write_artifact};
 use crate::{Error, Runtime};
 use anyhow::{Context, Result, anyhow, ensure};

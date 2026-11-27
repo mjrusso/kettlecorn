@@ -24,6 +24,13 @@ pub enum Error {
     Application(anyhow::Error),
     Protocol(anyhow::Error),
     GuestCall(Value),
+    /// The guest reported a reload error. See the
+    /// [reload protocol](https://github.com/mjrusso/kettlecorn/blob/main/PROTOCOL.md#reloading-application-code)
+    /// for the reason codes and their details.
+    Reload {
+        reason: String,
+        names: Vec<String>,
+    },
 }
 
 impl fmt::Display for Error {
@@ -58,6 +65,12 @@ impl fmt::Display for Error {
                 write!(formatter, "guest application operation failed: {error:#}")
             }
             Self::Protocol(error) => write!(formatter, "guest protocol error: {error:#}"),
+            Self::Reload { reason, names } if names.is_empty() => {
+                write!(formatter, "reload failed: {reason}")
+            }
+            Self::Reload { reason, names } => {
+                write!(formatter, "reload failed: {reason}: {}", names.join(", "))
+            }
             Self::GuestCall(reason) => write!(
                 formatter,
                 "guest call failed: {}",

@@ -14,6 +14,8 @@
 * Combine existing bundles with `Runtime::compose_bundles`.
 * Set `CompileOptions::calls` or use `Runtime::calls` to report imports, literal
   function references, and selected instructions for each application.
+* Use `Vm::reload` to load a bundle's code into a running VM. Set
+  `ReloadOptions::code_change` to run `code_change/3` for named processes.
 * Guest applications can use [`Kettlecorn.Budget`](https://github.com/mjrusso/kettlecorn/blob/main/host/guides/guest-api.md#reduction-budgets)
   to count and limit reductions for a worker and its descendants.
 
