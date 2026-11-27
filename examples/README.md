@@ -473,7 +473,7 @@ For each plugin, the program:
    The first build downloads the packages each `mix.lock` pins from
    repo.hex.pm, in a guest whose HTTP grant reaches only that host, and
    compiles them in a guest with no grants. Later builds use the package and
-   compilation caches.
+   compilation caches, and reuse the package builds when only `lib/` changes.
 2. checks the plugin's call report against an allowlist, compares dependency
    files byte for byte with the trusted build, and rejects bundles with application configuration.
    It parses the plugin's `.app` file in a guest with no grants. If the plugin

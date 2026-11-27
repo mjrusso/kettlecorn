@@ -89,8 +89,11 @@ struct Args {
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
     let mut positional = Vec::new();
     let mut params = serde_json::Map::new();
+    // The plugins' mix.exs files read no files, and their dependencies are checked
+    // against the trusted build, which a stale package build cannot pass.
     let mut options = ProjectOptions {
         calls: true,
+        reuse_package_builds: true,
         ..ProjectOptions::default()
     };
     while let Some(arg) = args.next() {
