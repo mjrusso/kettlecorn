@@ -17,6 +17,8 @@
 * [Compile guest applications](guides/running-applications.md#compiling-guest-applications)
   with `Kettlecorn.Source.compile/2`.
 * Combine existing bundles with `Kettlecorn.Source.compose/2`.
+* Set `calls: true` to report imports, literal function references, and
+  selected instructions for each application.
 * Guest applications can use [`Kettlecorn.Budget`](guides/guest-api.md#reduction-budgets)
   to count and limit reductions for a worker and its descendants.
 

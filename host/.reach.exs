@@ -27,7 +27,8 @@ all = ["Kettlecorn", "Kettlecorn.*", "Mix.Tasks.Kettlecorn.*"]
     allowed: [
       # The decoders of guest output do no I/O.
       {"Kettlecorn.ETF", [:pure, :exception, :unknown]},
-      {"Kettlecorn.Protocol", [:pure, :exception, :unknown]}
+      {"Kettlecorn.Protocol", [:pure, :exception, :unknown]},
+      {"Kettlecorn.Source.Report", [:pure, :exception, :unknown]}
     ]
   ]
 ]

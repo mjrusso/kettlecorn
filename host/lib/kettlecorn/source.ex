@@ -1,7 +1,7 @@
 defmodule Kettlecorn.Source do
   @moduledoc """
-  Compiles guest applications from source with the runtime's own compilers,
-  in a disposable guest, and combines bundles.
+  Compiles applications in disposable guests, inspects compiled code, and
+  combines application bundles.
 
       {:ok, %{dir: dir, digest: digest, diagnostics: warnings}} =
         Kettlecorn.Source.compile(
@@ -27,6 +27,36 @@ defmodule Kettlecorn.Source do
   """
 
   alias Kettlecorn.{Dir, Options, Runtime}
+  alias Kettlecorn.Source.Report
+
+  @typedoc """
+  An imported function or a function reference loaded from a literal.
+  `lines` lists the source lines that use it, when available.
+  """
+  @type call :: %{
+          module: String.t(),
+          function: String.t(),
+          arity: non_neg_integer(),
+          lines: [pos_integer()]
+        }
+
+  @typedoc """
+  Imports, literal function references, and selected instructions for each
+  module in an application, read from stripped `.beam` files. `instructions`
+  lists uses of `apply`, `apply_last`, `send`, `loop_rec`, `wait`, and
+  `wait_timeout`. Names are strings.
+  """
+  @type calls :: %{
+          application: String.t(),
+          modules: [
+            %{
+              module: String.t(),
+              imports: [call()],
+              funs: [call()],
+              instructions: [%{name: String.t(), lines: [pos_integer()]}]
+            }
+          ]
+        }
 
   @type diagnostic :: %{
           severity: :warning | :error,
@@ -36,15 +66,39 @@ defmodule Kettlecorn.Source do
           message: String.t()
         }
 
-  @common [
+  @out [
     out: [
       type: :string,
       required: true,
       doc: "Where to publish the bundle. Use a path you own, as with `Kettlecorn.Cook`."
-    ],
+    ]
+  ]
+
+  @runtime [
     runtime: [
       type: :string,
       doc: "Runtime directory. Defaults to the runtime `Kettlecorn.Runtime.find/1` selects."
+    ]
+  ]
+
+  @limits [
+    max_memory: [
+      type: :pos_integer,
+      default: 512 * 1024 * 1024,
+      doc: "Each disposable guest's linear memory cap in bytes."
+    ],
+    max_lifetime: [
+      type: :pos_integer,
+      default: 30_000,
+      doc: "Each disposable guest's wall-clock limit in milliseconds."
+    ],
+    max_fuel: [
+      type: {:or, [:pos_integer, {:in, [:infinity]}]},
+      default: :infinity,
+      doc: """
+      Each disposable guest's CPU budget in Wasmtime fuel units, which, unlike
+      `:max_lifetime`, does not depend on host load.
+      """
     ]
   ]
 
@@ -80,22 +134,14 @@ defmodule Kettlecorn.Source do
                         and parse transforms, and which the output bundle includes.
                         """
                       ],
-                      max_memory: [
-                        type: :pos_integer,
-                        default: 512 * 1024 * 1024,
-                        doc: "The compiler's linear memory cap in bytes."
-                      ],
-                      max_lifetime: [
-                        type: :pos_integer,
-                        default: 30_000,
-                        doc: "The compiler's wall-clock limit in milliseconds."
-                      ],
-                      max_fuel: [
-                        type: {:or, [:pos_integer, {:in, [:infinity]}]},
-                        default: :infinity,
+                      calls: [
+                        type: :boolean,
+                        default: false,
                         doc: """
-                        The compiler's CPU budget in Wasmtime fuel units, which, unlike
-                        `:max_lifetime`, does not depend on host load.
+                        Inspect the bundle's modules in a second guest and return one
+                        `t:calls/0` per application, including dependencies. The bundle contains
+                        the exact stripped `.beam` files the reports describe. Stripping can
+                        change the digest. The cache keeps both modes separate.
                         """
                       ],
                       cache: [
@@ -106,24 +152,35 @@ defmodule Kettlecorn.Source do
                         that read inputs outside the sources, such as the current time.
                         """
                       ]
-                    ] ++ @common
+                    ] ++ @limits ++ @out ++ @runtime
                   )
 
-  @compose_schema NimbleOptions.new!(@common)
+  @compose_schema NimbleOptions.new!(@out ++ @runtime)
+  @calls_schema NimbleOptions.new!(@limits ++ @runtime)
 
   @doc """
   Compiles `sources`, a map of relative `.ex`, `.erl`, and `.hrl` paths to their
   UTF-8 contents. Erlang sources compile first, in path order, then the Elixir
   sources together.
 
-  Returns `{:ok, %{dir: out, digest: digest, diagnostics: warnings}}`,
-  `{:error, {:compile, diagnostics}}` when the code does not compile, or
-  `{:error, message}`.
+  A successful build returns
+  `{:ok, %{dir: out, digest: digest, diagnostics: warnings, calls: calls}}`.
+  The `calls` field is `nil` by default. With `calls: true`, it contains a report
+  for each application.
+
+  A compiler error or a module refused by the inspector returns
+  `{:error, {:compile, diagnostics}}`. Other errors return `{:error, message}`.
 
   #{NimbleOptions.docs(@compile_schema)}
   """
   @spec compile(%{String.t() => String.t()}, keyword()) ::
-          {:ok, %{dir: Path.t(), digest: String.t(), diagnostics: [diagnostic()]}}
+          {:ok,
+           %{
+             dir: Path.t(),
+             digest: String.t(),
+             diagnostics: [diagnostic()],
+             calls: [calls()] | nil
+           }}
           | {:error, {:compile, [diagnostic()]} | String.t()}
   def compile(sources, opts) when is_map(sources) do
     opts = Options.validate!(opts, @compile_schema)
@@ -159,6 +216,38 @@ defmodule Kettlecorn.Source do
     end
   end
 
+  @doc """
+  Reports imports, literal function references, and selected instructions for
+  each application in `bundle`. A fresh guest inspects stripped copies of
+  the bundle's `.beam` files and leaves the original files untouched.
+  To get a bundle containing the inspected files, compile with `calls: true`.
+
+  Returns `{:ok, [calls]}`, one entry per application, or `{:error, message}`,
+  including when the reader refuses a module.
+
+  #{NimbleOptions.docs(@calls_schema)}
+  """
+  @spec calls(Path.t(), keyword()) :: {:ok, [calls()]} | {:error, String.t()}
+  def calls(bundle, opts \\ []) do
+    opts = Options.validate!(opts, @calls_schema)
+
+    fuel =
+      if opts[:max_fuel] == :infinity, do: [], else: ["--fuel", to_string(opts[:max_fuel])]
+
+    args = [
+      "--max-memory",
+      to_string(opts[:max_memory]),
+      "--lifetime-ms",
+      to_string(opts[:max_lifetime]),
+      Path.expand(bundle) | fuel
+    ]
+
+    with {:ok, runtime} <- Runtime.find(opts),
+         {:ok, output} <- Runtime.tool(runtime, "calls", args) do
+      Report.decode(output)
+    end
+  end
+
   defp request(sources, opts) do
     if Enum.all?(sources, fn {path, source} ->
          is_binary(path) and is_binary(source) and String.valid?(source)
@@ -176,6 +265,7 @@ defmodule Kettlecorn.Source do
          max_memory: opts[:max_memory],
          max_lifetime_ms: opts[:max_lifetime],
          max_fuel: if(opts[:max_fuel] != :infinity, do: opts[:max_fuel]),
+         calls: opts[:calls],
          cache: cache(opts[:cache])
        }}
     else
@@ -202,7 +292,7 @@ defmodule Kettlecorn.Source do
          :ok <- File.chmod(work, 0o700) do
       try do
         with {:ok, output} <- run.(work, bundle),
-             {:ok, report} <- report(output),
+             {:ok, report} <- Report.decode(output),
              :ok <- Dir.replace(out, &move(bundle, &1)) do
           {:ok, Map.put(report, :dir, out)}
         end
@@ -222,48 +312,4 @@ defmodule Kettlecorn.Source do
       {:error, reason} -> {:error, "cannot move #{bundle}: #{:file.format_error(reason)}"}
     end
   end
-
-  defp report(output) do
-    case JSON.decode(output) do
-      {:ok, %{"outcome" => "compiled", "digest" => digest, "diagnostics" => diagnostics}} ->
-        with {:ok, diagnostics} <- diagnostics(diagnostics),
-             do: {:ok, %{digest: digest, diagnostics: diagnostics}}
-
-      {:ok, %{"outcome" => "failed", "diagnostics" => diagnostics}} ->
-        with {:ok, diagnostics} <- diagnostics(diagnostics),
-             do: {:error, {:compile, diagnostics}}
-
-      {:ok, %{"outcome" => "composed", "digest" => digest}} ->
-        {:ok, %{digest: digest}}
-
-      _ ->
-        {:error, "unexpected launcher output: #{String.slice(output, 0, 200)}"}
-    end
-  end
-
-  defp diagnostics(entries) do
-    parsed = if is_list(entries), do: Enum.map(entries, &diagnostic/1), else: [nil]
-    if nil in parsed, do: {:error, "unexpected compiler diagnostics"}, else: {:ok, parsed}
-  end
-
-  defp diagnostic(%{
-         "severity" => severity,
-         "file" => file,
-         "line" => line,
-         "column" => column,
-         "message" => message
-       })
-       when severity in ["warning", "error"] and (is_binary(file) or is_nil(file)) and
-              (is_integer(line) or is_nil(line)) and (is_integer(column) or is_nil(column)) and
-              is_binary(message) do
-    %{
-      severity: if(severity == "error", do: :error, else: :warning),
-      file: file,
-      line: line,
-      column: column,
-      message: message
-    }
-  end
-
-  defp diagnostic(_entry), do: nil
 end

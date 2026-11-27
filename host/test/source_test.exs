@@ -57,6 +57,25 @@ defmodule Kettlecorn.SourceTest do
     Kettlecorn.stop(vm)
   end
 
+  test "reports the calls of the stripped modules", %{tmp_dir: tmp} do
+    program = %{
+      "lib/program.ex" => """
+      defmodule Program do
+        def run, do: {DateTime.utc_now(), [&Code.eval_string/1]}
+      end
+      """
+    }
+
+    assert {:ok, %{dir: dir, calls: calls}} =
+             Source.compile(program, opts(tmp, app: :program, out: "program", calls: true))
+
+    assert [%{application: "program", modules: [%{module: "Elixir.Program"} = module]}] = calls
+
+    assert %{module: "Elixir.DateTime", function: "utc_now", arity: 0, lines: [2]} in module.imports
+    assert [%{module: "Elixir.Code", function: "eval_string", arity: 1, lines: [2]}] = module.funs
+    assert {:ok, ^calls} = Source.calls(dir, runtime: TestRuntime.runtime())
+  end
+
   test "returns compiler diagnostics and launcher errors", %{tmp_dir: tmp} do
     broken = %{"lib/broken.ex" => "defmodule Broken do\n  def broken(, do: :ok\nend\n"}
 

@@ -6,6 +6,7 @@ defmodule Kettlecorn.PropertyTest do
   use ExUnitProperties
 
   alias Kettlecorn.{ETF, Pid, Protocol}
+  alias Kettlecorn.Source.Report
   alias Kettlecorn.VM.HostCalls
 
   # Loading a module creates atoms: load everything the decoders (and these
@@ -14,6 +15,8 @@ defmodule Kettlecorn.PropertyTest do
     for app <- [:kettlecorn, :stream_data, :ex_unit, :elixir],
         do: app |> Application.spec(:modules) |> Code.ensure_all_loaded()
 
+    # JSON.decode/1 calls Erlang's :json.
+    Code.ensure_loaded!(:json)
     :ok
   end
 
@@ -510,6 +513,47 @@ defmodule Kettlecorn.PropertyTest do
         {:error, {:frame_too_large, length}} ->
           assert length > max
       end
+    end
+  end
+
+  # Launcher reports carry guest names and compiler output; shaped like real
+  # reports, with any value in any field.
+  defp report_json do
+    keys =
+      ~w(outcome digest diagnostics calls application modules module imports funs instructions) ++
+        ~w(function arity lines name severity file line column message)
+
+    leaf =
+      one_of([
+        integer(),
+        string(:printable),
+        member_of([nil, true, "compiled", "failed", "composed", "inspected", "error", "warning"])
+      ])
+
+    tree(leaf, fn child ->
+      one_of([
+        list_of(child, max_length: 4),
+        map_of(one_of([member_of(keys), string(:printable)]), child, max_length: 6)
+      ])
+    end)
+    |> map(&JSON.encode!/1)
+  end
+
+  property "launcher reports never raise or create atoms" do
+    check all(output <- one_of([report_json(), binary()]), max_runs: 500) do
+      before = :erlang.system_info(:atom_count)
+
+      assert_result(Report.decode(output))
+
+      assert :erlang.system_info(:atom_count) == before
+    end
+  end
+
+  # The excerpt stops at 200 bytes, here inside the "é".
+  test "unexpected launcher output appears in errors as valid UTF-8" do
+    for output <- [<<0xFF, 0xFE, "not json">>, String.duplicate("a", 199) <> "é"] do
+      assert {:error, "unexpected launcher output: " <> excerpt} = Report.decode(output)
+      assert String.valid?(excerpt)
     end
   end
 
