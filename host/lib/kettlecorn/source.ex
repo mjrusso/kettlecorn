@@ -171,7 +171,16 @@ defmodule Kettlecorn.Source do
                         doc:
                           "`:per_user`, `false`, or a private cache directory for compiled projects."
                       ],
-                      package_dir: [
+                      reuse_package_builds: [
+      type: :boolean,
+      default: false,
+      doc: """
+      Reuse dependency builds when only `lib/` or `src/` changes. Enable it only
+      if `mix.exs` and configuration can run without those directories and
+      configure dependencies the same way. `cache: false` disables reuse.
+      """
+    ],
+    package_dir: [
                         type: :string,
                         doc: """
                         A directory of `<name>-<version>.tar` files, such as Hex's
@@ -288,6 +297,7 @@ defmodule Kettlecorn.Source do
       max_fuel: if(opts[:max_fuel] != :infinity, do: opts[:max_fuel]),
       calls: opts[:calls],
       cache: cache(opts[:cache]),
+      reuse_package_builds: opts[:reuse_package_builds],
       package_directory: opts[:package_dir] && Path.expand(opts[:package_dir]),
       packages: cache(opts[:packages]),
       download: opts[:download]
