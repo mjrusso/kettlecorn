@@ -155,23 +155,21 @@ defmodule Kettlecorn.Source do
                     ] ++ @limits ++ @out ++ @runtime
                   )
 
-  @project_schema NimbleOptions.new!(
-                    [
-                      calls: [
-                        type: :boolean,
-                        default: false,
-                        doc: """
-                        Also read the compiled modules in a second guest and return one
-                        `t:calls/0` per application, as `compile/2` does.
-                        """
-                      ],
-                      cache: [
-                        type: {:or, [{:in, [:per_user, false]}, :string]},
-                        default: :per_user,
-                        doc:
-                          "`:per_user`, `false`, or a private cache directory for compiled projects."
-                      ],
-                      reuse_package_builds: [
+  @project [
+    calls: [
+      type: :boolean,
+      default: false,
+      doc: """
+      Also read the compiled modules in a second guest and return one
+      `t:calls/0` per application, as `compile/2` does.
+      """
+    ],
+    cache: [
+      type: {:or, [{:in, [:per_user, false]}, :string]},
+      default: :per_user,
+      doc: "`:per_user`, `false`, or a private cache directory for compiled projects."
+    ],
+    reuse_package_builds: [
       type: :boolean,
       default: false,
       doc: """
@@ -181,42 +179,48 @@ defmodule Kettlecorn.Source do
       """
     ],
     package_dir: [
-                        type: :string,
-                        doc: """
-                        A directory of `<name>-<version>.tar` files, such as Hex's
-                        `~/.hex/packages/hexpm`, searched before `:packages`.
-                        """
-                      ],
-                      packages: [
-                        type: {:or, [{:in, [:per_user, false]}, :string]},
-                        default: :per_user,
-                        doc: """
-                        `:per_user`, `false`, or a private directory that keeps downloaded package
-                        tarballs by checksum.
-                        """
-                      ],
-                      download: [
-                        type: :boolean,
-                        default: true,
-                        doc: """
-                        Download locked packages missing from `:package_dir` and `:packages` from
-                        repo.hex.pm. With `false`, every package must be in one of them, so the build
-                        runs offline.
-                        """
-                      ],
-                      max_memory: [
-                        type: :pos_integer,
-                        default: 1024 * 1024 * 1024,
-                        doc: "Each disposable guest's linear memory cap in bytes."
-                      ],
-                      max_lifetime: [
-                        type: :pos_integer,
-                        default: 300_000,
-                        doc: "Each disposable guest's wall-clock limit in milliseconds."
-                      ],
-                      max_fuel: Keyword.fetch!(@limits, :max_fuel)
-                    ] ++ @out ++ @runtime
-                  )
+      type: :string,
+      doc: """
+      A directory of `<name>-<version>.tar` files, such as Hex's
+      `~/.hex/packages/hexpm`, searched before `:packages`.
+      """
+    ],
+    packages: [
+      type: {:or, [{:in, [:per_user, false]}, :string]},
+      default: :per_user,
+      doc: """
+      `:per_user`, `false`, or a private directory that keeps downloaded package
+      tarballs by checksum.
+      """
+    ],
+    download: [
+      type: :boolean,
+      default: true,
+      doc: """
+      Download locked packages missing from `:package_dir` and `:packages` from
+      repo.hex.pm. With `false`, every package must be in one of them, so the build
+      runs offline.
+      """
+    ],
+    max_memory: [
+      type: :pos_integer,
+      default: 1024 * 1024 * 1024,
+      doc: "Each disposable guest's linear memory cap in bytes."
+    ],
+    max_lifetime: [
+      type: :pos_integer,
+      default: 300_000,
+      doc: "Each disposable guest's wall-clock limit in milliseconds."
+    ],
+    max_fuel: Keyword.fetch!(@limits, :max_fuel)
+  ]
+
+  @project_schema NimbleOptions.new!(@project ++ @out ++ @runtime)
+
+  @lock_schema NimbleOptions.new!(
+                 Keyword.take(@project, [:packages, :max_memory, :max_lifetime, :max_fuel]) ++
+                   @runtime
+               )
 
   @compose_schema NimbleOptions.new!(@out ++ @runtime)
   @calls_schema NimbleOptions.new!(@limits ++ @runtime)
@@ -309,6 +313,61 @@ defmodule Kettlecorn.Source do
         File.write!(path, JSON.encode!(request))
         Runtime.tool(runtime, "compile-project", ["--request", path, "--output", bundle])
       end)
+    end
+  end
+
+  @doc """
+  Uses Hex's solver to resolve the production dependencies of the Mix project
+  in `dir`. Resolving requires network access. To build offline, use an existing
+  lock with `compile_project/2` and `download: false`. Reads `mix.exs`,
+  `mix.lock` if present, and the files under `config/`, `include/`, `lib/`,
+  `priv/`, and `src/`. The caller writes the returned lock.
+
+  A guest with no grants reads the requirements from `mix.exs`. Another guest,
+  whose HTTP grant reaches only repo.hex.pm and which runs no project or package
+  code, solves them with Hex's solver over the signed registry and downloads the
+  chosen packages into `:packages`. Only dependencies on hexpm packages are
+  supported.
+
+  Returns `{:ok, lock}` with the contents of the new `mix.lock`,
+  `{:error, {:compile, diagnostics}}` when `mix.exs` cannot be read or the
+  requirements cannot be resolved, or `{:error, message}`.
+
+  #{NimbleOptions.docs(@lock_schema)}
+  """
+  @spec lock_project(Path.t(), keyword()) ::
+          {:ok, String.t()} | {:error, {:compile, [diagnostic()]} | String.t()}
+  def lock_project(dir, opts \\ []) do
+    opts = Options.validate!(opts, @lock_schema)
+
+    request = %{
+      project: Path.expand(dir),
+      max_memory: opts[:max_memory],
+      max_lifetime_ms: opts[:max_lifetime],
+      max_fuel: if(opts[:max_fuel] != :infinity, do: opts[:max_fuel]),
+      packages: cache(opts[:packages])
+    }
+
+    with {:ok, runtime} <- Runtime.find(opts) do
+      work =
+        Path.join(
+          System.tmp_dir!(),
+          "kettlecorn-lock-" <> Base.url_encode64(:crypto.strong_rand_bytes(9), padding: false)
+        )
+
+      File.mkdir!(work)
+      File.chmod!(work, 0o700)
+
+      try do
+        path = Path.join(work, "request.json")
+        File.write!(path, JSON.encode!(request))
+
+        with {:ok, output} <- Runtime.tool(runtime, "lock-project", ["--request", path]) do
+          Report.decode(output)
+        end
+      after
+        File.rm_rf(work)
+      end
     end
   end
 

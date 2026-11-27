@@ -521,14 +521,15 @@ defmodule Kettlecorn.PropertyTest do
   defp report_json do
     keys =
       ~w(outcome digest diagnostics calls application modules module imports funs instructions) ++
-        ~w(function arity lines name severity file line column message)
+        ~w(function arity lines name severity file line column message lock)
 
     leaf =
       one_of([
         integer(),
         string(:printable),
         member_of(
-          ~w(compiled compiled_project failed composed inspected error warning) ++ [nil, true]
+          ~w(compiled compiled_project locked failed composed inspected error warning) ++
+            [nil, true]
         )
       ])
 

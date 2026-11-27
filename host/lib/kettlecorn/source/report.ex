@@ -10,6 +10,9 @@ defmodule Kettlecorn.Source.Report do
           {:ok, %{digest: digest, diagnostics: diagnostics, calls: calls}}
         end
 
+      {:ok, %{"outcome" => "locked", "lock" => lock}} when is_binary(lock) ->
+        {:ok, lock}
+
       {:ok, %{"outcome" => "failed", "diagnostics" => diagnostics}} ->
         with {:ok, diagnostics} <- all(diagnostics, &diagnostic/1),
              do: {:error, {:compile, diagnostics}}

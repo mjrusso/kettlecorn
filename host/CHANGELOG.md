@@ -23,6 +23,8 @@
   and its locked Hex packages in a guest with `Kettlecorn.Source.compile_project/2`.
 * Set `:reuse_package_builds` to reuse compiled dependencies when only files
   under `lib/` or `src/` change.
+* Resolve Hex dependencies with `Kettlecorn.Source.lock_project/2` and write
+  the returned contents to `mix.lock`.
 * [Reload a bundle's code](guides/running-applications.md#reloading-code)
   into a running VM with `Kettlecorn.reload/3`. Name processes in
   `:code_change` to run their `code_change/3` callbacks.

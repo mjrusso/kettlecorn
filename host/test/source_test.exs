@@ -174,4 +174,18 @@ defmodule Kettlecorn.SourceTest do
 
     assert message =~ "counting 1.0.0"
   end
+
+  test "lock_project refuses dependencies other than Hex packages", %{tmp_dir: tmp} do
+    File.write!(Path.join(tmp, "mix.exs"), """
+    defmodule Locked.MixProject do
+      use Mix.Project
+      def project, do: [app: :locked, version: "0.1.0", deps: [{:plug, path: "../plug"}]]
+    end
+    """)
+
+    assert {:error, {:compile, [%{message: message}]}} =
+             Source.lock_project(tmp, runtime: TestRuntime.runtime())
+
+    assert message =~ "path dependency"
+  end
 end
