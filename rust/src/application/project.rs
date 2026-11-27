@@ -8,6 +8,7 @@ use super::{
 use crate::engine::{NetworkAccess, NetworkRules, read_artifact, write_artifact};
 use crate::{Error, Runtime};
 use anyhow::{Context, Result, anyhow, ensure};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -54,7 +55,7 @@ pub struct ProjectOptions {
     /// a project compiles its dependencies too.
     pub limits: GuestLimits,
     /// Also report the calls of every application in the bundle, as
-    /// [`super::CompileOptions::calls`] does for one.
+    /// [`super::CompileOptions::calls`] does.
     pub calls: bool,
     /// Where compiled projects and their package builds are cached.
     pub cache: ApplicationCache,
@@ -90,6 +91,15 @@ impl Default for ProjectOptions {
             download: true,
         }
     }
+}
+
+/// The result of [`Runtime::lock_project`].
+#[derive(Debug)]
+pub enum LockOutcome {
+    /// The contents of the new `mix.lock`, for the caller to write.
+    Locked { lock: Vec<u8> },
+    /// `mix.exs` could not be read, or the requirements could not be resolved.
+    Failed { diagnostics: Vec<CompileDiagnostic> },
 }
 
 impl Runtime {
@@ -183,6 +193,68 @@ impl Runtime {
         }
     }
 
+    /// Resolves the Hex dependencies of a Mix project's production build into a new
+    /// `mix.lock` with Hex's solver. A guest with no grants reads the
+    /// requirements from `mix.exs`. Another guest, whose HTTP grant reaches only
+    /// repo.hex.pm and which runs no project or package code, solves them with
+    /// Hex's solver over the signed registry and downloads the chosen packages into
+    /// the package cache. Returns the new lock's contents and writes nothing to the
+    /// project. The caller writes `mix.lock`. Resolving requires network access
+    /// and [`ProjectOptions::download`]. To build offline, pass an existing
+    /// lock to [`Runtime::compile_project`] with downloads disabled.
+    pub async fn lock_project(
+        &self,
+        request: ProjectRequest,
+        options: ProjectOptions,
+    ) -> Result<LockOutcome, Error> {
+        options.limits.check()?;
+        if !options.download {
+            return Err(Error::InvalidOptions(anyhow!(
+                "resolving dependencies downloads from repo.hex.pm"
+            )));
+        }
+        let files = request.files;
+        check_files(&files).map_err(Error::InvalidRequest)?;
+        let lock = files.get("mix.lock").cloned();
+        let output = match self.mix_job(Mode::Requirements, files, &options).await? {
+            Ok(compiled) => compiled.output,
+            Err(diagnostics) => return Ok(LockOutcome::Failed { diagnostics }),
+        };
+        let requirements = output
+            .get("requirements.json")
+            .context("the guest did not write requirements.json")
+            .and_then(|json| Ok(serde_json::from_slice::<Vec<Requirement>>(json)?))
+            .and_then(|requirements| {
+                ensure!(requirements.len() <= 1024, "too many dependencies");
+                requirements.iter().try_for_each(Requirement::validate)?;
+                Ok(requirements)
+            })
+            .map_err(Error::Application)?;
+
+        let (lock, downloaded) = match self.resolve(&options.limits, lock, requirements).await? {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                return Ok(LockOutcome::Failed {
+                    diagnostics: vec![lock_diagnostic(error)],
+                });
+            }
+        };
+        if let Some(directory) = options.packages.clone().directory("packages") {
+            blocking(move || {
+                for (name, tarball) in downloaded {
+                    let checksum = format!("{:x}", Sha256::digest(&tarball));
+                    if name == format!("{checksum}.tar") {
+                        write_artifact(&directory, &checksum, &tarball);
+                    }
+                }
+            })
+            .await?;
+        }
+        Ok(LockOutcome::Locked {
+            lock: lock.into_bytes(),
+        })
+    }
+
     /// The locked packages and their tarballs, from the package directory, the
     /// package cache, or downloaded, or a diagnostic for the lock.
     async fn packages(
@@ -193,21 +265,9 @@ impl Runtime {
         let Some(lock) = files.get("mix.lock").cloned() else {
             return Ok(Ok(Vec::new()));
         };
-        let (plan, _) = self
-            .packages_job(
-                &options.limits,
-                NetworkAccess::Denied,
-                Some(lock),
-                serde_json::json!({"action": "plan"}),
-            )
-            .await?;
-        let listed = match plan {
-            PackagesReport {
-                ok: true,
-                packages: Some(packages),
-                ..
-            } => packages,
-            report => return Ok(Err(lock_diagnostic(report.error))),
+        let listed = match self.plan(&options.limits, lock).await? {
+            Ok(packages) => packages,
+            Err(error) => return Ok(Err(lock_diagnostic(error))),
         };
         for package in &listed {
             package.validate().map_err(Error::Application)?;
@@ -248,30 +308,20 @@ impl Runtime {
         }
         if !options.download {
             let names: Vec<_> = missing.iter().map(Package::to_string).collect();
-            return Ok(Err(lock_diagnostic(Some(format!(
+            return Ok(Err(lock_diagnostic(format!(
                 "not in the package directory or cache, and downloads are off: {}",
                 names.join(", ")
-            )))));
+            ))));
         }
 
-        let hex =
-            NetworkRules::new(["repo.hex.pm:443".parse().expect("valid rule")]).expect("one rule");
-        let (report, output) = self
-            .packages_job(
-                &options.limits,
-                NetworkAccess::Only(hex),
-                None,
-                serde_json::json!({"action": "download", "packages": missing}),
-            )
-            .await?;
-        if !report.ok {
-            return Ok(Err(lock_diagnostic(report.error)));
-        }
+        let mut output = match self.download(&options.limits, &missing).await? {
+            Ok(output) => output,
+            Err(error) => return Ok(Err(lock_diagnostic(error))),
+        };
         for package in missing {
             let tarball = output
-                .get(&format!("{}.tar", package.checksum))
+                .remove(&format!("{}.tar", package.checksum))
                 .filter(|tarball| package.matches(tarball))
-                .cloned()
                 .ok_or_else(|| Error::Execution(anyhow!("{package} was not downloaded")))?;
             if let Some(dir) = &store {
                 write_artifact(dir, &package.checksum, &tarball);
@@ -281,14 +331,74 @@ impl Runtime {
         Ok(Ok(found))
     }
 
-    /// Runs `Kettlecorn.Packages` and returns its report and downloaded files.
-    async fn packages_job(
+    /// The Hex packages a lock pins, read in a guest with no grants or tools.
+    async fn plan(
         &self,
         limits: &GuestLimits,
-        http: NetworkAccess,
+        lock: Vec<u8>,
+    ) -> Result<Result<Vec<Package>, String>, Error> {
+        #[derive(Deserialize)]
+        struct Planned {
+            packages: Vec<Package>,
+        }
+        let request = serde_json::json!({"action": "plan"});
+        let (reply, _) = self
+            .packages_job::<Planned>(limits, Access::default(), Some(lock), request)
+            .await?;
+        Ok(reply.map(|planned| planned.packages))
+    }
+
+    /// Downloads `packages` from repo.hex.pm, as `<checksum>.tar` files, in a guest
+    /// that reaches only repo.hex.pm.
+    async fn download(
+        &self,
+        limits: &GuestLimits,
+        packages: &[Package],
+    ) -> Result<Result<Files, String>, Error> {
+        #[derive(Deserialize)]
+        struct Downloaded {}
+        let access = Access {
+            http: NetworkAccess::Only(hex_rules()),
+            ..Access::default()
+        };
+        let request = serde_json::json!({"action": "download", "packages": packages});
+        let (reply, files) = self
+            .packages_job::<Downloaded>(limits, access, None, request)
+            .await?;
+        Ok(reply.map(|Downloaded {}| files))
+    }
+
+    /// Solves `requirements` with Hex's solver in a guest that reaches only
+    /// repo.hex.pm, and returns the new lock and the packages it downloaded.
+    async fn resolve(
+        &self,
+        limits: &GuestLimits,
+        lock: Option<Vec<u8>>,
+        requirements: Vec<Requirement>,
+    ) -> Result<Result<(String, Files), String>, Error> {
+        #[derive(Deserialize)]
+        struct Resolved {
+            lock: String,
+        }
+        let access = Access {
+            http: NetworkAccess::Only(hex_rules()),
+            tools: &["hex_core", "hex_solver"],
+        };
+        let request = serde_json::json!({"action": "resolve", "requirements": requirements});
+        let (reply, files) = self
+            .packages_job::<Resolved>(limits, access, lock, request)
+            .await?;
+        Ok(reply.map(|resolved| (resolved.lock, files)))
+    }
+
+    /// Runs `Kettlecorn.Packages` and returns its reply and the files it wrote.
+    async fn packages_job<T: DeserializeOwned + Send + 'static>(
+        &self,
+        limits: &GuestLimits,
+        access: Access,
         lock: Option<Vec<u8>>,
         request: serde_json::Value,
-    ) -> Result<(PackagesReport, Files), Error> {
+    ) -> Result<(Result<T, String>, Files), Error> {
         let runtime = self.clone();
         let limits = limits.clone();
         let job = blocking(move || {
@@ -296,7 +406,7 @@ impl Runtime {
                 &runtime,
                 ("packages", "Elixir.Kettlecorn.Packages", "packages"),
                 &limits,
-                Access { http, mix: false },
+                access,
                 |workspace| {
                     if let Some(lock) = lock {
                         std::fs::write(workspace.join("mix.lock"), lock)?;
@@ -314,7 +424,7 @@ impl Runtime {
         job.run().await.map_err(Error::Execution)?;
         blocking(move || {
             let workspace = job.workspace()?;
-            let report = serde_json::from_slice(&bundle::read_regular(
+            let reply: Reply<T> = serde_json::from_slice(&bundle::read_regular(
                 &workspace.join("report.json"),
                 1024 * 1024,
             )?)
@@ -325,7 +435,11 @@ impl Runtime {
             } else {
                 Files::new()
             };
-            Ok((report, files))
+            let reply = match reply {
+                Reply::Ok(value) => Ok(value),
+                Reply::Error(error) => Err(error),
+            };
+            Ok((reply, files))
         })
         .await?
         .map_err(Error::Application)
@@ -351,13 +465,14 @@ impl Runtime {
                 ),
                 &limits,
                 Access {
-                    mix: true,
+                    tools: &["mix"],
                     ..Access::default()
                 },
                 |workspace| {
                     bundle::write_files(&workspace.join("src"), &files)?;
                     std::fs::create_dir(workspace.join("packages"))?;
                     let (name, packages) = match &mode {
+                        Mode::Requirements => ("requirements", &[][..]),
                         Mode::Packages { packages } => ("packages", &packages[..]),
                         Mode::Project { packages, restore } => {
                             std::fs::create_dir(workspace.join("restore"))?;
@@ -403,6 +518,8 @@ impl Runtime {
 
 /// What `Kettlecorn.ProjectCompiler` does with the project.
 enum Mode {
+    /// Write the Hex dependencies of the prod build, for the resolver.
+    Requirements,
     /// Compile only the packages.
     Packages { packages: Vec<(Package, Vec<u8>)> },
     /// Compile the project and its packages, starting from earlier package builds.
@@ -412,10 +529,19 @@ enum Mode {
     },
 }
 
-/// The project compiler's output: the package builds or the bundle.
+/// The project compiler's output: the requirements, the package builds, or the
+/// bundle.
 struct Compiled {
     output: Files,
     diagnostics: Vec<CompileDiagnostic>,
+}
+
+/// A `Kettlecorn.Packages` report.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Reply<T> {
+    Ok(T),
+    Error(String),
 }
 
 fn check_files(files: &Files) -> Result<()> {
@@ -425,6 +551,40 @@ fn check_files(files: &Files) -> Result<()> {
     }
     ensure!(files.contains_key("mix.exs"), "the project has no mix.exs");
     Ok(())
+}
+
+/// The only destination of the guests that download packages.
+fn hex_rules() -> NetworkRules {
+    NetworkRules::new(["repo.hex.pm:443".parse().expect("valid rule")]).expect("one rule")
+}
+
+/// A dependency of the project's prod build, as the project's `mix.exs` declares
+/// it. Read in a guest that ran project code; checked before the resolver gets it.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Requirement {
+    app: String,
+    package: String,
+    requirement: String,
+    #[serde(rename = "override")]
+    overrides: bool,
+}
+
+impl Requirement {
+    fn validate(&self) -> Result<()> {
+        bundle::application_name(&self.app)?;
+        bundle::application_name(&self.package)?;
+        ensure!(
+            self.requirement.len() <= 255
+                && self
+                    .requirement
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b" .+-~<>=!".contains(&c)),
+            "invalid requirement for {}",
+            self.app
+        );
+        Ok(())
+    }
 }
 
 /// The project files that package builds see and are cached by. Code in `lib/` and
@@ -570,28 +730,14 @@ impl std::fmt::Display for Package {
     }
 }
 
-#[derive(Deserialize)]
-struct PackagesReport {
-    ok: bool,
-    packages: Option<Vec<Package>>,
-    error: Option<String>,
-}
-
-fn diagnostic(file: Option<&str>, message: String) -> CompileDiagnostic {
+fn lock_diagnostic(message: String) -> CompileDiagnostic {
     CompileDiagnostic {
         severity: DiagnosticSeverity::Error,
-        file: file.map(str::to_owned),
+        file: Some("mix.lock".into()),
         line: None,
         column: None,
         message,
     }
-}
-
-fn lock_diagnostic(error: Option<String>) -> CompileDiagnostic {
-    diagnostic(
-        Some("mix.lock"),
-        error.unwrap_or_else(|| "cannot read mix.lock".into()),
-    )
 }
 
 fn failed(diagnostic: CompileDiagnostic) -> CompileOutcome {

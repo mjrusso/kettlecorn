@@ -168,6 +168,9 @@ By default, a guest downloads missing packages from `repo.hex.pm`. Each
 package must match its checksum in the lock. Set `download: false` to build
 offline using the local directory and the package cache.
 
+`Runtime::lock_project` contacts `repo.hex.pm` to resolve dependencies and
+returns the contents to write to `mix.lock`.
+
 This example compiles the Mix project in `plugin/`, prints how many modules
 appear in each application's call report, and discards the temporary bundle.
 Use the returned bundle to start a VM or save it with `ApplicationBundle::persist`.

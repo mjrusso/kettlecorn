@@ -26,8 +26,8 @@ use std::time::Duration;
     version,
     about = "Run a Kettlecorn guest with the bundled Wasmtime engine",
     after_help = "Run `kettlecorn-launch compile --help`, `compile-project --help`, \
-                  `compose --help`, or `calls --help` to build application bundles from \
-                  source and report their calls."
+                  `lock-project --help`, `compose --help`, or `calls --help` to build \
+                  application bundles from source and report their calls."
 )]
 struct Args {
     /// Platform runtime directory containing the launcher and guest files
@@ -392,7 +392,7 @@ pub fn main() {
     let raw = std::env::args_os().collect::<Vec<_>>();
     if matches!(
         raw.get(1).and_then(|a| a.to_str()),
-        Some("compile" | "compile-project" | "compose" | "calls")
+        Some("compile" | "compile-project" | "lock-project" | "compose" | "calls")
     ) {
         std::process::exit(application::main(raw));
     }

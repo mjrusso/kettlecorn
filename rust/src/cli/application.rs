@@ -1,6 +1,7 @@
 use crate::{
     ApplicationCache, ApplicationSpec, CallReport, CompileDiagnostic, CompileOptions,
-    CompileOutcome, CompileRequest, GuestLimits, ProjectOptions, ProjectRequest, Runtime,
+    CompileOutcome, CompileRequest, GuestLimits, LockOutcome, ProjectOptions, ProjectRequest,
+    Runtime,
 };
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -40,6 +41,14 @@ enum Command {
         /// New directory for the compiled bundle
         #[arg(long)]
         output: PathBuf,
+    },
+    /// Resolve a Mix project's Hex dependencies into a new mix.lock in disposable guests
+    LockProject {
+        #[arg(long)]
+        runtime: PathBuf,
+        /// JSON file with the project directory, limits, and package cache
+        #[arg(long)]
+        request: PathBuf,
     },
     /// Combine cooked or compiled bundles into one
     Compose {
@@ -99,6 +108,16 @@ struct Project {
     download: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Lock {
+    project: PathBuf,
+    max_memory: usize,
+    max_lifetime_ms: u64,
+    max_fuel: Option<u64>,
+    packages: ApplicationCache,
+}
+
 #[derive(Serialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 enum Report {
@@ -106,6 +125,9 @@ enum Report {
         digest: String,
         diagnostics: Vec<CompileDiagnostic>,
         calls: Option<Vec<CallReport>>,
+    },
+    Locked {
+        lock: String,
     },
     Failed {
         diagnostics: Vec<CompileDiagnostic>,
@@ -234,6 +256,33 @@ async fn run(command: Command) -> Result<Report> {
                         }
                     }
                     CompileOutcome::Failed { diagnostics } => Report::Failed { diagnostics },
+                },
+            )
+        }
+        Command::LockProject { runtime, request } => {
+            let request: Lock = serde_json::from_slice(
+                &std::fs::read(&request).with_context(|| format!("read {}", request.display()))?,
+            )
+            .context("parse lock request")?;
+            let options = ProjectOptions {
+                limits: GuestLimits {
+                    max_memory: request.max_memory,
+                    max_lifetime: Duration::from_millis(request.max_lifetime_ms),
+                    max_fuel: request.max_fuel,
+                },
+                packages: request.packages,
+                ..ProjectOptions::default()
+            };
+            let project = ProjectRequest::from_directory(&request.project)?;
+            Ok(
+                match Runtime::load(runtime)?
+                    .lock_project(project, options)
+                    .await?
+                {
+                    LockOutcome::Locked { lock } => Report::Locked {
+                        lock: String::from_utf8(lock).context("mix.lock is not UTF-8")?,
+                    },
+                    LockOutcome::Failed { diagnostics } => Report::Failed { diagnostics },
                 },
             )
         }

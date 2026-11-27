@@ -9,7 +9,7 @@ use self::artifact::{Built, CacheEntry};
 use self::bundle::{Bundles, Files, Installed};
 pub use self::inspect::{Call, CallReport, Instruction, ModuleCalls};
 use self::job::{Access, Job};
-pub use self::project::{ProjectOptions, ProjectRequest};
+pub use self::project::{LockOutcome, ProjectOptions, ProjectRequest};
 pub use self::reload::{Purge, ReloadOptions, Reloaded};
 use crate::engine::CompilationCache;
 use crate::{Error, Runtime};

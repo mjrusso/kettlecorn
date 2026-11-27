@@ -14,8 +14,8 @@ use tempfile::TempDir;
 #[derive(Default)]
 pub(super) struct Access {
     pub http: NetworkAccess,
-    /// The runtime's Mix, at `/tools/mix` on the code path.
-    pub mix: bool,
+    /// Applications from the runtime's `tools/`, each at `/tools/<app>` on the code path.
+    pub tools: &'static [&'static str],
 }
 
 /// A disposable guest with no host calls or standard streams that runs one guest
@@ -47,11 +47,12 @@ impl Job {
             ..GuestOptions::new(root.path().join("root"))
         };
         let mut directories = Vec::new();
-        if access.mix {
-            let mix = runtime.directory().join("tools/mix");
-            bundle::require_directory(&mix).context("the runtime does not include Mix")?;
-            directories.push((mix, "/tools/mix".into()));
-            guest.code_paths.push("/tools/mix/ebin".into());
+        for app in access.tools {
+            let tool = runtime.directory().join("tools").join(app);
+            bundle::require_directory(&tool)
+                .with_context(|| format!("the runtime does not include {app}"))?;
+            directories.push((tool, format!("/tools/{app}").into()));
+            guest.code_paths.push(format!("/tools/{app}/ebin"));
         }
         let root_options = RootOptions {
             directories,

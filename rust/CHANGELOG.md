@@ -19,6 +19,8 @@
   [Mix compilation guide](https://github.com/mjrusso/kettlecorn/blob/main/host/guides/running-applications.md#compiling-mix-projects).
 * Set `ProjectOptions::reuse_package_builds` to reuse compiled dependencies
   when only files under `lib/` or `src/` change.
+* Resolve Hex dependencies with `Runtime::lock_project` and write the returned
+  contents to `mix.lock`.
 * Use `Vm::reload` to load a bundle's code into a running VM. Set
   `ReloadOptions::code_change` to run `code_change/3` for named processes.
 * Guest applications can use [`Kettlecorn.Budget`](https://github.com/mjrusso/kettlecorn/blob/main/host/guides/guest-api.md#reduction-budgets)

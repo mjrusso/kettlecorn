@@ -29,7 +29,7 @@ mod vm;
 pub use application::{
     ApplicationBundle, ApplicationCache, ApplicationSpec, Call, CallReport, CompileDiagnostic,
     CompileOptions, CompileOutcome, CompileRequest, DiagnosticSeverity, GuestLimits, Instruction,
-    ModuleCalls, ProjectOptions, ProjectRequest, Purge, ReloadOptions, Reloaded,
+    LockOutcome, ModuleCalls, ProjectOptions, ProjectRequest, Purge, ReloadOptions, Reloaded,
 };
 #[cfg(feature = "cli")]
 #[doc(hidden)]

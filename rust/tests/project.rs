@@ -1,6 +1,6 @@
 use kettlecorn::{
-    ApplicationCache, CompileOutcome, EvalOptions, GuestLimits, ProjectOptions, ProjectRequest,
-    Runtime, Value, VmOptions,
+    ApplicationCache, CompileOutcome, EvalOptions, GuestLimits, LockOutcome, ProjectOptions,
+    ProjectRequest, Runtime, Value, VmOptions,
 };
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -327,4 +327,118 @@ async fn compiles_a_project_whose_mix_exs_reads_its_files() {
     )
     .await;
     assert_eq!(value, Value::from("0.2.0"));
+}
+
+fn project_with_dependency(dependency: &str) -> ProjectRequest {
+    let mix = format!(
+        "defmodule Locked.MixProject do\n  use Mix.Project\n  \
+         def project, do: [app: :locked, version: \"0.1.0\", deps: [{dependency}]]\nend\n"
+    );
+    ProjectRequest {
+        files: [("mix.exs".into(), mix.into_bytes())].into(),
+    }
+}
+
+#[tokio::test]
+async fn refuses_dependencies_other_than_hex_packages_before_resolving() {
+    let Some(runtime) = runtime() else {
+        return;
+    };
+    let request = project_with_dependency(r#"{:plug, git: "https://github.com/elixir-plug/plug"}"#);
+    match runtime
+        .lock_project(request, ProjectOptions::default())
+        .await
+        .unwrap()
+    {
+        LockOutcome::Failed { diagnostics } => {
+            assert!(diagnostics[0].message.contains("git"), "{diagnostics:?}");
+        }
+        LockOutcome::Locked { .. } => panic!("expected a diagnostic"),
+    }
+}
+
+fn network_runtime() -> Option<Runtime> {
+    runtime().filter(|_| std::env::var_os("KETTLECORN_TEST_NETWORK").is_some())
+}
+
+fn lock_options(packages: &Path) -> ProjectOptions {
+    ProjectOptions {
+        packages: ApplicationCache::Directory(packages.into()),
+        ..ProjectOptions::default()
+    }
+}
+
+/// Reaches repo.hex.pm; runs when KETTLECORN_TEST_NETWORK is set. The root's own
+/// optional dependency is part of its build, so the lock pins it.
+#[tokio::test]
+async fn resolves_requirements_against_the_hex_registry() {
+    let Some(runtime) = network_runtime() else {
+        return;
+    };
+    let packages = tempfile::tempdir().unwrap();
+    let request = project_with_dependency(r#"{:decimal, "~> 2.1", optional: true}"#);
+    let outcome = runtime
+        .lock_project(request, lock_options(packages.path()))
+        .await
+        .unwrap();
+    let LockOutcome::Locked { lock } = outcome else {
+        panic!("expected a resolved lockfile, got {outcome:?}");
+    };
+    let lock = String::from_utf8(lock).unwrap();
+    assert!(
+        lock.starts_with("%{\n  \"decimal\": {:hex, :decimal, \"2."),
+        "{lock}"
+    );
+}
+
+/// A lock entry. The resolver reads only an existing lock's versions and
+/// dependencies, so the checksums are placeholders.
+fn locked(app: &str, version: &str, dependencies: &str) -> String {
+    let zeros = "0".repeat(64);
+    format!(
+        "  \"{app}\": {{:hex, :{app}, \"{version}\", \"{zeros}\", [:mix], [{dependencies}], \
+         \"hexpm\", \"{zeros}\"}},\n"
+    )
+}
+
+/// Reaches repo.hex.pm; runs when KETTLECORN_TEST_NETWORK is set.
+#[tokio::test]
+async fn unlocks_the_pins_a_changed_requirement_conflicts_with() {
+    let Some(runtime) = network_runtime() else {
+        return;
+    };
+    let mut request = project_with_dependency(
+        r#"{:decimal, "~> 2.0"}, {:telemetry_poller, "~> 1.0"}, {:jason, "~> 1.4"}"#,
+    );
+    let lock = [
+        locked("decimal", "1.9.0", ""),
+        locked("jason", "1.4.0", ""),
+        locked("telemetry", "0.4.3", ""),
+        locked(
+            "telemetry_poller",
+            "0.5.1",
+            r#"{:telemetry, "~> 0.4", [hex: :telemetry, repo: "hexpm", optional: false]}"#,
+        ),
+    ];
+    request.files.insert(
+        "mix.lock".into(),
+        format!("%{{\n{}}}\n", lock.concat()).into_bytes(),
+    );
+    let packages = tempfile::tempdir().unwrap();
+    let outcome = runtime
+        .lock_project(request, lock_options(packages.path()))
+        .await
+        .unwrap();
+    let LockOutcome::Locked { lock } = outcome else {
+        panic!("expected a resolved lockfile, got {outcome:?}");
+    };
+    let lock = String::from_utf8(lock).unwrap();
+    for pinned in [
+        "\"decimal\": {:hex, :decimal, \"2.",
+        "\"jason\": {:hex, :jason, \"1.4.0\"",
+        "\"telemetry\": {:hex, :telemetry, \"1.",
+        "\"telemetry_poller\": {:hex, :telemetry_poller, \"1.",
+    ] {
+        assert!(lock.contains(pinned), "{pinned} in {lock}");
+    }
 }
