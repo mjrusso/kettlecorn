@@ -2,7 +2,7 @@
 # `nix develop -c`): Erlang, Elixir, Rust and just come from the flake.
 
 # Resolve the working tree's runtime only in recipes that use it.
-runtime := 'KETTLECORN_RUNTIME=$(nix build .#runtime --no-link --print-out-paths) || exit; export KETTLECORN_RUNTIME'
+runtime := 'KETTLECORN_RUNTIME=$(if [ -n "${KETTLECORN_RUNTIME:-}" ]; then cd ' + quote(invocation_directory()) + ' && realpath -- "$KETTLECORN_RUNTIME"; else nix build .#runtime --no-link --print-out-paths; fi) || exit; export KETTLECORN_RUNTIME'
 extra_elixir := '../examples/apps/*/mix.exs $(find ../examples/rust -name target -prune -o -name "*.exs" -print) $(find ../guest/lib -name "*.ex")'
 release_targets := 'x86_64-linux aarch64-linux aarch64-darwin'
 
@@ -104,8 +104,19 @@ dev:
 # All local tests: native stdio, core host tests, and cooked applications.
 test: test-stdio test-host test-apps
 
-test-host:
-    {{runtime}} && cd host && mix test --exclude examples
+# Host tests without a guest runtime.
+test-unit:
+    # TestRuntime.fixture uses the real launcher when a runtime is set.
+    cd host && env -u KETTLECORN_RUNTIME mix test
+
+# Run host tests with optional Mix selectors relative to host/.
+[positional-arguments]
+test-host *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{runtime}}
+    cd host
+    mix test --exclude examples "$@"
 
 # CI runs these after nix flake check has covered the core tests and notebooks.
 test-apps: build-examples

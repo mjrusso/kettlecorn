@@ -102,10 +102,21 @@ packaging the host library into the guest.
 Adding an example requires its project directory and tests; no flake entry or
 dependency hash is needed.
 
-Runtime-dependent recipes build the working tree's runtime and set
-`KETTLECORN_RUNTIME` to its path, overriding any exported value. The example
-build loop passes that path to its cooking helper. Listing recipes, linting,
-and formatting do not build the runtime.
+`just test-unit` runs host tests that need no guest runtime.
+Pass a file or line selector to run specific host tests:
+
+```sh
+just test-host test/source_test.exs
+```
+
+Recipes that need a runtime build it from the working tree. Set
+`KETTLECORN_RUNTIME` to reuse a compatible runtime:
+
+```sh
+KETTLECORN_RUNTIME=/path/to/runtime just test-host test/source_test.exs
+```
+
+Relative paths start at the directory where you ran `just`.
 
 The flake checks run the native C stdio tests, host tests, notebook cells, and
 CLI tests for scripts, `-e`, and IEx in the Nix sandbox. They also verify the

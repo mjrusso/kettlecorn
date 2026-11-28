@@ -75,26 +75,22 @@ defmodule TestRuntime do
     File.write!(Path.join(dir, "launch/http-module"), "beam-http.wasm\n")
     dir
   end
-
-  def available? do
-    runtime() != nil and File.dir?(runtime()) and
-      File.regular?(Path.join(runtime(), "bin/kettlecorn-launch"))
-  end
 end
 
-examples? = System.get_env("KETTLECORN_EXAMPLES") != nil
+case TestRuntime.runtime() do
+  nil ->
+    IO.puts("KETTLECORN_RUNTIME not set: skipping integration and example tests")
+    ExUnit.start(exclude: [:integration, :examples])
 
-cond do
-  not TestRuntime.available?() ->
-    IO.puts("KETTLECORN_RUNTIME not available: skipping integration tests")
-    ExUnit.start(exclude: [:integration])
+  runtime ->
+    Kettlecorn.Runtime.load!(runtime)
 
-  !examples? ->
-    IO.puts("KETTLECORN_EXAMPLES not set: skipping the example app tests")
-    ExUnit.start(exclude: [:examples])
-
-  true ->
-    ExUnit.start()
+    if System.get_env("KETTLECORN_EXAMPLES") do
+      ExUnit.start()
+    else
+      IO.puts("KETTLECORN_EXAMPLES not set: skipping the example app tests")
+      ExUnit.start(exclude: [:examples])
+    end
 end
 
 defmodule TestProxy do
