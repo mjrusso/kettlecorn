@@ -1,7 +1,7 @@
-{ runCommand, unixtools, python3, fish, cacert, kettlecorn-run, runtime }:
+{ runCommand, python3, fish, cacert, kettlecorn-run, runtime }:
 runCommand "kettlecorn-cli-tests"
 {
-  nativeBuildInputs = [ kettlecorn-run python3 fish unixtools.ps ];
+  nativeBuildInputs = [ kettlecorn-run python3 fish ];
   env.LANG = "C.UTF-8";
 }
   ''
@@ -73,42 +73,7 @@ runCommand "kettlecorn-cli-tests"
     printf 'IO.puts(:iex_script)\n' > iex.exs
     printf ':ok\n' | kettlecorn-run --iex "$PWD/iex.exs" | grep -x iex_script
 
-    mkdir instances
-    for cli_signal in TERM INT; do
-      # Start with default signals so the launcher can trap SIGINT.
-      (
-        trap - INT QUIT
-        export TMPDIR="$PWD/instances"
-        exec kettlecorn-run --timeout 10s \
-          -e 'IO.puts("ready"); Process.sleep(:infinity)'
-      ) > signal.log &
-      cli_pid=$!
-      trap 'kill -KILL "$cli_pid" 2>/dev/null || true' EXIT
-      for attempt in $(seq 1 100); do
-        if grep -q ready signal.log; then break; fi
-        sleep 0.1
-      done
-      grep -q ready signal.log
-      kill -s "$cli_signal" "$cli_pid"
-      for attempt in $(seq 1 30); do
-        if ! kill -0 "$cli_pid" 2>/dev/null; then break; fi
-        sleep 0.1
-      done
-      if kill -0 "$cli_pid" 2>/dev/null; then
-        echo "kettlecorn-run did not stop after SIG$cli_signal" >&2
-        exit 1
-      fi
-      cli_status=0
-      wait "$cli_pid" || cli_status=$?
-      case "$cli_signal" in
-        TERM) test "$cli_status" -eq 143 ;;
-        INT) test "$cli_status" -eq 130 ;;
-      esac
-      trap - EXIT
-      test -z "$(ls -A instances)"
-      cli_processes=$(ps -A -o args=)
-      [[ "$cli_processes" != *"$PWD/instances/"* ]]
-    done
+    python3 ${../tests/cli/signal_test.py} kettlecorn-run
     python3 ${../tests/cli/terminal_test.py} kettlecorn-run
     python3 ${../tests/cli/terminal_test.py} kettlecorn-run --read-only
     python3 ${../tests/cli/terminal_test.py} kettlecorn-run --read-only --writable-dir /tmp
