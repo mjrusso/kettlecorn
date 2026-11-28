@@ -1,14 +1,11 @@
+use crate::support::{runtime, runtime_path};
 use kettlecorn::{
     ApplicationBundle, ApplicationCache, ApplicationSpec, CompileOptions, CompileOutcome,
     CompileRequest, DiagnosticSeverity, Error, EvalOptions, GuestLimits, Runtime, Value, VmOptions,
 };
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
-
-fn runtime_path() -> Option<PathBuf> {
-    std::env::var_os("KETTLECORN_TEST_RUNTIME").map(PathBuf::from)
-}
 
 fn request(name: &str, source: &str) -> CompileRequest {
     CompileRequest {
@@ -42,10 +39,9 @@ async fn compile(runtime: &Runtime, request: CompileRequest) -> ApplicationBundl
 
 #[tokio::test]
 async fn compiles_mixed_sources_with_dependency_macros_and_boots_selected_apps() {
-    let Some(path) = runtime_path() else {
+    let Some(runtime) = runtime() else {
         return;
     };
-    let runtime = Runtime::load(path).unwrap();
     let helper = compile(
         &runtime,
         request(
@@ -225,10 +221,9 @@ async fn compiles_mixed_sources_with_dependency_macros_and_boots_selected_apps()
 
 #[tokio::test]
 async fn returns_compiler_diagnostics_and_bounds_compile_time_code() {
-    let Some(path) = runtime_path() else {
+    let Some(runtime) = runtime() else {
         return;
     };
-    let runtime = Runtime::load(path).unwrap();
     let options = CompileOptions {
         cache: ApplicationCache::Disabled,
         ..CompileOptions::default()
@@ -334,10 +329,9 @@ async fn returns_compiler_diagnostics_and_bounds_compile_time_code() {
 
 #[tokio::test]
 async fn application_cache_bypasses_the_guest_and_rebuilds_invalid_entries() {
-    let Some(path) = runtime_path() else {
+    let Some(runtime) = runtime() else {
         return;
     };
-    let runtime = Runtime::load(&path).unwrap();
     let directory = tempfile::tempdir().unwrap();
     let cache = directory.path().join("applications");
     let options = CompileOptions {
@@ -406,7 +400,7 @@ async fn application_cache_bypasses_the_guest_and_rebuilds_invalid_entries() {
         CompileOutcome::Compiled { .. }
     ));
 
-    let alternate = runtime_copy(&path);
+    let alternate = runtime_copy(&runtime_path().unwrap());
     let mut manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(alternate.path().join("manifest.json")).unwrap()).unwrap();
     manifest["kettlecorn"] = "other-build".into();
@@ -449,10 +443,9 @@ end
 
 #[tokio::test]
 async fn compilation_reports_the_calls_of_stripped_modules() {
-    let Some(path) = runtime_path() else {
+    let Some(runtime) = runtime() else {
         return;
     };
-    let runtime = Runtime::load(&path).unwrap();
     let directory = tempfile::tempdir().unwrap();
     let options = CompileOptions {
         calls: true,

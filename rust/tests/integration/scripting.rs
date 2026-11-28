@@ -1,4 +1,5 @@
-use kettlecorn::{EvalOptions, Filesystem, Language, Preload, Runtime, Value, VmOptions, WritableDirs};
+use crate::support::runtime;
+use kettlecorn::{EvalOptions, Filesystem, Language, Preload, Value, VmOptions, WritableDirs};
 use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::time::Duration;
@@ -6,10 +7,9 @@ use tokio::sync::Notify;
 
 #[tokio::test]
 async fn read_only_vm_can_write_to_explicit_scratch_space() {
-    let Some(directory) = std::env::var_os("KETTLECORN_TEST_RUNTIME") else {
+    let Some(runtime) = runtime() else {
         return;
     };
-    let runtime = Runtime::load(directory).unwrap();
     let mut options = VmOptions::default();
     options.filesystem = Filesystem::ReadOnly {
         writable_dirs: WritableDirs::new(["/home".into()]).unwrap(),
@@ -36,10 +36,9 @@ async fn read_only_vm_can_write_to_explicit_scratch_space() {
 
 #[tokio::test]
 async fn oversized_eval_results_keep_inspected_output_and_leave_the_vm_running() {
-    let Some(directory) = std::env::var_os("KETTLECORN_TEST_RUNTIME") else {
+    let Some(runtime) = runtime() else {
         return;
     };
-    let runtime = Runtime::load(directory).unwrap();
     let vm = runtime.start(VmOptions::default()).await.unwrap();
 
     for source in [
@@ -70,10 +69,9 @@ async fn oversized_eval_results_keep_inspected_output_and_leave_the_vm_running()
 
 #[tokio::test]
 async fn evaluates_scripts_and_dispatches_host_calls_in_one_vm() {
-    let Some(directory) = std::env::var_os("KETTLECORN_TEST_RUNTIME") else {
+    let Some(runtime) = runtime() else {
         return;
     };
-    let runtime = Runtime::load(directory).unwrap();
     let mut options = VmOptions::default();
     options.register("lookup", |args| async move {
         if args
@@ -183,10 +181,9 @@ async fn evaluates_scripts_and_dispatches_host_calls_in_one_vm() {
 
 #[tokio::test]
 async fn a_waiting_host_callback_leaves_other_requests_available() {
-    let Some(directory) = std::env::var_os("KETTLECORN_TEST_RUNTIME") else {
+    let Some(runtime) = runtime() else {
         return;
     };
-    let runtime = Runtime::load(directory).unwrap();
     let mut options = VmOptions::default();
     let entered = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
@@ -236,10 +233,9 @@ async fn named_operations_deliver_events_and_report_oversized_host_calls() {
     use tokio::sync::{broadcast, mpsc};
     use tokio::time::timeout;
 
-    let Some(directory) = std::env::var_os("KETTLECORN_TEST_RUNTIME") else {
+    let Some(runtime) = runtime() else {
         return;
     };
-    let runtime = Runtime::load(directory).unwrap();
     let (stderr, mut diagnostics) = mpsc::channel(16);
     let (event_sender, mut early_events) = broadcast::channel(4);
     let mut options = VmOptions::default();
@@ -357,10 +353,9 @@ async fn named_operations_deliver_events_and_report_oversized_host_calls() {
 
 #[tokio::test]
 async fn oversized_guest_frames_leave_the_vm_running() {
-    let Some(directory) = std::env::var_os("KETTLECORN_TEST_RUNTIME") else {
+    let Some(runtime) = runtime() else {
         return;
     };
-    let runtime = Runtime::load(directory).unwrap();
     let vm = runtime.start(VmOptions::default()).await.unwrap();
     let transferred = vm
         .eval(
@@ -423,10 +418,9 @@ async fn oversized_guest_frames_leave_the_vm_running() {
 
 #[tokio::test]
 async fn stats_report_fuel_consumed_and_linear_memory() {
-    let Some(directory) = std::env::var_os("KETTLECORN_TEST_RUNTIME") else {
+    let Some(runtime) = runtime() else {
         return;
     };
-    let runtime = Runtime::load(directory).unwrap();
     let unmetered = runtime.start(VmOptions::default()).await.unwrap();
     let stats = unmetered.stats();
     assert_eq!(stats.fuel_consumed, None);
@@ -467,10 +461,9 @@ File.write!("/tmp/late/kettlecorn_late.beam", beam)
 
 #[tokio::test]
 async fn preload_reports_modules_loaded_on_demand() {
-    let Some(directory) = std::env::var_os("KETTLECORN_TEST_RUNTIME") else {
+    let Some(runtime) = runtime() else {
         return;
     };
-    let runtime = Runtime::load(directory).unwrap();
     let (late_loads, mut received) = tokio::sync::mpsc::channel(4);
     let mut options = VmOptions::default();
     options.preload = Preload::On;
@@ -485,10 +478,9 @@ async fn preload_reports_modules_loaded_on_demand() {
 
 #[tokio::test]
 async fn strict_preload_reports_the_late_load_and_stops_the_guest() {
-    let Some(directory) = std::env::var_os("KETTLECORN_TEST_RUNTIME") else {
+    let Some(runtime) = runtime() else {
         return;
     };
-    let runtime = Runtime::load(directory).unwrap();
     let (late_loads, mut received) = tokio::sync::mpsc::channel(4);
     let mut options = VmOptions::default();
     options.preload = Preload::Strict;
@@ -511,10 +503,9 @@ async fn strict_preload_reports_the_late_load_and_stops_the_guest() {
 
 #[tokio::test]
 async fn a_fatal_halt_reports_its_reason() {
-    let Some(directory) = std::env::var_os("KETTLECORN_TEST_RUNTIME") else {
+    let Some(runtime) = runtime() else {
         return;
     };
-    let runtime = Runtime::load(directory).unwrap();
     let vm = runtime.start(VmOptions::default()).await.unwrap();
     let source = r#":erlang.halt(~c"kettlecorn-fatal-test")"#;
     assert!(vm.eval(source, EvalOptions::default()).await.is_err());
@@ -533,10 +524,9 @@ async fn a_host_callback_is_dropped_when_its_caller_exits() {
             self.0.notify_one();
         }
     }
-    let Some(directory) = std::env::var_os("KETTLECORN_TEST_RUNTIME") else {
+    let Some(runtime) = runtime() else {
         return;
     };
-    let runtime = Runtime::load(directory).unwrap();
     let mut options = VmOptions::default();
     options.host_call_timeout = Duration::from_secs(120);
     let dropped = Arc::new(Notify::new());

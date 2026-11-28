@@ -1,3 +1,4 @@
+use crate::support::runtime;
 use kettlecorn::{
     ApplicationBundle, ApplicationCache, ApplicationSpec, CompileOptions, CompileOutcome,
     CompileRequest, Error, EvalOptions, Purge, ReloadOptions, Runtime, Value, VmOptions,
@@ -42,10 +43,9 @@ async fn value(vm: &kettlecorn::Vm, code: &str) -> Option<Value> {
 
 #[tokio::test]
 async fn reloads_changed_modules_and_refuses_old_code_in_use() {
-    let Some(path) = std::env::var_os("KETTLECORN_TEST_RUNTIME") else {
+    let Some(runtime) = runtime() else {
         return;
     };
-    let runtime = Runtime::load(path).unwrap();
     let v1 = version(&runtime, 1).await;
     let mut options = VmOptions::default();
     options.app_dir = Some(v1.path().into());
@@ -87,10 +87,9 @@ fn refusal(result: Result<kettlecorn::Reloaded, Error>) -> (String, Vec<String>)
 
 #[tokio::test]
 async fn checks_a_reload_before_it_purges_or_replaces_anything() {
-    let Some(path) = std::env::var_os("KETTLECORN_TEST_RUNTIME") else {
+    let Some(runtime) = runtime() else {
         return;
     };
-    let runtime = Runtime::load(path).unwrap();
     let v1 = version(&runtime, 1).await;
     let mut options = VmOptions::default();
     options.app_dir = Some(v1.path().into());

@@ -1,13 +1,10 @@
+use crate::support::runtime;
 use kettlecorn::{
     ApplicationCache, CompileOutcome, EvalOptions, GuestLimits, LockOutcome, ProjectOptions,
     ProjectRequest, Runtime, Value, VmOptions,
 };
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-
-fn runtime() -> Option<Runtime> {
-    std::env::var_os("KETTLECORN_TEST_RUNTIME").map(|path| Runtime::load(path).unwrap())
-}
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
@@ -357,10 +354,6 @@ async fn refuses_dependencies_other_than_hex_packages_before_resolving() {
     }
 }
 
-fn network_runtime() -> Option<Runtime> {
-    runtime().filter(|_| std::env::var_os("KETTLECORN_TEST_NETWORK").is_some())
-}
-
 fn lock_options(packages: &Path) -> ProjectOptions {
     ProjectOptions {
         packages: ApplicationCache::Directory(packages.into()),
@@ -368,13 +361,11 @@ fn lock_options(packages: &Path) -> ProjectOptions {
     }
 }
 
-/// Reaches repo.hex.pm; runs when KETTLECORN_TEST_NETWORK is set. The root's own
-/// optional dependency is part of its build, so the lock pins it.
+/// The root's optional dependency is part of its build, so the lock pins it.
 #[tokio::test]
+#[ignore = "requires repo.hex.pm"]
 async fn resolves_requirements_against_the_hex_registry() {
-    let Some(runtime) = network_runtime() else {
-        return;
-    };
+    let runtime = runtime().expect("set KETTLECORN_TEST_RUNTIME or run just test-network");
     let packages = tempfile::tempdir().unwrap();
     let request = project_with_dependency(r#"{:decimal, "~> 2.1", optional: true}"#);
     let outcome = runtime
@@ -401,12 +392,10 @@ fn locked(app: &str, version: &str, dependencies: &str) -> String {
     )
 }
 
-/// Reaches repo.hex.pm; runs when KETTLECORN_TEST_NETWORK is set.
 #[tokio::test]
+#[ignore = "requires repo.hex.pm"]
 async fn unlocks_the_pins_a_changed_requirement_conflicts_with() {
-    let Some(runtime) = network_runtime() else {
-        return;
-    };
+    let runtime = runtime().expect("set KETTLECORN_TEST_RUNTIME or run just test-network");
     let mut request = project_with_dependency(
         r#"{:decimal, "~> 2.0"}, {:telemetry_poller, "~> 1.0"}, {:jason, "~> 1.4"}"#,
     );

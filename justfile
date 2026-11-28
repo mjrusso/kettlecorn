@@ -139,7 +139,7 @@ test-pulse-field:
 
 # Resolve Mix dependencies against repo.hex.pm, which the Nix sandbox cannot reach.
 test-network:
-    {{runtime}} && KETTLECORN_TEST_RUNTIME="$KETTLECORN_RUNTIME" KETTLECORN_TEST_NETWORK=1 cargo test --locked --manifest-path rust/Cargo.toml --test project
+    {{runtime}} && KETTLECORN_TEST_RUNTIME="$KETTLECORN_RUNTIME" cargo test --locked --manifest-path rust/Cargo.toml --test integration -- --ignored
 
 # Runs every notebook's cells (host/notebooks) against the runtime.
 notebooks:
@@ -287,7 +287,7 @@ test-runtime-cache archive:
     export KETTLECORN_TEST_CACHE_PARENT="$cache_parent"
     export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
     env HOME="$cache/home" KETTLECORN_TEST_CACHE_HANDOFF="$cache" \
-      cargo test --locked --manifest-path rust/Cargo.toml --features installer --lib
+      cargo test --locked --manifest-path rust/Cargo.toml --features installer --lib engine::installed::
     if [[ ! -f "$cache/complete" ]]; then
       echo 'The offline cache handoff did not complete.' >&2
       exit 1
