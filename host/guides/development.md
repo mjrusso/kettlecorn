@@ -155,7 +155,7 @@ For the first deployment, run the workflow from `main` after enabling Pages.
 
 ## Build stages
 
-The flake pins six inputs: nixpkgs, flake-utils, **Popcorn** (its main
+The flake pins nixpkgs, flake-utils, crane, **Popcorn** (its main
 branch, locked to a commit), **OTP** (its major release must match
 nixpkgs' host Erlang, which the flake checks), **Elixir** (a release tag) and
 **wasi-libc** (a commit with cooperative-thread support).

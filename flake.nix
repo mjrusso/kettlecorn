@@ -4,6 +4,7 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     flake-utils.url = "github:numtide/flake-utils";
+    crane.url = "github:ipetkov/crane";
 
     # Popcorn (Software Mansion): its OTP patch stack. Tracks main; the commit
     # is pinned in flake.lock (`just update-popcorn`).
@@ -36,7 +37,7 @@
     extra-trusted-public-keys = [ "kettlecorn.cachix.org-1:6Tw22UEqmvYwoL3jUrBlmhNoouT73qpmftfrzbJLnQw=" ];
   };
 
-  outputs = { self, nixpkgs, flake-utils, popcorn, otp, elixir, wasi-libc }:
+  outputs = { self, nixpkgs, flake-utils, crane, popcorn, otp, elixir, wasi-libc }:
     # nixpkgs no longer builds for x86_64-darwin; macOS is aarch64-darwin.
     flake-utils.lib.eachSystem [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ] (system:
       let
@@ -73,8 +74,12 @@
           tag = "v${wasmtimeVersion}";
           hash = "sha256-YV+VFvnkI3ifLbCvciEedDzXqdVnwSTDqrtHcsuvgBs=";
         };
-        launcherPackages = if pkgs.stdenv.isLinux then pkgs.pkgsStatic else pkgs;
-        launcher = launcherPackages.callPackage ./nix/launcher.nix { };
+        launcherPackages = if pkgs.stdenv.hostPlatform.isLinux then pkgs.pkgsStatic else pkgs;
+        launcherBuild = launcherPackages.callPackage ./nix/launcher.nix {
+          craneLib = crane.mkLib launcherPackages;
+          inherit runtime;
+        };
+        launcher = launcherBuild.package;
 
         toolchain = pkgs.callPackage ./nix/toolchain.nix {
           inherit wasmtimeSrc;
@@ -122,6 +127,10 @@
               cp LICENSE.txt $out
             '';
           };
+        };
+
+        hostChecks = pkgs.callPackage ./nix/host-tests.nix {
+          inherit beamPackages runtime;
         };
 
         # `kettlecorn-run script.exs`, with the runtime and native launcher.
@@ -234,18 +243,10 @@
           touch "$out"
         '';
 
-        checks.host-tests = pkgs.callPackage ./nix/host-tests.nix {
-          inherit beamPackages runtime;
-        };
+        checks.host-tests = hostChecks.host-tests;
+        checks.notebooks = hostChecks.notebooks;
 
-        checks.launcher = launcher.overrideAttrs (_: {
-          doCheck = true;
-          cargoTestFlags = [ ];
-          KETTLECORN_TEST_RUNTIME = "${runtime}";
-          preCheck = ''
-            export XDG_CACHE_HOME=$TMPDIR/cache
-          '';
-        });
+        checks.launcher = launcherBuild.tests;
 
         checks.stdio = pkgs.runCommand "kettlecorn-stdio-tests"
           { nativeBuildInputs = [ pkgs.stdenv.cc pkgs.python3 erlang ]; }
