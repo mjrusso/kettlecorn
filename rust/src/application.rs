@@ -1,13 +1,15 @@
+mod artifact;
 mod bundle;
 mod inspect;
 mod job;
 mod reload;
 
-use self::bundle::{Applications, Bundles, Files, Installed};
+use self::artifact::{Built, CacheEntry};
+use self::bundle::{Bundles, Files, Installed};
 pub use self::inspect::{Call, CallReport, Instruction, ModuleCalls};
 use self::job::Job;
 pub use self::reload::{Purge, ReloadOptions, Reloaded};
-use crate::engine::{CompilationCache, read_artifact, write_artifact};
+use crate::engine::CompilationCache;
 use crate::{Error, Runtime};
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
@@ -190,49 +192,32 @@ impl Runtime {
         options.limits.check()?;
         let runtime = self.clone();
         let limits = options.limits.clone();
-        let plan = tokio::task::spawn_blocking(move || plan(&runtime, request, options))
-            .await
-            .map_err(|error| Error::Application(error.into()))??;
-        let Staged { work, cache, job } = match plan {
+        let calls = options.calls;
+        let Staged {
+            work,
+            installed,
+            cache,
+            job,
+        } = match blocking(move || plan(&runtime, request, options)).await?? {
             Plan::Cached(outcome) => return Ok(outcome),
             Plan::Run(staged) => *staged,
         };
         job.run().await.map_err(Error::Execution)?;
-        let artifact = tokio::task::spawn_blocking(move || collect(&job))
-            .await
-            .context("join compiler result")
-            .flatten()
-            .map_err(Error::Application)?;
-        let mut artifact = match artifact {
-            Ok(artifact) => artifact,
+        let compiled = match blocking(move || collect(&job))
+            .await?
+            .map_err(Error::Application)?
+        {
+            Ok(compiled) => compiled,
             Err(failed) => return Ok(failed),
         };
-        if work.calls {
-            let name = work.application.name.clone();
-            let mut beams = work.dependencies.beams();
-            beams.insert(name.clone(), artifact.output);
-            let mut inspection = inspect::inspect(self, beams, &limits)
-                .await
-                .map_err(Error::Execution)?;
-            if !inspection.refused.is_empty() {
-                return Ok(CompileOutcome::Failed {
-                    diagnostics: inspection.refused.into_iter().map(refused).collect(),
-                });
-            }
-            artifact.output = inspection.stripped.remove(&name).unwrap_or_default();
-            artifact.dependencies = inspection.stripped;
-            artifact.calls = Some(inspection.reports);
-        }
-        tokio::task::spawn_blocking(move || {
-            if let Some(cache) = &cache {
-                cache.write(&artifact);
-            }
-            work.publish(artifact)
-        })
-        .await
-        .context("join bundle publication")
-        .flatten()
-        .map_err(Error::Application)
+        let built = match work
+            .build(compiled, &installed)
+            .map_err(Error::Application)?
+        {
+            Ok(built) => built,
+            Err(failed) => return Ok(failed),
+        };
+        self.finish(built, installed, calls, &limits, cache).await
     }
 
     /// Inspects each application in a bundle. A separate guest reads stripped
@@ -246,13 +231,12 @@ impl Runtime {
     ) -> Result<Vec<CallReport>, Error> {
         limits.check()?;
         let runtime = self.clone();
-        let beams = tokio::task::spawn_blocking(move || {
+        let beams = blocking(move || {
             let installed = Installed::read(runtime.directory()).map_err(Error::InvalidRuntime)?;
             let bundles = Bundles::load(&[bundle], &installed).map_err(Error::InvalidRequest)?;
             Ok::<_, Error>(bundles.beams())
         })
-        .await
-        .map_err(|error| Error::Application(error.into()))??;
+        .await??;
         let inspection = inspect::inspect(self, beams, &limits)
             .await
             .map_err(Error::Execution)?;
@@ -275,9 +259,7 @@ impl Runtime {
         directories: Vec<PathBuf>,
     ) -> Result<ApplicationBundle, Error> {
         let runtime = self.clone();
-        tokio::task::spawn_blocking(move || compose(&runtime, &directories))
-            .await
-            .map_err(|error| Error::Application(error.into()))?
+        blocking(move || compose(&runtime, &directories)).await?
     }
 }
 
@@ -290,37 +272,14 @@ fn compose(runtime: &Runtime, directories: &[PathBuf]) -> Result<ApplicationBund
         .map_err(Error::Application)
 }
 
-struct ApplicationCacheEntry {
-    directory: PathBuf,
-    key: String,
-    calls: bool,
-}
-
-impl ApplicationCacheEntry {
-    fn read(&self) -> Option<Artifact> {
-        let bytes = read_artifact(&self.directory, &self.key)?;
-        let artifact: Artifact = serde_json::from_slice(&bytes).ok()?;
-        artifact.validate().ok()?;
-        (artifact.calls.is_some() == self.calls).then_some(artifact)
-    }
-
-    fn write(&self, artifact: &Artifact) {
-        if let Ok(bytes) = serde_json::to_vec(artifact) {
-            write_artifact(&self.directory, &self.key, &bytes);
-        }
-    }
-}
-
 struct CompileWork {
     application: ApplicationSpec,
-    installed: Installed,
     input: Files,
     dependencies: Bundles,
-    calls: bool,
 }
 
 impl CompileWork {
-    fn new(request: CompileRequest, installed: Installed, calls: bool) -> Result<Self> {
+    fn new(request: CompileRequest, installed: &Installed) -> Result<Self> {
         let CompileRequest {
             application,
             sources,
@@ -328,7 +287,7 @@ impl CompileWork {
         } = request;
         application.validate()?;
         let input = compiler_inputs(sources)?;
-        let dependencies = Bundles::load(&dependencies, &installed)?;
+        let dependencies = Bundles::load(&dependencies, installed)?;
         ensure!(
             !dependencies.applications.contains_key(&application.name)
                 && !installed.has_application(&application.name),
@@ -338,15 +297,19 @@ impl CompileWork {
         bundle::module_owners(&dependencies.applications)?;
         Ok(Self {
             application,
-            installed,
             input,
             dependencies,
-            calls,
         })
     }
 
-    fn publish(self, artifact: Artifact) -> Result<CompileOutcome> {
-        let modules: Vec<&str> = artifact
+    /// The bundle of the compiled application and its dependencies, or a failure if
+    /// a compiled module is already defined by a dependency or the runtime.
+    fn build(
+        self,
+        compiled: Compiled,
+        installed: &Installed,
+    ) -> Result<Result<Built, CompileOutcome>> {
+        let modules: Vec<&str> = compiled
             .output
             .keys()
             .filter_map(|name| bundle::module_name(name))
@@ -355,7 +318,7 @@ impl CompileWork {
         let conflicts: Vec<_> = modules
             .iter()
             .filter_map(|module| {
-                let owner = match (owners.get(module), self.installed.module_owner(module)) {
+                let owner = match (owners.get(module), installed.module_owner(module)) {
                     (Some(app), _) => format!("dependency {app}"),
                     (None, Some(app)) => format!("runtime application {app}"),
                     (None, None) => return None,
@@ -370,26 +333,22 @@ impl CompileWork {
             })
             .collect();
         if !conflicts.is_empty() {
-            return Ok(CompileOutcome::Failed {
-                diagnostics: conflicts.into_iter().chain(artifact.diagnostics).collect(),
-            });
+            return Ok(Err(CompileOutcome::Failed {
+                diagnostics: conflicts.into_iter().chain(compiled.diagnostics).collect(),
+            }));
         }
         let resource = bundle::app_resource(&self.application, modules);
         let name = self.application.name;
-        let files = artifact
+        let files = compiled
             .output
             .into_iter()
             .chain([(format!("{name}.app"), resource)])
             .map(|(file, bytes)| (format!("ebin/{file}"), bytes))
             .collect();
-        let mut dependencies = self.dependencies;
-        dependencies.replace_beams(artifact.dependencies)?;
-        let bundle = dependencies.with_entry(name, files)?;
-        Ok(CompileOutcome::Compiled {
-            bundle: bundle.materialize(&self.installed.compatibility)?,
-            diagnostics: artifact.diagnostics,
-            calls: artifact.calls,
-        })
+        Ok(Ok(Built {
+            image: self.dependencies.with_entry(name, files)?,
+            diagnostics: compiled.diagnostics,
+        }))
     }
 }
 
@@ -443,10 +402,10 @@ fn compiler_inputs(sources: Files) -> Result<Files> {
     Ok(input)
 }
 
-fn cache_key(work: &CompileWork, runtime_digest: &[u8; 32]) -> String {
+fn cache_key(work: &CompileWork, calls: bool, runtime_digest: &[u8; 32]) -> String {
     let mut digest = Sha256::new();
-    bundle::hash_bytes(&mut digest, b"kettlecorn-application-4");
-    bundle::hash_bytes(&mut digest, &[u8::from(work.calls)]);
+    bundle::hash_bytes(&mut digest, b"kettlecorn-application-6");
+    bundle::hash_bytes(&mut digest, &[u8::from(calls)]);
     bundle::hash_bytes(&mut digest, runtime_digest);
     bundle::hash_files(&mut digest, &work.input);
     let ApplicationSpec {
@@ -476,16 +435,13 @@ struct Report {
     diagnostics: Vec<CompileDiagnostic>,
 }
 
-#[derive(Serialize, Deserialize)]
-struct Artifact {
+/// The compiler guest's modules, by `.beam` file name, and its diagnostics.
+struct Compiled {
     output: Files,
-    /// The dependencies' stripped `.beam` files, by application, when calls were read.
-    dependencies: Applications,
     diagnostics: Vec<CompileDiagnostic>,
-    calls: Option<Vec<CallReport>>,
 }
 
-impl Artifact {
+impl Compiled {
     /// The launcher writes the `.app` file. Accepting one from the compiler guest
     /// would let compile-time code override `mod`, `applications`, or `env`.
     fn validate(&self) -> Result<()> {
@@ -508,7 +464,8 @@ enum Plan {
 
 struct Staged {
     work: CompileWork,
-    cache: Option<ApplicationCacheEntry>,
+    installed: Installed,
+    cache: Option<CacheEntry>,
     job: Job,
 }
 
@@ -518,26 +475,21 @@ fn plan(
     options: CompileOptions,
 ) -> Result<Plan, Error> {
     let installed = Installed::read(runtime.directory()).map_err(Error::InvalidRuntime)?;
-    let work =
-        CompileWork::new(request, installed, options.calls).map_err(Error::InvalidRequest)?;
+    let work = CompileWork::new(request, &installed).map_err(Error::InvalidRequest)?;
     let cache = match CompilationCache::from(options.cache) {
         CompilationCache::Disabled => None,
         CompilationCache::Directory(directory) => {
             let digest = runtime
                 .application_digest()
                 .map_err(Error::InvalidRuntime)?;
-            Some(ApplicationCacheEntry {
+            Some(CacheEntry {
                 directory,
-                key: cache_key(&work, &digest),
-                calls: work.calls,
+                key: cache_key(&work, options.calls, &digest),
             })
         }
     };
-    if let Some(artifact) = cache.as_ref().and_then(ApplicationCacheEntry::read) {
-        return work
-            .publish(artifact)
-            .map(Plan::Cached)
-            .map_err(Error::Application);
+    if let Some(outcome) = cache.as_ref().and_then(|cache| cache.read(&installed)) {
+        return Ok(Plan::Cached(outcome));
     }
     let job = Job::stage(
         runtime,
@@ -552,11 +504,16 @@ fn plan(
         },
     )
     .map_err(Error::Preparation)?;
-    Ok(Plan::Run(Box::new(Staged { work, cache, job })))
+    Ok(Plan::Run(Box::new(Staged {
+        work,
+        installed,
+        cache,
+        job,
+    })))
 }
 
-/// The compiled artifact, or the compiler's failure diagnostics.
-fn collect(job: &Job) -> Result<Result<Artifact, CompileOutcome>> {
+/// The compiled modules, or the compiler's failure diagnostics.
+fn collect(job: &Job) -> Result<Result<Compiled, CompileOutcome>> {
     let workspace = job.workspace()?;
     let report: Report = serde_json::from_slice(&bundle::read_regular(
         &workspace.join("report.json"),
@@ -567,14 +524,20 @@ fn collect(job: &Job) -> Result<Result<Artifact, CompileOutcome>> {
             diagnostics: report.diagnostics,
         }));
     }
-    let artifact = Artifact {
+    let compiled = Compiled {
         output: bundle::read_tree(&workspace.join("output"))?,
-        dependencies: Applications::new(),
         diagnostics: report.diagnostics,
-        calls: None,
     };
-    artifact.validate()?;
-    Ok(Ok(artifact))
+    compiled.validate()?;
+    Ok(Ok(compiled))
+}
+
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, Error> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|error| Error::Application(error.into()))
 }
 
 fn refused(refused: inspect::Refused) -> CompileDiagnostic {

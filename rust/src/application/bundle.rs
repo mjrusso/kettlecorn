@@ -90,7 +90,7 @@ impl Installed {
         self.modules.get(module).map(String::as_str)
     }
 
-    fn check_bundle(&self, apps: &Applications) -> Result<()> {
+    pub(super) fn check_bundle(&self, apps: &Applications) -> Result<()> {
         for (app, files) in apps {
             ensure!(
                 !self.core.contains(app),
@@ -277,6 +277,7 @@ pub(super) fn write_files(directory: &Path, files: &Files) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone)]
 pub(super) struct BundleImage {
     entry: String,
     applications: Applications,
@@ -294,12 +295,35 @@ impl BundleImage {
             dir.display()
         );
 
-        let entry = String::from_utf8(read_regular(&dir.join("app"), 1024)?)?;
-        let entry = entry.trim().to_owned();
+        let mut files: Files = read_tree(&dir.join("lib"))?
+            .into_iter()
+            .map(|(name, bytes)| (format!("lib/{name}"), bytes))
+            .collect();
+        files.insert("app".into(), read_regular(&dir.join("app"), 1024)?);
+        files.insert(
+            "sys.config".into(),
+            read_regular(&dir.join("sys.config"), MAX_BYTES)?,
+        );
+        Self::from_files(files)
+    }
+
+    /// A bundle from its `app`, `sys.config`, and `lib/<app>/...` files, without
+    /// `kettlecorn.json`.
+    pub(super) fn from_files(mut files: Files) -> Result<Self> {
+        let entry = files.remove("app").context("bundle has no app file")?;
+        ensure!(entry.len() <= 1024, "bundle app file is too large");
+        let entry = String::from_utf8(entry)?.trim().to_owned();
         application_name(&entry)?;
+        let config = files
+            .remove("sys.config")
+            .context("bundle has no sys.config")?;
+        std::str::from_utf8(&config).context("sys.config must be UTF-8")?;
         let mut applications = Applications::new();
-        for (name, bytes) in read_tree(&dir.join("lib"))? {
-            let (app, path) = name.split_once('/').context("expected lib/<app>/...")?;
+        for (name, bytes) in files {
+            let (app, path) = name
+                .strip_prefix("lib/")
+                .and_then(|name| name.split_once('/'))
+                .with_context(|| format!("expected lib/<app>/..., found {name}"))?;
             application_name(app)?;
             applications
                 .entry(app.to_owned())
@@ -316,9 +340,6 @@ impl BundleImage {
                 "missing {name}.app"
             );
         }
-
-        let config = read_regular(&dir.join("sys.config"), MAX_BYTES)?;
-        std::str::from_utf8(&config).context("sys.config must be UTF-8")?;
         Ok(Self {
             entry,
             applications,
@@ -326,7 +347,25 @@ impl BundleImage {
         })
     }
 
-    pub(super) fn materialize(self, compatibility: &Compatibility) -> Result<ApplicationBundle> {
+    pub(super) fn applications(&self) -> &Applications {
+        &self.applications
+    }
+
+    /// Replaces the `.beam` files in each application's `ebin/` with `beams`, by file name.
+    pub(super) fn replace_beams(&mut self, beams: Applications) {
+        for (app, files) in &mut self.applications {
+            files.retain(|name, _| name.strip_prefix("ebin/").and_then(module_name).is_none());
+            if let Some(replacement) = beams.get(app) {
+                files.extend(
+                    replacement
+                        .iter()
+                        .map(|(file, bytes)| (format!("ebin/{file}"), bytes.clone())),
+                );
+            }
+        }
+    }
+
+    pub(super) fn into_files(self) -> Files {
         let mut files: Files = self
             .applications
             .into_iter()
@@ -337,8 +376,13 @@ impl BundleImage {
             })
             .collect();
         files.insert("app".into(), format!("{}\n", self.entry).into_bytes());
-        files.insert("kettlecorn.json".into(), serde_json::to_vec(compatibility)?);
         files.insert("sys.config".into(), self.config);
+        files
+    }
+
+    pub(super) fn materialize(self, compatibility: &Compatibility) -> Result<ApplicationBundle> {
+        let mut files = self.into_files();
+        files.insert("kettlecorn.json".into(), serde_json::to_vec(compatibility)?);
         let mut digest = Sha256::new();
         hash_files(&mut digest, &files);
         let root = private_tempdir().context("create application bundle")?;
@@ -392,39 +436,8 @@ impl Bundles {
         Ok(bundles)
     }
 
-    /// The `.beam` files in each application's `ebin/`, by file name.
     pub(super) fn beams(&self) -> Applications {
-        self.applications
-            .iter()
-            .map(|(app, files)| {
-                let beams = files
-                    .iter()
-                    .filter_map(|(name, bytes)| {
-                        let file = name.strip_prefix("ebin/")?;
-                        module_name(file)?;
-                        Some((file.to_owned(), bytes.clone()))
-                    })
-                    .collect();
-                (app.clone(), beams)
-            })
-            .collect()
-    }
-
-    /// Replaces `.beam` files in the applications' `ebin/` with `beams`, by
-    /// application and file name, such as the reader's stripped copies.
-    pub(super) fn replace_beams(&mut self, beams: Applications) -> Result<()> {
-        for (app, files) in beams {
-            let existing = self
-                .applications
-                .get_mut(&app)
-                .with_context(|| format!("unknown application {app}"))?;
-            for (file, bytes) in files {
-                let path = format!("ebin/{file}");
-                ensure!(existing.contains_key(&path), "unknown file {path} in {app}");
-                existing.insert(path, bytes);
-            }
-        }
-        Ok(())
+        beams(&self.applications)
     }
 
     /// Hashes the dependency files and ordered configuration terms used in a source build.
@@ -469,6 +482,24 @@ impl Bundles {
             config: self.config.join(&b'\n'),
         })
     }
+}
+
+/// The `.beam` files in each application's `ebin/`, by file name.
+pub(super) fn beams(applications: &Applications) -> Applications {
+    applications
+        .iter()
+        .map(|(app, files)| {
+            let beams = files
+                .iter()
+                .filter_map(|(name, bytes)| {
+                    let file = name.strip_prefix("ebin/")?;
+                    module_name(file)?;
+                    Some((file.to_owned(), bytes.clone()))
+                })
+                .collect();
+            (app.clone(), beams)
+        })
+        .collect()
 }
 
 pub(super) fn module_name(file: &str) -> Option<&str> {
