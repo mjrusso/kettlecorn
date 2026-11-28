@@ -31,11 +31,14 @@ defmodule Kettlecorn.ResourceLimitsTest do
     {:ok, vm} = Kettlecorn.start(TestRuntime.opts(max_memory: 192 * 1024 * 1024))
     on_exit(fn -> Kettlecorn.stop(vm) end)
 
-    code =
-      ~S"for(i <- 1..100_000, do: {i, :rand.uniform()}) |> Enum.sort_by(&elem(&1, 1)) |> length()"
+    code = ~S"""
+    :rand.seed(:exsss, {iteration, 2, 3})
+    for(i <- 1..100_000, do: {i, :rand.uniform()}) |> Enum.sort_by(&elem(&1, 1)) |> length()
+    """
 
-    for _ <- 1..60 do
-      assert {:ok, %{"value" => 100_000}} = Kettlecorn.eval(vm, code, timeout: 30_000)
+    for iteration <- 1..60 do
+      assert {:ok, %{"value" => 100_000}} =
+               Kettlecorn.eval(vm, code, binding: %{iteration: iteration}, timeout: 30_000)
     end
   end
 
