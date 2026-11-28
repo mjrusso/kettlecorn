@@ -3,6 +3,8 @@
 
 # Resolve the working tree's runtime only in recipes that use it.
 runtime := 'KETTLECORN_RUNTIME=$(if [ -n "${KETTLECORN_RUNTIME:-}" ]; then cd ' + quote(invocation_directory()) + ' && realpath -- "$KETTLECORN_RUNTIME"; else nix build .#runtime --no-link --print-out-paths; fi) || exit; export KETTLECORN_RUNTIME'
+rust_examples := '--manifest-path examples/rust/Cargo.toml --locked --target-dir rust/target'
+run_rust_example := 'cargo run --quiet ' + rust_examples
 extra_elixir := '../examples/apps/*/mix.exs $(find ../examples/rust -name target -prune -o -name "*.exs" -print) $(find ../guest/lib -name "*.ex")'
 release_targets := 'x86_64-linux aarch64-linux aarch64-darwin'
 
@@ -67,7 +69,7 @@ demo:
 
 # Evaluate a greeting in an embedded VM.
 rust-hello-world:
-    @{{runtime}} && cargo run --quiet --locked --manifest-path examples/rust/hello-world/Cargo.toml --target-dir rust/target -- "$KETTLECORN_RUNTIME"
+    @{{runtime}} && {{run_rust_example}} -p hello-world -- "$KETTLECORN_RUNTIME"
 
 # Run the Rust device monitor with its bundled telemetry and plugins.
 device-monitor:
@@ -77,12 +79,17 @@ device-monitor:
 
 # Compile a curve plugin with its Hex packages, check it, and run it:
 # just curve-plugins draw examples/rust/curve-plugins/plugins/spline kind=monotone
+[positional-arguments]
 curve-plugins +args:
-    @{{runtime}} && cargo run --quiet --locked --manifest-path examples/rust/curve-plugins/Cargo.toml --target-dir rust/target -- "$KETTLECORN_RUNTIME" {{args}}
+    @{{runtime}} && {{run_rust_example}} -p curve-plugins -- "$KETTLECORN_RUNTIME" "$@"
+
+# Copy the trusted Mix lock to the curve plugin fixtures.
+sync-curve-plugin-locks:
+    for plugin in examples/rust/curve-plugins/plugins/*; do cp examples/rust/curve-plugins/trusted/mix.lock "$plugin/mix.lock" || exit; done
 
 # Compile and run Mix projects that try to escape the sandbox, and report each outcome.
 escape-attempts:
-    @{{runtime}} && cargo run --quiet --locked --manifest-path examples/rust/escape-attempts/Cargo.toml --target-dir rust/target -- "$KETTLECORN_RUNTIME"
+    @{{runtime}} && {{run_rust_example}} -p escape-attempts -- "$KETTLECORN_RUNTIME"
 
 # Open Pulse Field with a preset or an Elixir script path.
 pulse-field setup="cover":
@@ -95,7 +102,7 @@ pulse-field setup="cover":
     if [ -n "${PULSE_FIELD_LIBRARIES:-}" ]; then
       export LD_LIBRARY_PATH="$PULSE_FIELD_LIBRARIES${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     fi
-    cargo run --quiet --locked --manifest-path examples/rust/pulse-field/Cargo.toml --target-dir rust/target -- "${KETTLECORN_RUNTIME:-}" {{quote(setup)}}
+    {{run_rust_example}} -p pulse-field -- "${KETTLECORN_RUNTIME:-}" {{quote(setup)}}
 
 # An IEx session with the host library, ready to start VMs.
 dev:
@@ -135,7 +142,7 @@ test-stdio:
 test-rust-examples: test-pulse-field
 
 test-pulse-field:
-    {{runtime}} && KETTLECORN_TEST_RUNTIME="$KETTLECORN_RUNTIME" cargo test --locked --manifest-path examples/rust/pulse-field/Cargo.toml --target-dir rust/target
+    {{runtime}} && KETTLECORN_TEST_RUNTIME="$KETTLECORN_RUNTIME" cargo test {{rust_examples}} -p pulse-field
 
 # Resolve Mix dependencies against repo.hex.pm, which the Nix sandbox cannot reach.
 test-network:
@@ -158,7 +165,7 @@ flake-check:
 # Rust/Nix/Elixir formatting, unused dependencies, Credo and Reach. Needs `just deps`.
 lint:
     cargo fmt --manifest-path rust/Cargo.toml -- --check
-    for manifest in examples/rust/*/Cargo.toml; do cargo fmt --manifest-path "$manifest" -- --check || exit; done
+    cargo fmt --manifest-path examples/rust/Cargo.toml --all -- --check
     nixpkgs-fmt --check flake.nix nix/*.nix
     cd host && mix format --check-formatted && mix format --check-formatted {{extra_elixir}}
     cd host && mix deps.unlock --check-unused && mix credo && mix reach.check --arch
@@ -168,10 +175,19 @@ lint:
 # Clippy, Elixir compilation with warnings as errors, Dialyzer and compile-time cycles.
 typecheck:
     cargo clippy --manifest-path rust/Cargo.toml --features cli,installer --all-targets -- -D warnings
-    for manifest in examples/rust/*/Cargo.toml; do cargo clippy --manifest-path "$manifest" --locked --target-dir rust/target --all-targets -- -D warnings || exit; done
+    just _clippy-rust-examples
     cd host && mix compile --force --warnings-as-errors
     cd host && mix dialyzer --format short
     cd host && mix xref graph --format cycles --label compile-connected --fail-above 0
+
+# Feature unification would enable HTTP for hello-world in a workspace-wide check.
+_clippy-rust-examples:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    members=$(cargo metadata --manifest-path examples/rust/Cargo.toml --locked --no-deps --format-version 1 | jq -r '.packages[].name')
+    for member in $members; do
+      cargo clippy {{rust_examples}} -p "$member" --all-targets -- -D warnings
+    done
 
 format:
     nixpkgs-fmt flake.nix nix/*.nix

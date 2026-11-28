@@ -1,28 +1,7 @@
-{ lib, stdenv, rustPlatform, libiconv, darwin, cctools, release }:
-let
-  project = "examples/rust/device-monitor";
-  cargo = builtins.fromTOML (builtins.readFile ../examples/rust/device-monitor/Cargo.toml);
-in
-rustPlatform.buildRustPackage {
-  pname = cargo.package.name;
-  inherit (cargo.package) version;
-  src = lib.fileset.toSource {
-    root = ../.;
-    fileset = lib.fileset.unions [
-      ../examples/rust/device-monitor/Cargo.lock
-      ../examples/rust/device-monitor/Cargo.toml
-      ../examples/rust/device-monitor/src
-      ../rust/Cargo.toml
-      ../rust/build.rs
-      ../rust/src
-    ];
-  };
-  cargoRoot = project;
-  buildAndTestSubdir = project;
-  cargoLock.lockFile = ../examples/rust/device-monitor/Cargo.lock;
+{ lib, stdenv, libiconv, cctools, release, buildRustExample }:
+buildRustExample "device-monitor" {
   nativeBuildInputs = lib.optionals stdenv.hostPlatform.isDarwin [
     cctools
-    darwin.autoSignDarwinBinariesHook
   ];
   doCheck = false;
 
@@ -65,6 +44,4 @@ rustPlatform.buildRustPackage {
   '' + ''
     runHook postInstallCheck
   '';
-
-  meta.mainProgram = "device-monitor";
 }

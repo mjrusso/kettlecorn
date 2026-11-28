@@ -1,46 +1,23 @@
-{ lib
-, rustPlatform
-, fetchurl
-, linkFarm
-, runtime
-,
-}:
+{ lib, hexTarball, linkFarm, runtime, buildRustExample }:
 let
-  project = "examples/rust/curve-plugins";
-  cargo = builtins.fromTOML (builtins.readFile ../examples/rust/curve-plugins/Cargo.toml);
-  # The tarballs the plugins' mix.lock files pin, by their outer checksums.
-  hex = name: version: sha256: {
-    name = "${name}-${version}.tar";
-    path = fetchurl {
-      url = "https://repo.hex.pm/tarballs/${name}-${version}.tar";
-      inherit sha256;
+  lock = ../examples/rust/curve-plugins/trusted/mix.lock;
+  lines = lib.splitString "\n" (builtins.readFile lock);
+  entries = builtins.filter (line: !(builtins.elem line [ "%{" "}" "" ])) lines;
+  package = line:
+    let
+      match = builtins.match ''[[:space:]]*"[^"]+": [{]:hex, :([a-zA-Z0-9_]+), "([^"]+)", .*, "hexpm", "([0-9a-f]{64})"[}],?'' line;
+      name = builtins.elemAt match 0;
+      version = builtins.elemAt match 1;
+    in
+    assert lib.assertMsg (match != null) "invalid Hex entry in ${toString lock}: ${line}";
+    {
+      name = "${name}-${version}.tar";
+      path = hexTarball name version (builtins.elemAt match 2);
     };
-  };
-  packages = linkFarm "curve-plugins-packages" [
-    (hex "curves" "1.1.0" "67eeb0c51f1fdfd11843c08900a771bf750d45e54ec8581b9570a8e19db0d683")
-    (hex "decimal" "3.2.0" "190bca80580ce61aa69bb0eacadd7677710205c770225c2c2c07e32a5c31b234")
-    (hex "zoi" "0.20.0" "7a270e58f524c49887bf6a41c64c970c981f7aafcb5a86e0307d073775fdb6d0")
-  ];
+  packages = linkFarm "curve-plugins-packages" (map package entries);
 in
-rustPlatform.buildRustPackage {
-  pname = cargo.package.name;
-  inherit (cargo.package) version;
-  src = lib.fileset.toSource {
-    root = ../.;
-    fileset = lib.fileset.unions [
-      ../examples/rust/curve-plugins/Cargo.lock
-      ../examples/rust/curve-plugins/Cargo.toml
-      ../examples/rust/curve-plugins/src
-      ../examples/rust/curve-plugins/trusted
-      ../rust/Cargo.toml
-      ../rust/build.rs
-      ../rust/src
-    ];
-  };
-  cargoRoot = project;
-  buildAndTestSubdir = project;
-  cargoLock.lockFile = ../examples/rust/curve-plugins/Cargo.lock;
-
+buildRustExample "curve-plugins" {
+  extraSources = [ ../examples/rust/curve-plugins/trusted ];
   doInstallCheck = true;
   installCheckPhase = ''
     runHook preInstallCheck
@@ -48,6 +25,7 @@ rustPlatform.buildRustPackage {
     export HOME="$TMPDIR/home"
     plugins=${../examples/rust/curve-plugins/plugins}
     expected=${../examples/rust/curve-plugins/expected}
+    for plugin in "$plugins"/*; do cmp "${lock}" "$plugin/mix.lock"; done
     run() { "$out/bin/curve-plugins" ${runtime} "$@" --packages ${packages} --offline; }
 
     run draw "$plugins/spline" kind=monotone > spline.svg
@@ -82,6 +60,4 @@ rustPlatform.buildRustPackage {
 
     runHook postInstallCheck
   '';
-
-  meta.mainProgram = "curve-plugins";
 }

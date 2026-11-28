@@ -1,0 +1,9 @@
+[workspace]
+members = [
+  "curve-plugins",
+  "device-monitor",
+  "escape-attempts",
+  "hello-world",
+  "pulse-field",
+]
+resolver = "3"

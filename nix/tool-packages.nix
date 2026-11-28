@@ -5,14 +5,10 @@
 # package needs its application started. Produces $out/<app>/ebin, and
 # $out/<app>/license: the package's LICENSE, or its metadata.config, which
 # names the license.
-{ stdenvNoCC, fetchurl, erlang, elixir }:
+{ stdenvNoCC, hexTarball, erlang, elixir }:
 let
-  hex = name: version: sha256: fetchurl {
-    url = "https://repo.hex.pm/tarballs/${name}-${version}.tar";
-    inherit sha256;
-  };
-  hexCore = hex "hex_core" hexCoreVersion "1971d16d188c58cf0042e21f19b185eb4f3f5c89678472c735952b696a8fc888";
-  hexSolver = hex "hex_solver" hexSolverVersion "ffe530aa1e71084eaac60aaa2d37f134f2f2d7c89460e363e3051f3a837cb0c9";
+  hexCore = hexTarball "hex_core" hexCoreVersion "1971d16d188c58cf0042e21f19b185eb4f3f5c89678472c735952b696a8fc888";
+  hexSolver = hexTarball "hex_solver" hexSolverVersion "ffe530aa1e71084eaac60aaa2d37f134f2f2d7c89460e363e3051f3a837cb0c9";
   hexCoreVersion = "0.21.1";
   hexSolverVersion = "0.3.2";
 in

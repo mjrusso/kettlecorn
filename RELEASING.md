@@ -31,7 +31,7 @@ specifies another directory.
 ## Steps
 
 1. **Prepare.** Set the version in `host/VERSION` and `rust/Cargo.toml`.
-   Refresh the lockfiles in `rust/` and `examples/rust/*/`. Move the entries
+   Refresh the lockfiles in `rust/` and `examples/rust/`. Move the entries
    under `Unreleased` into a `## <version>` section in both changelogs.
    If the major or minor version changed, update the dependency snippets in
    the root and package READMEs, `examples/README.md`, `host/guides/`, the Mix

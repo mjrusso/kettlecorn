@@ -172,7 +172,7 @@ change: the library refuses runtimes with another one.
   in nixpkgs, and every patch must still apply.
 - To update Wasmtime, edit the three exact `=` pins in `rust/Cargo.toml`,
   run `cargo update -p wasmtime` with each manifest
-  (`rust/Cargo.toml` and `examples/rust/*/Cargo.toml`), refresh the
+  (`rust/Cargo.toml` and `examples/rust/Cargo.toml`), refresh the
   source hash in `flake.nix`, run `just docs-versions`, then run
   `nix flake check`. Keep the version in the fetched source's name so a stale
   hash cannot reuse another release's source tree.

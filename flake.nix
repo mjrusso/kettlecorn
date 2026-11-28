@@ -95,6 +95,7 @@
         toolPackages = pkgs.callPackage ./nix/tool-packages.nix {
           inherit erlang;
           elixir = elixirPkg;
+          inherit hexTarball;
         };
         version = lib.fileContents ./host/VERSION;
         protocolVersion = lib.toInt (lib.fileContents ./host/PROTOCOL_VERSION);
@@ -148,12 +149,31 @@
           inherit runtime version system;
         };
 
+        hexTarball = pkgs.callPackage ./nix/hex-tarball.nix { };
+        exampleBuilder = packages: members: packages.callPackage ./nix/rust-examples.nix {
+          craneLib = crane.mkLib packages;
+          inherit members;
+        };
+        exampleMembers = [ "curve-plugins" "escape-attempts" ];
+        dynamicExample = exampleBuilder pkgs
+          (exampleMembers ++ pkgs.lib.optional pkgs.stdenv.hostPlatform.isDarwin "device-monitor");
+        deviceExample =
+          if pkgs.stdenv.hostPlatform.isLinux
+          then exampleBuilder launcherPackages [ "device-monitor" ]
+          else dynamicExample;
+
         rust-device-monitor = launcherPackages.callPackage ./nix/rust-device-monitor.nix {
           inherit release;
+          buildRustExample = deviceExample;
         };
-
-        rust-curve-plugins = pkgs.callPackage ./nix/rust-curve-plugins.nix { inherit runtime; };
-        rust-escape-attempts = pkgs.callPackage ./nix/rust-escape-attempts.nix { inherit runtime; };
+        rust-curve-plugins = pkgs.callPackage ./nix/rust-curve-plugins.nix {
+          inherit runtime hexTarball;
+          buildRustExample = dynamicExample;
+        };
+        rust-escape-attempts = pkgs.callPackage ./nix/rust-escape-attempts.nix {
+          inherit runtime;
+          buildRustExample = dynamicExample;
+        };
 
         versionsDoc = ./host/guides/development.md;
         versions = pkgs.callPackage ./nix/versions.nix {
