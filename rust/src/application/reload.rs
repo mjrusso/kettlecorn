@@ -43,7 +43,7 @@ impl Default for ReloadOptions {
 /// `code_change/3` ran, by name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reloaded {
-    /// The modules that loaded; empty when only other files, such as `priv/`, changed.
+    /// Modules loaded by this request.
     pub loaded: Vec<String>,
     /// Modules removed because the replacement applications omit them.
     pub removed: Vec<String>,
@@ -56,31 +56,36 @@ pub struct Reloaded {
 impl Vm {
     /// Replaces the code of the applications in `bundle`, a cooked or compiled bundle
     /// for this runtime, while the VM runs. Reloading requires a writable root.
-    /// The guest loads new and changed modules together and deletes modules that
-    /// left an application's `ebin`. A successful reload also replaces files
-    /// such as `priv/` contents, even when no module changed. Each application
-    /// moves to a new path in the VM.
+    ///
+    /// The first reload loads all modules in the bundle. Later reloads skip modules
+    /// that match code installed by an earlier reload. The guest loads the modules
+    /// as a group and removes modules omitted from the applications it replaces.
+    /// A successful reload also replaces files such as `priv/` contents and moves
+    /// each application to a new path.
+    ///
     /// Running processes keep their state. A call to `Module.function(...)` enters
     /// the current version of the module. Local calls stay in the version already
     /// running. Set [`ReloadOptions::code_change`] to migrate process state.
-    /// New applications are loaded but
-    /// not started, and configuration and application specifications do not change
-    /// until restart. The files are sent in one request, limited to 8 MiB. A reload
-    /// failure reported by the guest returns [`Error::Reload`].
-    /// Reason `invalid_modules` includes new or changed modules with `on_load` hooks.
-    /// Restart the VM with the new bundle to load those modules.
+    ///
+    /// Start newly loaded applications explicitly. Restart with the new bundle
+    /// to apply configuration and application specification changes. The reload
+    /// request, including the bundle files, is limited to 8 MiB.
+    ///
+    /// The guest reports failures through [`Error::Reload`]. If a module to be
+    /// loaded declares an `on_load` hook, the guest returns `invalid_modules`.
+    /// Restart the VM with the new bundle to load it.
     /// Reason `module_conflict` names modules that belong to an application the
     /// bundle omits, to the runtime, or to two of the bundle's applications.
-    /// The guest checks the request and writes the new files
-    /// before it purges or suspends anything. With reason `code_change_failed`, the
+    /// The guest validates and stages files before purging old code or suspending
+    /// processes. With reason `code_change_failed`, the
     /// new code is loaded, the named processes were resumed with their old state, and
     /// the other processes in [`ReloadOptions::code_change`] were converted. Reason
     /// `not_resumed` replaces any other result when the named processes may still be
-    /// suspended. The new code may or may not be loaded. The other failures
-    /// leave the current code and application files in place. With
-    /// `old_code_in_use`, `not_suspended`, or `not_loaded`, the
-    /// guest may already have purged the old versions of changed modules, which with
-    /// [`Purge::Hard`] kills the processes running them.
+    /// suspended. The new code may or may not be loaded.
+    ///
+    /// On `old_code_in_use`, `not_suspended`, or `not_loaded`, the current code
+    /// and files stay in place. The guest may already have purged older code.
+    /// With [`Purge::Hard`], purging kills processes still running that code.
     pub async fn reload(
         &self,
         bundle: impl AsRef<Path>,

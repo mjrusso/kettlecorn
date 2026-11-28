@@ -412,45 +412,45 @@ defmodule Kettlecorn do
   Replaces the code of the applications in `bundle`, a cooked or compiled bundle
   for this runtime, while the VM runs. Reloading requires a writable root.
 
-  The guest writes each application's files to a new directory and loads every
-  module that is new or whose code differs from the loaded version, all at once:
-  either every module loads or none does. Modules that left an application's
-  `ebin` are deleted. A successful reload replaces the applications' other files,
-  such as those in `priv/`, even when no module changed, and moves each
-  application to a new directory, so `Application.app_dir/1` returns a new path.
+  The first reload loads all modules from the bundle. Later reloads skip modules
+  that match the code installed by an earlier reload. The guest loads the modules
+  as a group and removes modules the bundle omits from the applications it
+  replaces. A successful reload also replaces files such as those in `priv/`.
+  Look up `Application.app_dir/1` again after reloading.
 
   Running processes keep their state. A call to `Module.function(...)` enters
   the current version of `Module`. Local calls within the module stay in the
   version already running. To migrate state, name the process in `:code_change`
   to run its `code_change/3` callback.
 
-  Applications that are new to the VM are added to the code path and their
-  modules loaded, but they are not started. Configuration and application
-  specifications do not change until the VM restarts. Modules loaded by a reload
-  are not late loads, so this works with `preload: :strict`.
+  Start newly loaded applications explicitly. Restart with the new bundle to
+  apply configuration and application specification changes. Reload also works
+  with `preload: :strict`.
 
   Returns `{:ok, %{loaded: modules, removed: modules, unchanged: count,
-  migrated: names}}` with module and process names as strings, where `loaded`
-  lists the modules that loaded and is empty when only other files changed, or
-  `{:error, reason}`: `:incompatible_bundle`, `{:module_conflict, modules}`,
+  migrated: names}}` with module and process names as strings. The guest can
+  return `{:error, reason}` with `:invalid_request`, `:incompatible_bundle`,
+  `{:module_conflict, modules}`,
   `{:no_process, names}`, `{:not_written, message}`, `{:invalid_modules, modules}`,
   `{:old_code_in_use, modules}`, `{:not_suspended, names}`, `{:not_loaded, modules}`,
-  `{:code_change_failed, names}`, `{:not_resumed, names}`, or a reason `call/4`
-  returns. `:invalid_modules` includes new or changed modules with `on_load` hooks.
-  Restart the VM with the new bundle to load those modules.
+  `{:code_change_failed, names}`, or `{:not_resumed, names}`. Errors from
+  `call/4` can also be returned.
+
+  If a module to be loaded declares an `on_load` hook, the guest returns
+  `{:invalid_modules, modules}`. Restart the VM with the new bundle to load it.
   `:module_conflict` names modules that belong to an application the
   bundle omits, to the runtime, or to two of the bundle's applications. The guest
-  checks the request and writes the new files before it purges or suspends
-  anything. After `{:code_change_failed, names}` the new code is loaded, those
+  validates and stages files before purging old code or suspending processes.
+
+  After `{:code_change_failed, names}` the new code is loaded, those
   processes were resumed with the state they had, and the other processes in
-  `:code_change` were converted. `{:not_resumed, names}` is returned in place of
-  any other result when those processes may still be suspended; the new code may
-  or may not be loaded. The guest's other refusals come before any new code loads:
-  they leave the current code and the application files as they were, but by
-  `{:old_code_in_use, modules}`, `{:not_suspended, names}`, or
-  `{:not_loaded, modules}` the guest may already have purged the old versions of
-  changed modules, which with `purge: :hard` kills the processes running them.
-  The bundle's files are sent in one request, which is limited to 64 MiB.
+  `:code_change` were converted. `{:not_resumed, names}` takes precedence when
+  processes may still be suspended, whether or not the new code loaded.
+  On `{:old_code_in_use, modules}`,
+  `{:not_suspended, names}`, or `{:not_loaded, modules}`, the current code and
+  files stay in place. The guest may already have purged older code. With
+  `purge: :hard`, purging kills processes still running that code.
+  The reload request, including the bundle files, is limited to 64 MiB.
 
   #{NimbleOptions.docs(@reload_schema)}
   """

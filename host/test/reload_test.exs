@@ -57,10 +57,42 @@ defmodule Kettlecorn.ReloadTest do
     assert Enum.sort(loaded) == ["Elixir.Counter", "Elixir.Counter.Extra"]
     assert value(vm, "{Counter.version(), Counter.Extra.hi()}") == {2, :hi}
 
-    assert {:ok, %{loaded: [], unchanged: 2}} = Kettlecorn.reload(vm, v2)
+    assert value(vm, """
+           supervisor = Kettlecorn.GuestSupervisor
+           child = Kettlecorn.Reloader
+           pid = Process.whereis(:kettlecorn_reloader)
+           File.mkdir_p!("/app/reloads/orphan/counter/ebin")
+           :ok = Supervisor.terminate_child(supervisor, child)
+           {:ok, restarted} = Supervisor.restart_child(supervisor, child)
+           pid != restarted
+           """)
+
+    refute value(vm, ~S{File.exists?("/app/reloads/orphan")})
+
+    assert value(vm, """
+           current = :code.which(Counter) |> List.to_string() |> Path.dirname()
+           stale = "/app/reloads/stale/counter/ebin"
+           File.mkdir_p!(stale)
+           for file <- File.ls!(current) do
+             File.write!(Path.join(stale, file), File.read!(Path.join(current, file)))
+           end
+           :code.add_pathz(String.to_charlist(stale))
+           """)
+
+    v3 = version(tmp, 3)
+    beam = File.read!(Path.join(v3, "lib/counter/ebin/Elixir.Counter.beam"))
+
+    assert {:ok, %{"value" => :ok}} =
+             Kettlecorn.eval(
+               vm,
+               ~S|File.write!(List.to_string(:code.where_is_file(~c"Elixir.Counter.beam")), beam)|,
+               binding: %{"beam" => beam}
+             )
+
+    assert value(vm, "Counter.version()") == 2
 
     assert {:ok, %{loaded: ["Elixir.Counter"], removed: ["Elixir.Counter.Extra"]}} =
-             Kettlecorn.reload(vm, version(tmp, 3))
+             Kettlecorn.reload(vm, v3)
 
     assert value(vm, "{Counter.version(), :code.is_loaded(Counter.Extra)}") == {3, false}
     assert [_current] = value(vm, ~S{File.ls!("/app/reloads")})
@@ -113,6 +145,52 @@ defmodule Kettlecorn.ReloadTest do
 
     assert {:ok, %{migrated: ["store"]}} = Kettlecorn.reload(vm, v4, code_change: [:store])
     assert value(vm, "GenServer.call(:store, :get)") == {:v4, 2}
+  end
+
+  test "reloads a preloaded module after its BEAM is overwritten", %{tmp_dir: tmp} do
+    {:ok, vm} = Kettlecorn.start_link(TestRuntime.opts(app: version(tmp, 1), preload: :strict))
+    v2 = version(tmp, 2)
+    beam = File.read!(Path.join(v2, "lib/counter/ebin/Elixir.Counter.beam"))
+
+    assert {:ok, %{"value" => :ok}} =
+             Kettlecorn.eval(
+               vm,
+               ~S|File.write!("/app/lib/counter/ebin/Elixir.Counter.beam", beam)|,
+               binding: %{"beam" => beam}
+             )
+
+    assert value(vm, "Counter.version()") == 1
+    assert {:ok, %{loaded: ["Elixir.Counter"]}} = Kettlecorn.reload(vm, v2)
+    assert value(vm, "Counter.version()") == 2
+  end
+
+  test "reloads the original BEAM after a different file was loaded lazily", %{tmp_dir: tmp} do
+    original = version(tmp, 1)
+    replacement = version(tmp, 2)
+    beam = File.read!(Path.join(replacement, "lib/counter/ebin/Elixir.Counter.beam"))
+    {:ok, vm} = Kettlecorn.start_link(TestRuntime.opts(app: original, preload: false))
+    assert value(vm, ":code.is_loaded(Counter)") == false
+
+    assert {:ok, %{"value" => :ok}} =
+             Kettlecorn.eval(
+               vm,
+               ~S|File.write!("/app/lib/counter/ebin/Elixir.Counter.beam", beam)|,
+               binding: %{"beam" => beam}
+             )
+
+    assert value(vm, "Counter.version()") == 2
+    assert {:ok, %{loaded: ["Elixir.Counter"]}} = Kettlecorn.reload(vm, original)
+    assert value(vm, "Counter.version()") == 1
+  end
+
+  test "removes a loaded module whose BEAM file was deleted", %{tmp_dir: tmp} do
+    original = version(tmp, 1, "defmodule Counter.Extra do\n  def hi, do: :hi\nend")
+    {:ok, vm} = Kettlecorn.start_link(TestRuntime.opts(app: original))
+    assert value(vm, "Counter.Extra.hi()") == :hi
+    assert value(vm, ~S|File.rm!("/app/lib/counter/ebin/Elixir.Counter.Extra.beam")|) == :ok
+
+    assert {:ok, %{removed: ["Elixir.Counter.Extra"]}} = Kettlecorn.reload(vm, version(tmp, 2))
+    assert value(vm, ":code.is_loaded(Counter.Extra)") == false
   end
 
   test "refuses a bundle for another runtime", %{tmp_dir: tmp} do
