@@ -122,15 +122,19 @@ The flake checks run the native C stdio tests, host tests, notebook cells, and
 CLI tests for scripts, `-e`, and IEx in the Nix sandbox. They also verify the
 [generated versions table](#pinned-versions), compare the Rust protocol version
 with `host/PROTOCOL_VERSION`, and run the device monitor from a relocated
-bundle. The CLI and host checks use `ps` to verify process cleanup on Linux
-and macOS.
+bundle. The host checks use `ps` to verify process cleanup on Linux and macOS.
+The CLI signal test checks the wrapper's process group.
+
+Run the host and notebook checks independently with
+`nix build .#checks.<system>.host-tests` and `nix build .#checks.<system>.notebooks`.
 
 `just docs` builds ExDoc into `host/doc/`, rejects documentation warnings,
 and checks local HTML links and fragments. It runs in CI on Linux.
 
-CI is [`.github/workflows/kettlecorn.yml`](https://github.com/mjrusso/kettlecorn/blob/main/.github/workflows/kettlecorn.yml):
+The [CI workflow](https://github.com/mjrusso/kettlecorn/blob/main/.github/workflows/kettlecorn.yml)
+runs on pushes and pull requests. It runs
 `nix flake check` and `just test-apps` on Linux and macOS, and `just lint typecheck docs`
-on Linux on every push and pull request. Both platforms run
+on Linux. Both platforms run
 `just test-runtime-cache ARCHIVE` against a locally built release archive.
 The recipe runs the Rust installer tests and verifies publication and cache
 loading in both languages without a download. The Linux checks job also runs
@@ -291,9 +295,10 @@ CI builds and uploads x86_64 Linux, ARM Linux and Apple silicon macOS. Use
 `nix build .#launcher` builds the locked Rust package. Linux uses a static musl
 binary; macOS builds natively for Apple silicon and uses the system libiconv.
 The macOS build rewrites the library path and signs the launcher after fixup so
-release archives run without Nix. `nix flake check` runs cache
-unit tests and the library's in-process guest tests, in addition to the host
-suite. For a local Rust test run, set `KETTLECORN_TEST_RUNTIME` to a built runtime
+release archives run without Nix. `checks.launcher` reuses the dependencies
+compiled for the launcher and builds its test targets separately. It runs the
+Rust unit tests and in-process guest tests. For a local Rust test run, set
+`KETTLECORN_TEST_RUNTIME` to a built runtime
 and run `cargo test --release --manifest-path rust/Cargo.toml --features cli`.
 
 See [Rust execution API](architecture.md#rust-execution-api) for preparation,

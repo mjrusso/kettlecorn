@@ -513,8 +513,8 @@ The [tampered plugin](rust/curve-plugins/plugins/tampered/mix.exs) adds a
 module to curves from its `mix.exs`, which Mix evaluates after unpacking the
 packages. Its curves build then differs from the trusted one, and the program
 refuses it with `curves does not match the trusted build`. The
-[started plugin](rust/curve-plugins/plugins/started/mix.exs) names a curves
-module as its `mod` callback, and the program refuses it with
+[started plugin](rust/curve-plugins/plugins/started/mix.exs) declares a start
+module from a dependency. The program refuses it with
 `the plugin's start module is not one of its modules`.
 
 Pass `--packages DIR` to read tarballs from a directory of
