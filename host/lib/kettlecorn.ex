@@ -433,7 +433,7 @@ defmodule Kettlecorn do
   migrated: names}}` with module and process names as strings, where `loaded`
   lists the modules that loaded and is empty when only other files changed, or
   `{:error, reason}`: `:incompatible_bundle`, `{:module_conflict, modules}`,
-  `{:no_process, names}`, `{:not_written, [message]}`, `{:invalid_modules, modules}`,
+  `{:no_process, names}`, `{:not_written, message}`, `{:invalid_modules, modules}`,
   `{:old_code_in_use, modules}`, `{:not_suspended, names}`, `{:not_loaded, modules}`,
   `{:code_change_failed, names}`, `{:not_resumed, names}`, or a reason `call/4`
   returns. `:invalid_modules` includes new or changed modules with `on_load` hooks.
@@ -469,7 +469,7 @@ defmodule Kettlecorn do
     with {:ok, request} <- Reload.request(bundle, opts) do
       vm
       |> guest_call("kettlecorn_reloader", request, Timeout.request(opts[:timeout]))
-      |> Reload.decode()
+      |> Protocol.decode_reload()
     end
   end
 

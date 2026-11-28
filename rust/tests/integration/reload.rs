@@ -61,7 +61,7 @@ async fn reloads_changed_modules_and_refuses_old_code_in_use() {
 
     let v3 = version(&runtime, 3).await;
     match vm.reload(v3.path(), ReloadOptions::default()).await {
-        Err(Error::Reload { reason, names }) => {
+        Err(Error::Reload { reason, names, .. }) => {
             assert_eq!(
                 (reason.as_str(), names),
                 ("old_code_in_use", vec!["Elixir.Counter".into()])
@@ -80,7 +80,7 @@ async fn reloads_changed_modules_and_refuses_old_code_in_use() {
 
 fn refusal(result: Result<kettlecorn::Reloaded, Error>) -> (String, Vec<String>) {
     match result {
-        Err(Error::Reload { reason, names }) => (reason, names),
+        Err(Error::Reload { reason, names, .. }) => (reason, names),
         other => panic!("{other:?}"),
     }
 }

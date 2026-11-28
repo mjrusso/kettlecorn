@@ -280,12 +280,14 @@ On success:
 }}
 ```
 
-On failure it returns `{:error, %{"reason" => reason, "names" => names}}`.
-The reason is one of `"incompatible_bundle"`, `"module_conflict"`,
-`"no_process"`, `"not_written"`, `"invalid_modules"`, `"old_code_in_use"`,
-`"not_suspended"`, `"not_loaded"`, `"code_change_failed"`, `"not_resumed"`, and
-`"invalid_request"`. Module and process names are strings. For
-`"not_written"`, `"names"` contains the error message.
+Write failures return `{:error, %{"reason" => "not_written", "message" => message}}`
+with a string message.
+
+Other failures return `{:error, %{"reason" => reason, "names" => names}}`, where
+`names` is a list of module or process names as strings. The list may be empty.
+Possible reasons are `"incompatible_bundle"`, `"module_conflict"`, `"no_process"`,
+`"invalid_modules"`, `"old_code_in_use"`, `"not_suspended"`, `"not_loaded"`,
+`"code_change_failed"`, `"not_resumed"`, and `"invalid_request"`.
 
 ## Cooked applications
 

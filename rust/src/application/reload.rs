@@ -167,13 +167,24 @@ fn decode(reply: Value) -> Result<Reloaded, Error> {
             },
             migrated: names("migrated")?,
         }),
-        Some("error") => Err(Error::Reload {
-            reason: fields
-                .get_binary("reason")
-                .and_then(|reason| reason.clone().into_string())
-                .ok_or_else(invalid)?,
-            names: names("names")?,
-        }),
+        Some("error") => {
+            let string = |key| {
+                fields
+                    .get_binary(key)
+                    .and_then(|value| value.clone().into_string())
+            };
+            let reason = string("reason").ok_or_else(invalid)?;
+            let (names, message) = if reason == "not_written" {
+                (Vec::new(), Some(string("message").ok_or_else(invalid)?))
+            } else {
+                (names("names")?, None)
+            };
+            Err(Error::Reload {
+                reason,
+                names,
+                message,
+            })
+        }
         _ => Err(invalid()),
     }
 }

@@ -50,7 +50,12 @@ defmodule Kettlecorn.Reloader do
   def handle_info(_message, state), do: {:noreply, state}
 
   # Replies carry only strings: the host knows no atoms of this guest's choosing.
-  defp failure(reason, names \\ []),
+  defp failure(reason, names \\ [])
+
+  defp failure("not_written", message),
+    do: {:error, %{"reason" => "not_written", "message" => message}}
+
+  defp failure(reason, names),
     do: {:error, %{"reason" => reason, "names" => names}}
 
   defp compatible(json) do
@@ -431,6 +436,6 @@ defmodule Kettlecorn.Reloader do
   rescue
     error in File.Error ->
       File.rm_rf(root)
-      failure("not_written", [Exception.message(error)])
+      failure("not_written", Exception.message(error))
   end
 end

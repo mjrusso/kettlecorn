@@ -32,6 +32,17 @@ defmodule Kettlecorn.Protocol do
   @max_input 64 * 1024 * 1024
   @event_overhead 16 * :erlang.system_info(:wordsize)
 
+  @reload_reasons %{
+    "old_code_in_use" => :old_code_in_use,
+    "invalid_modules" => :invalid_modules,
+    "module_conflict" => :module_conflict,
+    "not_loaded" => :not_loaded,
+    "not_resumed" => :not_resumed,
+    "no_process" => :no_process,
+    "not_suspended" => :not_suspended,
+    "code_change_failed" => :code_change_failed
+  }
+
   def max_input_size, do: @max_input
 
   @proxy "kettlecorn_proxy"
@@ -119,6 +130,47 @@ defmodule Kettlecorn.Protocol do
 
   defp envelope(%{type: :kettlecorn, event: _}), do: :unknown
   defp envelope(other), do: {:error, {:unknown_envelope, other}}
+
+  def decode_reload(
+        {:ok,
+         {:ok,
+          %{
+            "loaded" => loaded,
+            "removed" => removed,
+            "unchanged" => unchanged,
+            "migrated" => migrated
+          }}} = reply
+      )
+      when is_list(loaded) and is_list(removed) and is_integer(unchanged) and unchanged >= 0 and
+             is_list(migrated) do
+    if Enum.all?([loaded, removed, migrated], &string_list?/1),
+      do: {:ok, %{loaded: loaded, removed: removed, unchanged: unchanged, migrated: migrated}},
+      else: {:error, {:bad_reply, reply}}
+  end
+
+  def decode_reload({:ok, {:error, %{"reason" => "incompatible_bundle", "names" => []}}}),
+    do: {:error, :incompatible_bundle}
+
+  def decode_reload({:ok, {:error, %{"reason" => "invalid_request", "names" => []}}}),
+    do: {:error, :invalid_request}
+
+  def decode_reload({:ok, {:error, %{"reason" => "not_written", "message" => message}}})
+      when is_binary(message),
+      do: {:error, {:not_written, message}}
+
+  def decode_reload({:ok, {:error, %{"reason" => reason, "names" => names}}} = reply)
+      when is_map_key(@reload_reasons, reason) and is_list(names) do
+    if string_list?(names),
+      do: {:error, {@reload_reasons[reason], names}},
+      else: {:error, {:bad_reply, reply}}
+  end
+
+  def decode_reload({:ok, other}), do: {:error, {:bad_reply, other}}
+  def decode_reload({:error, _} = error), do: error
+
+  defp string_list?([]), do: true
+  defp string_list?([name | rest]) when is_binary(name), do: string_list?(rest)
+  defp string_list?(_names), do: false
 
   def prepare(target, payload) do
     {kind, name} = encode_target(target)

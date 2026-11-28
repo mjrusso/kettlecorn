@@ -97,7 +97,7 @@ impl Bot {
             ..ReloadOptions::default()
         };
         match self.vm.reload(bundle.path(), options).await {
-            Err(kettlecorn::Error::Reload { reason, names }) if reason == "old_code_in_use" => {
+            Err(kettlecorn::Error::Reload { reason, names, .. }) if reason == "old_code_in_use" => {
                 bail!(
                     "processes still run the previous version of {}; restart with Shift+R",
                     names.join(", ")

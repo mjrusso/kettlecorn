@@ -30,6 +30,7 @@ pub enum Error {
     Reload {
         reason: String,
         names: Vec<String>,
+        message: Option<String>,
     },
 }
 
@@ -65,10 +66,17 @@ impl fmt::Display for Error {
                 write!(formatter, "guest application operation failed: {error:#}")
             }
             Self::Protocol(error) => write!(formatter, "guest protocol error: {error:#}"),
-            Self::Reload { reason, names } if names.is_empty() => {
+            Self::Reload {
+                reason,
+                message: Some(message),
+                ..
+            } => {
+                write!(formatter, "reload failed: {reason}: {message}")
+            }
+            Self::Reload { reason, names, .. } if names.is_empty() => {
                 write!(formatter, "reload failed: {reason}")
             }
-            Self::Reload { reason, names } => {
+            Self::Reload { reason, names, .. } => {
                 write!(formatter, "reload failed: {reason}: {}", names.join(", "))
             }
             Self::GuestCall(reason) => write!(

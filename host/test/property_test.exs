@@ -560,6 +560,62 @@ defmodule Kettlecorn.PropertyTest do
     end
   end
 
+  @named_reload_reasons ~w(old_code_in_use invalid_modules module_conflict not_loaded
+    not_resumed no_process not_suspended code_change_failed)a
+
+  property "reload replies decode valid results and failures without creating atoms" do
+    names = list_of(string(:printable), max_length: 4)
+
+    check all(
+            loaded <- names,
+            removed <- names,
+            migrated <- names,
+            unchanged <- non_negative_integer(),
+            message <- string(:printable)
+          ) do
+      before = :erlang.system_info(:atom_count)
+      summary = %{loaded: loaded, removed: removed, migrated: migrated, unchanged: unchanged}
+      wire = Map.new(summary, fn {key, value} -> {Atom.to_string(key), value} end)
+      assert Protocol.decode_reload({:ok, {:ok, wire}}) == {:ok, summary}
+
+      for reason <- @named_reload_reasons do
+        wire = %{"reason" => Atom.to_string(reason), "names" => loaded}
+        assert Protocol.decode_reload({:ok, {:error, wire}}) == {:error, {reason, loaded}}
+      end
+
+      for reason <- [:incompatible_bundle, :invalid_request] do
+        wire = %{"reason" => Atom.to_string(reason), "names" => []}
+        assert Protocol.decode_reload({:ok, {:error, wire}}) == {:error, reason}
+      end
+
+      wire = %{"reason" => "not_written", "message" => message}
+      assert Protocol.decode_reload({:ok, {:error, wire}}) == {:error, {:not_written, message}}
+      assert :erlang.system_info(:atom_count) == before
+    end
+  end
+
+  property "reload replies never raise or create atoms on arbitrary fields" do
+    known =
+      Enum.map(
+        @named_reload_reasons ++ [:not_written, :invalid_request, :incompatible_bundle],
+        &Atom.to_string/1
+      )
+
+    check all(
+            reason <- one_of([string(:printable), member_of(known)]),
+            body <- map_of(member_of(["names", "message"]), plain_term(), max_length: 2),
+            success <-
+              fixed_map(Map.new(~w(loaded removed unchanged migrated), &{&1, plain_term()})),
+            payload <- plain_term()
+          ) do
+      before = :erlang.system_info(:atom_count)
+      assert_result(Protocol.decode_reload({:ok, {:error, Map.put(body, "reason", reason)}}))
+      assert_result(Protocol.decode_reload({:ok, {:ok, success}}))
+      assert_result(Protocol.decode_reload({:ok, payload}))
+      assert :erlang.system_info(:atom_count) == before
+    end
+  end
+
   defp assert_result(result) do
     assert match?({:ok, _}, result) or match?({:error, _}, result)
   end

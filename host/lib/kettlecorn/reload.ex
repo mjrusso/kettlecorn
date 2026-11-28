@@ -1,21 +1,5 @@
 defmodule Kettlecorn.Reload do
   @moduledoc false
-  # Reads a bundle's application files for Kettlecorn.reload/3 and decodes the
-  # guest's reply, whose names stay strings.
-
-  @reasons %{
-    "old_code_in_use" => :old_code_in_use,
-    "incompatible_bundle" => :incompatible_bundle,
-    "invalid_modules" => :invalid_modules,
-    "module_conflict" => :module_conflict,
-    "not_written" => :not_written,
-    "not_loaded" => :not_loaded,
-    "not_resumed" => :not_resumed,
-    "no_process" => :no_process,
-    "not_suspended" => :not_suspended,
-    "code_change_failed" => :code_change_failed,
-    "invalid_request" => :invalid_request
-  }
 
   def request(bundle, opts) do
     with {:ok, dir} <- Kettlecorn.Dir.resolve(bundle),
@@ -53,31 +37,4 @@ defmodule Kettlecorn.Reload do
         into: %{},
         do: {Path.relative_to(path, dir), File.read!(path)}
   end
-
-  def decode(
-        {:ok,
-         {:ok,
-          %{
-            "loaded" => loaded,
-            "removed" => removed,
-            "unchanged" => unchanged,
-            "migrated" => migrated
-          }}} = reply
-      )
-      when is_list(loaded) and is_list(removed) and is_integer(unchanged) and is_list(migrated) do
-    if Enum.all?(loaded ++ removed ++ migrated, &is_binary/1),
-      do: {:ok, %{loaded: loaded, removed: removed, unchanged: unchanged, migrated: migrated}},
-      else: {:error, {:bad_reply, reply}}
-  end
-
-  def decode({:ok, {:error, %{"reason" => reason, "names" => names}}})
-      when is_map_key(@reasons, reason) and is_list(names) do
-    case @reasons[reason] do
-      reason when names == [] -> {:error, reason}
-      reason -> {:error, {reason, names}}
-    end
-  end
-
-  def decode({:ok, other}), do: {:error, {:bad_reply, other}}
-  def decode({:error, _} = error), do: error
 end
