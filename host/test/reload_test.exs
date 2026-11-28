@@ -137,11 +137,22 @@ defmodule Kettlecorn.ReloadTest do
 
     assert value(vm, "GenServer.call(:store, :get)") == {:v3, 1}
 
-    # The callback outlasts the reloader's five-second wait.
+    assert {:error, {:code_change_failed, ["store"]}} =
+             Kettlecorn.reload(vm, v3, code_change: [:store])
+
     v4 =
       store(tmp, "v4", "{:v4, state.count}", """
       def code_change(_, state, []), do: (Process.sleep(6_000); {:ok, %{count: state.count + 1}})
       """)
+
+    assert {:error, {:code_change_failed, ["store"]}} =
+             Kettlecorn.reload(vm, v4, code_change: [:store])
+
+    assert value(vm, """
+           :ok = GenServer.stop(:store)
+           {:ok, _} = GenServer.start(Store, %{count: 1}, name: :store)
+           :ok
+           """) == :ok
 
     assert {:ok, %{migrated: ["store"]}} = Kettlecorn.reload(vm, v4, code_change: [:store])
     assert value(vm, "GenServer.call(:store, :get)") == {:v4, 2}
@@ -191,6 +202,43 @@ defmodule Kettlecorn.ReloadTest do
 
     assert {:ok, %{removed: ["Elixir.Counter.Extra"]}} = Kettlecorn.reload(vm, version(tmp, 2))
     assert value(vm, ":code.is_loaded(Counter.Extra)") == false
+  end
+
+  test "a failed resume blocks another migration of the same process", %{tmp_dir: tmp} do
+    {:ok, vm} = Kettlecorn.start_link(TestRuntime.opts(app: store(tmp, "v1", "state", "")))
+    assert {:ok, _} = Kettlecorn.eval(vm, "GenServer.start(Store, 1, name: :store)")
+
+    v2 =
+      store(tmp, "v2", "state", """
+      def code_change(_, _, []), do: Process.sleep(:infinity)
+      """)
+
+    assert {:error, {:not_resumed, ["store"]}} =
+             Kettlecorn.reload(vm, v2, code_change: [:store])
+
+    assert {:error, {:not_resumed, ["store"]}} =
+             Kettlecorn.reload(vm, v2, code_change: [:store])
+  end
+
+  test "the VM stops when the reloader dies during migration", %{tmp_dir: tmp} do
+    {:ok, vm} = Kettlecorn.start_link(TestRuntime.opts(app: store(tmp, "v1", "state", "")))
+    Process.unlink(vm)
+    monitor = Process.monitor(vm)
+    assert {:ok, _} = Kettlecorn.eval(vm, "GenServer.start(Store, 1, name: :store)")
+
+    v2 =
+      store(tmp, "v2", "state", """
+      def code_change(_, _, []) do
+        Process.exit(Process.whereis(:kettlecorn_reloader), :kill)
+        Process.sleep(:infinity)
+      end
+      """)
+
+    assert {:error, _} = Kettlecorn.reload(vm, v2, code_change: [:store])
+
+    assert_receive {:DOWN, ^monitor, :process, ^vm,
+                    {:shutdown, {:vm_down, {:exit_status, 1, _}}}},
+                   5_000
   end
 
   test "refuses a bundle for another runtime", %{tmp_dir: tmp} do

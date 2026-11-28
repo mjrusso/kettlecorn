@@ -446,7 +446,9 @@ defmodule Kettlecorn do
   processes were resumed with the state they had, and the other processes in
   `:code_change` were converted. `{:not_resumed, names}` takes precedence when
   processes may still be suspended, whether or not the new code loaded.
-  On `{:old_code_in_use, modules}`,
+  Further reloads that name an affected process in `:code_change` return its
+  error until the process restarts. The VM exits if the reloader dies during
+  installation or migration. On `{:old_code_in_use, modules}`,
   `{:not_suspended, names}`, or `{:not_loaded, modules}`, the current code and
   files stay in place. The guest may already have purged older code. With
   `purge: :hard`, purging kills processes still running that code.

@@ -81,7 +81,10 @@ impl Vm {
     /// new code is loaded, the named processes were resumed with their old state, and
     /// the other processes in [`ReloadOptions::code_change`] were converted. Reason
     /// `not_resumed` replaces any other result when the named processes may still be
-    /// suspended. The new code may or may not be loaded.
+    /// suspended. The new code may or may not be loaded. Further requests naming
+    /// an affected process in `code_change` return the same error until that process
+    /// restarts. If the reloader exits during installation or migration, the VM
+    /// exits.
     ///
     /// On `old_code_in_use`, `not_suspended`, or `not_loaded`, the current code
     /// and files stay in place. The guest may already have purged older code.

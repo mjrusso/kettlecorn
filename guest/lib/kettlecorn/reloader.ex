@@ -14,7 +14,7 @@ defmodule Kettlecorn.Reloader do
   @impl true
   def init(nil) do
     remove_orphans()
-    {:ok, :persistent_term.get(@state_key, %{})}
+    {:ok, :persistent_term.get(@state_key, %{fingerprints: %{}, failed: %{}})}
   end
 
   @impl true
@@ -116,12 +116,13 @@ defmodule Kettlecorn.Reloader do
   end
 
   defp load_bundle(apps, entries, {previous, removed}, purge, names, state) do
-    changed = Enum.filter(entries, &changed?(&1, state))
+    changed = Enum.filter(entries, &changed?(&1, state.fingerprints))
     changed_modules = Enum.map(changed, &elem(&1, 0))
     root = Path.join(@reloads, Integer.to_string(System.unique_integer([:positive])))
     staged = Map.new(apps, fn {app, _files} -> {app, Path.join(root, app)} end)
 
-    with {:ok, migrating} <- Migration.processes(names, changed_modules),
+    with :ok <- previous_migration(names, state.failed),
+         {:ok, migrating} <- Migration.processes(names, changed_modules),
          :ok <- write(apps, staged, root) do
       summary = %{
         "loaded" => Enum.map(changed_modules, &Atom.to_string/1),
@@ -129,9 +130,11 @@ defmodule Kettlecorn.Reloader do
         "unchanged" => length(entries) - length(changed)
       }
 
-      outcome = load(changed, removed, staged, purge, migrating)
-      files = {root, previous, entries, removed}
-      finish_reload(outcome, files, summary, state)
+      guarded(fn ->
+        outcome = load(changed, removed, staged, purge, migrating)
+        files = {root, previous, entries, removed}
+        finish_reload(outcome, files, summary, migrating, state)
+      end)
     else
       error -> {:reply, reply(error), state}
     end
@@ -141,21 +144,76 @@ defmodule Kettlecorn.Reloader do
          {status, migration, not_resumed},
          {root, previous, entries, removed},
          summary,
+         migrating,
          state
        ) do
     {fingerprints, result} =
       case status do
         :loaded ->
           retire(previous |> Map.values() |> List.flatten())
-          {remember(entries, removed, state), summary_reply(migration, summary)}
+          {remember(entries, removed, state.fingerprints), summary_reply(migration, summary)}
 
         :not_loaded ->
           File.rm_rf(root)
-          {state, migration}
+          {state.fingerprints, migration}
       end
 
-    :persistent_term.put(@state_key, fingerprints)
-    {:reply, migration_reply(result, not_resumed), fingerprints}
+    failed = migration_failures(state.failed, migrating, migration, not_resumed)
+    state = %{fingerprints: fingerprints, failed: failed}
+    :persistent_term.put(@state_key, state)
+    {:reply, migration_reply(result, not_resumed), state}
+  end
+
+  defp guarded(reload) do
+    reloader = self()
+
+    # The reloader can die while processes are suspended. Its replacement
+    # has no record of which processes to resume.
+    guard =
+      spawn(fn ->
+        ref = Process.monitor(reloader)
+
+        receive do
+          {^reloader, :complete} -> :ok
+          {:DOWN, ^ref, :process, ^reloader, _} -> :erlang.halt(1)
+        end
+      end)
+
+    result = reload.()
+    send(guard, {reloader, :complete})
+    result
+  end
+
+  defp previous_migration(names, failed) do
+    blocked =
+      for name <- Enum.uniq(names),
+          {pid, reason} <- [failed[name]],
+          pid == Migration.registered_pid(name),
+          do: {reason, name}
+
+    case Enum.group_by(blocked, &elem(&1, 0), &elem(&1, 1)) do
+      %{not_resumed: names} -> {:error, {:not_resumed, names}}
+      %{code_change_failed: names} -> {:error, {:code_change_failed, names}}
+      _ -> :ok
+    end
+  end
+
+  defp migration_failures(failed, migrating, result, not_resumed) do
+    not_converted =
+      case result do
+        {:error, {:code_change_failed, names}} -> names
+        _ -> []
+      end
+
+    failed = Map.filter(failed, fn {name, {pid, _}} -> pid == Migration.registered_pid(name) end)
+
+    Enum.reduce(migrating, failed, fn {name, pid, _module, _vsn}, failures ->
+      cond do
+        name in not_resumed -> Map.put(failures, name, {pid, :not_resumed})
+        name in not_converted -> Map.put(failures, name, {pid, :code_change_failed})
+        true -> failures
+      end
+    end)
   end
 
   defp remember(entries, removed, state) do
