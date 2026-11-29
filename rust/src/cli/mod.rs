@@ -170,6 +170,7 @@ struct Record<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     fuel_consumed: Option<u64>,
     memory: usize,
+    memory_growth_denied: bool,
 }
 
 impl Drop for Stopped {
@@ -179,6 +180,7 @@ impl Drop for Stopped {
                 outcome: &self.outcome,
                 fuel_consumed: self.metered.then(|| self.usage.fuel()),
                 memory: self.usage.memory(),
+                memory_growth_denied: self.usage.memory_growth_denied(),
             };
             let result = (|| -> Result<()> {
                 let temporary = path.with_extension("tmp");
@@ -520,21 +522,22 @@ mod tests {
 
     #[test]
     fn termination_records_carry_final_usage() {
-        let record = |outcome, fuel_consumed| {
+        let record = |outcome, fuel_consumed, memory_growth_denied| {
             serde_json::to_string(&Record {
                 outcome: &outcome,
                 fuel_consumed,
                 memory: 65_536,
+                memory_growth_denied,
             })
             .unwrap()
         };
         assert_eq!(
-            record(ExecutionOutcome::OutOfFuel, Some(1_000)),
-            r#"{"outcome":"out_of_fuel","fuel_consumed":1000,"memory":65536}"#
+            record(ExecutionOutcome::OutOfFuel, Some(1_000), false),
+            r#"{"outcome":"out_of_fuel","fuel_consumed":1000,"memory":65536,"memory_growth_denied":false}"#
         );
         assert_eq!(
-            record(ExecutionOutcome::Exited { code: 3 }, None),
-            r#"{"outcome":"exited","code":3,"memory":65536}"#
+            record(ExecutionOutcome::Exited { code: 3 }, None, true),
+            r#"{"outcome":"exited","code":3,"memory":65536,"memory_growth_denied":true}"#
         );
     }
 }

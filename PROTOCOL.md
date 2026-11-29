@@ -364,10 +364,12 @@ be removed. The `outcome` field and its associated fields are:
 ```
 
 Every record also has `"memory"`, the guest's final linear memory in bytes,
-and, when `--fuel` is set, `"fuel_consumed"`, the final fuel count:
+and `"memory_growth_denied"`, a boolean that records whether Wasmtime refused
+a request to grow linear memory. When `--fuel` is set, `"fuel_consumed"`
+records the final fuel count.
 
 ```json
-{"outcome":"out_of_fuel","fuel_consumed":1000000000,"memory":67108864}
+{"outcome":"out_of_fuel","fuel_consumed":1000000000,"memory":67108864,"memory_growth_denied":false}
 ```
 
 `exited` carries the guest exit code (or a launcher argument/signal exit code).

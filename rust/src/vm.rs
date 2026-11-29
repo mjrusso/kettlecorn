@@ -240,6 +240,8 @@ pub struct Stats {
     /// Bytes of WebAssembly linear memory allocated. Linear memory does not shrink.
     /// The VM's compiled code and Wasmtime's own allocations are not included.
     pub memory: usize,
+    /// Whether Wasmtime denied a request to grow linear memory.
+    pub memory_growth_denied: bool,
 }
 
 /// A running Kettlecorn VM.
@@ -544,6 +546,7 @@ impl Vm {
         Stats {
             fuel_consumed: self.metered.then(|| self.usage.fuel()),
             memory: self.usage.memory(),
+            memory_growth_denied: self.usage.memory_growth_denied(),
         }
     }
 

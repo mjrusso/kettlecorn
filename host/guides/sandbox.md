@@ -69,6 +69,9 @@ event is `{:stopped, nil}`. This event needs no acknowledgement.
 In Rust, `Vm::shutdown` returns a `Shutdown` with the final `stats` and a
 `result` that can report a guest exit or a cleanup failure.
 
+Rust's `Stats::memory_growth_denied` and the launcher's `.stopped` record
+indicate whether Wasmtime refused a request to grow the VM's linear memory.
+
 ## Preloading modules
 
 An on-demand module load can change when atoms enter the table, which

@@ -14,6 +14,7 @@ use wasmtime::{AsContext, ResourceLimiter, Store, StoreLimits};
 pub(crate) struct Usage {
     fuel: AtomicU64,
     memory: AtomicUsize,
+    memory_growth_denied: AtomicBool,
     /// Growth Wasmtime has allowed but may still fail to allocate.
     growing: AtomicUsize,
     /// Allocated before instantiation finished.
@@ -34,6 +35,10 @@ impl Usage {
 
     pub fn fuel(&self) -> u64 {
         self.fuel.load(Ordering::Relaxed)
+    }
+
+    pub fn memory_growth_denied(&self) -> bool {
+        self.memory_growth_denied.load(Ordering::Relaxed)
     }
 
     pub fn memory(&self) -> usize {
@@ -190,6 +195,10 @@ impl ResourceLimiter for Limits {
         let allowed = self.limits.memory_growing(current, desired, maximum)?;
         if allowed {
             self.usage.grow(desired - current);
+        } else {
+            self.usage
+                .memory_growth_denied
+                .store(true, Ordering::Relaxed);
         }
         Ok(allowed)
     }
@@ -295,6 +304,21 @@ mod tests {
         // PROTOCOL.md and host/test/stats_test.exs use the same vector.
         assert_eq!(checksum(123, 456), 0x2481_f22f_5c03_602e);
         assert_eq!(checksum(0, 0), 0, "a new, zeroed file is a valid record");
+    }
+
+    #[test]
+    fn denied_growth_records_a_memory_limit() {
+        let usage = Arc::new(Usage::default());
+        let mut limits = Limits::new(
+            wasmtime::StoreLimitsBuilder::new()
+                .memory_size(65_536)
+                .build(),
+            usage.clone(),
+        );
+        assert!(limits.memory_growing(0, 65_536, None).unwrap());
+        assert!(!usage.memory_growth_denied());
+        assert!(!limits.memory_growing(65_536, 131_072, None).unwrap());
+        assert!(usage.memory_growth_denied());
     }
 
     #[test]
