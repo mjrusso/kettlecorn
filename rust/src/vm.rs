@@ -1,7 +1,7 @@
 mod transport;
 
 use crate::engine::{
-    Cancellation, CompilationCache, ExecutionOutcome, GuestOptions, RootOptions, Usage,
+    CacheLocation, Cancellation, ExecutionOutcome, GuestOptions, RootOptions, Usage,
     streams::Streams,
 };
 use crate::protocol::{self, Value};
@@ -272,7 +272,7 @@ impl Runtime {
         let fuel = options.max_fuel.is_some();
         tokio::task::spawn_blocking(move || {
             runtime
-                .prepare_variant(http, fuel, &CompilationCache::default(), None)
+                .prepare_variant(http, fuel, &CacheLocation::default(), None)
                 .map(|_| ())
         })
         .await

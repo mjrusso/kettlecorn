@@ -1,5 +1,5 @@
 use crate::unix::open_at;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -9,7 +9,42 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const DATA_CACHE_BYTES: u64 = 256 * 1024 * 1024;
+pub(super) const CACHE_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Where Kettlecorn stores cache entries.
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum CacheLocation {
+    /// Use the per-user Kettlecorn cache.
+    #[default]
+    PerUser,
+    Disabled,
+    /// Use a private directory owned by the current user.
+    ///
+    /// If the directory is unusable, component compilation falls back to
+    /// in-memory compilation. Application and package builds return
+    /// [`crate::Error::InvalidOptions`].
+    Directory(PathBuf),
+}
+
+impl CacheLocation {
+    pub(crate) fn open_directory(
+        &self,
+        namespace: &str,
+        guest_root: Option<&Path>,
+    ) -> Result<Option<File>, crate::Error> {
+        match self {
+            Self::Disabled => Ok(None),
+            Self::PerUser => Ok(per_user_directory(namespace)
+                .and_then(|path| trusted_directory(&path, guest_root).ok())),
+            Self::Directory(path) => trusted_directory(path, guest_root)
+                .with_context(|| format!("open {namespace} cache at {}", path.display()))
+                .map(Some)
+                .map_err(crate::Error::InvalidOptions),
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct ArtifactKind {
@@ -92,16 +127,21 @@ pub(crate) struct ArtifactStore {
 }
 
 impl ArtifactStore {
-    pub(crate) fn open(path: &Path, kind: ArtifactKind) -> Result<Self> {
-        Ok(Self {
-            directory: Arc::new(trusted_directory(path, None)?),
+    pub(crate) fn new(directory: File, kind: ArtifactKind) -> Self {
+        Self {
+            directory: Arc::new(directory),
             kind,
-        })
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open(path: &Path, kind: ArtifactKind) -> Result<Self> {
+        Ok(Self::new(trusted_directory(path, None)?, kind))
     }
 
     pub(crate) fn read(&self, key: &str, limit: u64) -> Result<Vec<u8>> {
         let mut file = private_file(&self.directory, &self.kind.filename(key)?)?;
-        let limit = limit.min(DATA_CACHE_BYTES);
+        let limit = limit.min(CACHE_BYTES);
         let checksum = self.kind.checksum.expected(key, &mut file)?;
         let mut bytes = Vec::new();
         file.take(limit + 1).read_to_end(&mut bytes)?;
@@ -116,10 +156,10 @@ impl ArtifactStore {
         let digest = Sha256::digest(bytes);
         let prefix = self.kind.checksum.prefix(key, &digest)?;
         ensure!(
-            (bytes.len() + prefix.len()) as u64 <= DATA_CACHE_BYTES,
+            (bytes.len() + prefix.len()) as u64 <= CACHE_BYTES,
             "cache entry too large"
         );
-        let staged = staging_name(&name)?;
+        let staged = staging_name(&name, ".tmp")?;
         stage(&self.directory, &staged, &[prefix, bytes])?;
         let published = (|| {
             let _lock = self.publication_lock()?;
@@ -138,52 +178,84 @@ impl ArtifactStore {
     // published entry and leave the cache over budget.
     fn publication_lock(&self) -> Result<File> {
         let name = format!("{}-publication.lock", self.kind.namespace());
-        let lock = open_at(&self.directory, &name, libc::O_RDONLY | libc::O_CREAT)?;
-        loop {
-            if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } == 0 {
-                return Ok(lock);
-            }
-            let error = std::io::Error::last_os_error();
-            if error.kind() != std::io::ErrorKind::Interrupted {
-                return Err(error.into());
-            }
-        }
+        lock(&self.directory, &name)
     }
 
     fn evict(&self) {
         let directory = &self.directory;
         let mut entries = Vec::new();
-        let mut size = 0u64;
         for name in names(directory) {
             if self.kind.owns(&name) {
-                if let Ok(metadata) =
-                    private_file(directory, &name).and_then(|file| Ok(file.metadata()?))
-                {
-                    size = size.saturating_add(metadata.len());
-                    entries.push((metadata.modified().ok(), name, metadata.len()));
+                if let Ok(stat) = entry_stat(directory, &name) {
+                    entries.push(Eviction { stat, entry: name });
                 }
-            } else if staged_target(&name).is_some_and(|target| self.kind.owns(target))
-                && abandoned(directory, &name)
-            {
-                unlink(directory, &name);
+            } else if staged_target(&name, ".tmp").is_some_and(|target| self.kind.owns(target)) {
+                remove_abandoned(directory, &name);
             }
         }
-        entries.sort_unstable();
-        for (_, name, bytes) in entries {
-            if size <= DATA_CACHE_BYTES {
-                break;
-            }
-            if unlink(directory, &name) {
-                size = size.saturating_sub(bytes);
-            }
+        trim(entries, |name| unlink(directory, &name));
+    }
+}
+
+pub(super) fn lock(directory: &File, name: &str) -> Result<File> {
+    let file = open_at(directory, name, libc::O_RDONLY | libc::O_CREAT)?;
+    while unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        let error = std::io::Error::last_os_error();
+        if error.kind() != std::io::ErrorKind::Interrupted {
+            return Err(error.into());
+        }
+    }
+    Ok(file)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct EntryStat {
+    modified: Option<SystemTime>,
+    bytes: u64,
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Eviction<T> {
+    pub stat: EntryStat,
+    pub entry: T,
+}
+
+pub(super) fn entry_stat(directory: &File, name: &str) -> Result<EntryStat> {
+    let metadata = private_file(directory, name)?.metadata()?;
+    Ok(EntryStat {
+        modified: metadata.modified().ok(),
+        bytes: metadata.len(),
+    })
+}
+
+pub(super) fn trim<T: Ord>(mut entries: Vec<Eviction<T>>, mut remove: impl FnMut(T) -> bool) {
+    let mut size = entries
+        .iter()
+        .fold(0u64, |size, entry| size.saturating_add(entry.stat.bytes));
+    if size <= CACHE_BYTES {
+        return;
+    }
+    entries.sort_unstable();
+    for Eviction { stat, entry } in entries {
+        if remove(entry) {
+            size = size.saturating_sub(stat.bytes);
+        }
+        if size <= CACHE_BYTES {
+            break;
         }
     }
 }
 
-pub(super) fn staged_target(name: &str) -> Option<&str> {
+pub(super) fn remove_abandoned(directory: &File, name: &str) {
+    if abandoned(directory, name) {
+        unlink(directory, name);
+    }
+}
+
+pub(super) fn staged_target<'a>(name: &'a str, suffix: &str) -> Option<&'a str> {
     let mut parts = name
         .strip_prefix('.')?
-        .strip_suffix(".tmp")?
+        .strip_suffix(suffix)?
         .rsplitn(3, '.');
     let time = parts.next()?;
     let pid = parts.next()?;
@@ -193,12 +265,12 @@ pub(super) fn staged_target(name: &str) -> Option<&str> {
         .then_some(target)
 }
 
-pub(super) fn staging_name(target: &str) -> Result<String> {
+pub(super) fn staging_name(target: &str, suffix: &str) -> Result<String> {
     let time = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-    Ok(format!(".{target}.{}.{time}.tmp", std::process::id()))
+    Ok(format!(".{target}.{}.{time}{suffix}", std::process::id()))
 }
 
-pub(crate) fn per_user_directory(namespace: &str) -> Option<PathBuf> {
+fn per_user_directory(namespace: &str) -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .or_else(|| {
@@ -336,7 +408,7 @@ pub(super) fn names(directory: &File) -> Vec<String> {
 
 const ABANDONED_STAGING: std::time::Duration = std::time::Duration::from_secs(3600);
 
-pub(super) fn abandoned(directory: &File, name: &str) -> bool {
+fn abandoned(directory: &File, name: &str) -> bool {
     private_file(directory, name)
         .and_then(|file| Ok(file.metadata()?.modified()?))
         .ok()
@@ -368,7 +440,7 @@ mod tests {
             let staged = loop {
                 if names(&store.directory)
                     .iter()
-                    .any(|name| staged_target(name).is_some())
+                    .any(|name| staged_target(name, ".tmp").is_some())
                 {
                     break true;
                 }

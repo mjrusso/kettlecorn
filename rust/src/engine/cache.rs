@@ -1,48 +1,19 @@
+use super::store::CacheLocation;
 use crate::unix::open_at;
 use anyhow::Result;
 use sha2::{Digest, Sha256};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::hash::{Hash, Hasher};
 use std::io::{Read, Seek, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 use wasmtime::Engine;
 use wasmtime::component::Component;
 
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
 
-#[derive(Clone, Debug)]
-pub enum CompilationCache {
-    Disabled,
-    Directory(PathBuf),
-}
-
-impl Default for CompilationCache {
-    fn default() -> Self {
-        Self::per_user("components")
-    }
-}
-
-impl CompilationCache {
-    pub(crate) fn per_user(namespace: &str) -> Self {
-        let base = std::env::var_os("XDG_CACHE_HOME")
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME").map(|home| {
-                    if cfg!(target_os = "macos") {
-                        PathBuf::from(home).join("Library/Caches")
-                    } else {
-                        PathBuf::from(home).join(".cache")
-                    }
-                })
-            });
-        match base {
-            Some(base) => Self::Directory(base.join("kettlecorn").join(namespace)),
-            None => Self::Disabled,
-        }
-    }
-
+impl CacheLocation {
     pub(crate) fn compile(
         &self,
         engine: &Engine,
@@ -50,10 +21,7 @@ impl CompilationCache {
         guest_root: Option<&Path>,
     ) -> Result<Component> {
         let mut source = File::open(source)?;
-        let directory = match self {
-            Self::Directory(path) => trusted_directory(path, guest_root).ok(),
-            Self::Disabled => None,
-        };
+        let directory = self.open_directory("components", guest_root).ok().flatten();
         let Some(directory) = directory else {
             return Ok(Component::new(engine, read(&mut source)?)?);
         };
@@ -96,36 +64,6 @@ fn digest(file: &mut File) -> Result<String> {
     let mut hasher = Sha256::new();
     std::io::copy(file, &mut hasher)?;
     Ok(format!("{:x}", hasher.finalize()))
-}
-
-fn trusted_directory(path: &Path, guest_root: Option<&Path>) -> Result<File> {
-    let guest_root = guest_root.map(Path::canonicalize).transpose()?;
-    if let Some(root) = &guest_root {
-        let ancestor = path
-            .ancestors()
-            .find(|path| path.exists())
-            .ok_or_else(|| anyhow::anyhow!("cache has no existing parent"))?;
-        anyhow::ensure!(
-            !ancestor.canonicalize()?.starts_with(root),
-            "cache is guest-writable"
-        );
-    }
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path)?;
-    if let Some(root) = &guest_root {
-        anyhow::ensure!(
-            !path.canonicalize()?.starts_with(root),
-            "cache is guest-writable"
-        );
-    }
-    let directory = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(path)?;
-    check_private(&directory.metadata()?)?;
-    Ok(directory)
 }
 
 fn check_private(metadata: &fs::Metadata) -> Result<()> {
@@ -424,6 +362,8 @@ fn unlink(directory: &File, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::store::trusted_directory;
+    use std::path::PathBuf;
     use std::os::unix::fs::PermissionsExt;
 
     fn fixture() -> (tempfile::TempDir, Engine, PathBuf, PathBuf) {
@@ -439,7 +379,7 @@ mod tests {
     fn corrupt_and_incompatible_entries_are_recompiled() {
         let (base, engine, source, root) = fixture();
         let directory = base.path().join("cache");
-        let cache = CompilationCache::Directory(directory.clone());
+        let cache = CacheLocation::Directory(directory.clone());
         cache.compile(&engine, &source, Some(&root)).unwrap();
         let [key] = &keys(&directory)[..] else {
             panic!("expected one entry");
@@ -472,23 +412,23 @@ mod tests {
             let directory = base.path().join(format!("cache-{mode}"));
             fs::create_dir(&directory).unwrap();
             fs::set_permissions(&directory, fs::Permissions::from_mode(mode)).unwrap();
-            CompilationCache::Directory(directory.clone())
+            CacheLocation::Directory(directory.clone())
                 .compile(&engine, &source, Some(&root))
                 .unwrap();
             assert_eq!(fs::metadata(&directory).unwrap().mode() & 0o777, mode);
             assert_eq!(fs::read_dir(&directory).unwrap().count(), 0);
         }
         let inside = root.join("cache");
-        CompilationCache::Directory(inside.clone())
+        CacheLocation::Directory(inside.clone())
             .compile(&engine, &source, Some(&root))
             .unwrap();
         assert!(!inside.exists());
-        CompilationCache::Directory(PathBuf::from("/"))
+        CacheLocation::Directory(PathBuf::from("/"))
             .compile(&engine, &source, Some(&root))
             .unwrap();
         let link = base.path().join("link");
         std::os::unix::fs::symlink(&root, &link).unwrap();
-        CompilationCache::Directory(link.join("cache"))
+        CacheLocation::Directory(link.join("cache"))
             .compile(&engine, &source, Some(&root))
             .unwrap();
         assert!(!inside.exists());
@@ -632,7 +572,7 @@ mod tests {
         let directory = base.path().join("cache");
         std::thread::scope(|scope| {
             for _ in 0..8 {
-                let cache = CompilationCache::Directory(directory.clone());
+                let cache = CacheLocation::Directory(directory.clone());
                 let engine = &engine;
                 let source = &source;
                 let root = &root;

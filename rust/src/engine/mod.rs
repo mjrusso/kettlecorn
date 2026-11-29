@@ -12,8 +12,8 @@ pub(crate) mod runtime_applications;
 pub(crate) mod streams;
 mod usage;
 
-pub(crate) use cache::CompilationCache;
-pub(crate) use store::{ArtifactKind, ArtifactStore, per_user_directory};
+pub use store::CacheLocation;
+pub(crate) use store::{ArtifactKind, ArtifactStore};
 mod store;
 
 /// Whether the environment names a proxy for the HTTP grant.
@@ -159,7 +159,7 @@ impl Runtime {
         &self,
         http: bool,
         fuel: bool,
-        cache: &CompilationCache,
+        cache: &CacheLocation,
         guest_root: Option<&Path>,
     ) -> Result<Arc<Compiled>> {
         #[cfg(not(feature = "http"))]
@@ -408,7 +408,7 @@ mod tests {
         let root = base.path().join("root");
         fs::create_dir(&root).unwrap();
         let mut options = GuestOptions::new(root);
-        options.cache = CompilationCache::Directory(base.path().join("cache"));
+        options.cache = CacheLocation::Directory(base.path().join("cache"));
         (base, Runtime::load(directory).unwrap(), options)
     }
 

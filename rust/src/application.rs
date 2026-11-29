@@ -138,18 +138,7 @@ pub struct CompileOptions {
     pub cache: ApplicationCache,
 }
 
-/// Where the compiler stores successful application artifacts.
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum ApplicationCache {
-    /// Use the per-user Kettlecorn cache.
-    #[default]
-    PerUser,
-    Disabled,
-    /// Use a private directory owned by the current user.
-    Directory(PathBuf),
-}
+pub use crate::engine::CacheLocation as ApplicationCache;
 
 impl ApplicationCache {
     fn applications(&self) -> Result<Option<ArtifactStore>, Error> {
@@ -161,15 +150,8 @@ impl ApplicationCache {
     }
 
     fn open(&self, kind: ArtifactKind) -> Result<Option<ArtifactStore>, Error> {
-        match self {
-            Self::PerUser => Ok(crate::engine::per_user_directory(kind.namespace())
-                .and_then(|path| ArtifactStore::open(&path, kind).ok())),
-            Self::Disabled => Ok(None),
-            Self::Directory(path) => ArtifactStore::open(path, kind)
-                .with_context(|| format!("open {} cache at {}", kind.namespace(), path.display()))
-                .map(Some)
-                .map_err(Error::InvalidOptions),
-        }
+        self.open_directory(kind.namespace(), None)
+            .map(|directory| directory.map(|directory| ArtifactStore::new(directory, kind)))
     }
 }
 

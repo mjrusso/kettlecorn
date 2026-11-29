@@ -1,7 +1,7 @@
 use super::runtime_applications::{Compatibility, RuntimeApplications};
 use super::{
-    CompilationCache, NetworkAccess, Preparation, RootOptions, Usage, WASMTIME_VERSION,
-    WritableDirs, root,
+    CacheLocation, NetworkAccess, Preparation, RootOptions, Usage, WASMTIME_VERSION, WritableDirs,
+    root,
 };
 use crate::Error;
 use anyhow::{Context, Result, bail, ensure};
@@ -91,7 +91,7 @@ pub(crate) struct GuestOptions {
     pub code_paths: Vec<String>,
     pub emulator_flags: Vec<String>,
     /// Persistent cache used by `Runtime::prepare`, never by execution.
-    pub cache: CompilationCache,
+    pub cache: CacheLocation,
     /// Permit synchronous filesystem operations. Keep false when polling on a
     /// UI thread or when cancellation must interrupt pending filesystem I/O.
     pub blocking_filesystem: bool,
@@ -117,7 +117,7 @@ impl GuestOptions {
             preload: Preload::Off,
             code_paths: Vec::new(),
             emulator_flags: Vec::new(),
-            cache: CompilationCache::default(),
+            cache: CacheLocation::default(),
             blocking_filesystem: false,
             usage: Arc::default(),
         }

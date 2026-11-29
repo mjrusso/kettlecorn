@@ -3,9 +3,8 @@ mod fd;
 mod terminal;
 
 use crate::engine::{
-    Cancellation, CompilationCache, ExecutionOutcome, Filesystem, GuestOptions, Mode,
-    NetworkAccess, NetworkRules, Preload, RootOptions, Runtime, Usage, WASMTIME_VERSION,
-    streams::Streams,
+    CacheLocation, Cancellation, ExecutionOutcome, Filesystem, GuestOptions, Mode, NetworkAccess,
+    NetworkRules, Preload, RootOptions, Runtime, Usage, WASMTIME_VERSION, streams::Streams,
 };
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -277,9 +276,9 @@ async fn execute(args: Args, usage: Arc<Usage>) -> Result<ExecutionOutcome> {
     options.emulator_flags = args.emulator_flags;
     options.blocking_filesystem = options.max_lifetime.is_none();
     if args.no_cache {
-        options.cache = CompilationCache::Disabled;
+        options.cache = CacheLocation::Disabled;
     } else if let Some(directory) = args.cache_dir {
-        options.cache = CompilationCache::Directory(directory);
+        options.cache = CacheLocation::Directory(directory);
     }
     runtime.validate(&options)?;
     let terminal = if !args.framed {
