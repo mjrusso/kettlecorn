@@ -121,6 +121,15 @@ stdenvNoCC.mkDerivation {
       printf '%s\n' -pa "/lib/$(basename "$dir")/ebin" >> $out/launch/init-args
     done
     for dir in ${guestDeps}/*/; do basename "$dir"; done > $out/launch/libraries
+    cp $out/launch/libraries $out/root/runtime-libraries
+
+    (
+      cd "$out"
+      tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --dereference --hard-dereference \
+        -cf - manifest.json launch root tools beam.wasm beam-http.wasm \
+        | sha256sum | cut -d ' ' -f 1
+    ) > "$TMPDIR/application-digest"
+    mv "$TMPDIR/application-digest" "$out/launch/application-digest"
 
     ${lib.concatStrings (lib.mapAttrsToList (name: srcs: ''
       mkdir -p $out/licenses/${name}
