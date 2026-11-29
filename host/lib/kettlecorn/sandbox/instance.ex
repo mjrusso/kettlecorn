@@ -125,9 +125,8 @@ defmodule Kettlecorn.Sandbox.Instance do
   end
 
   defp filesystem_args(:read_write), do: []
-  defp filesystem_args(:read_only), do: ["--read-only"]
 
-  defp filesystem_args(writable_dirs: dirs),
+  defp filesystem_args({:read_only, dirs}),
     do: ["--read-only" | Enum.flat_map(dirs, &["--writable-dir", &1])]
 
   # The launcher parses and checks the rules.

@@ -12,8 +12,10 @@ defmodule Kettlecorn.Sandbox do
                     max_memory: [
                       type: :pos_integer,
                       default: 512 * 1024 * 1024,
-                      doc:
-                        "Linear memory cap in bytes. Allocations that exceed it fail and can terminate the VM."
+                      doc: """
+                      Linear memory cap in bytes. Allocations that exceed it fail and can
+                      terminate the VM.
+                      """
                     ],
                     max_lifetime: [
                       type: {:or, [:pos_integer, {:in, [:infinity]}]},
@@ -32,13 +34,8 @@ defmodule Kettlecorn.Sandbox do
                       """
                     ],
                     filesystem: [
-                      type:
-                        {:or,
-                         [
-                           {:in, [:read_write, :read_only]},
-                           {:keyword_list,
-                            writable_dirs: [type: {:list, :string}, required: true]}
-                         ]},
+                      type: {:custom, __MODULE__, :filesystem, []},
+                      type_doc: "`:read_write`, `:read_only`, or `[writable_dirs: paths]`",
                       default: :read_write,
                       doc: """
                       Guest access to the private root mounted at `/`. Use `:read_only` for
@@ -214,7 +211,7 @@ defmodule Kettlecorn.Sandbox do
           max_memory: pos_integer(),
           max_lifetime: pos_integer() | :infinity,
           max_fuel: pos_integer() | :infinity,
-          filesystem: :read_write | :read_only | [writable_dirs: [String.t()]],
+          filesystem: :read_write | {:read_only, [String.t()]},
           network: grant(),
           http: grant(),
           cacerts: [:public_key.der_encoded()],
@@ -258,6 +255,19 @@ defmodule Kettlecorn.Sandbox do
       }
     )
   end
+
+  @doc false
+  def filesystem(:read_write), do: {:ok, :read_write}
+  def filesystem(:read_only), do: {:ok, {:read_only, []}}
+
+  def filesystem(writable_dirs: dirs) when is_list(dirs) do
+    if Enum.all?(dirs, &is_binary/1),
+      do: {:ok, {:read_only, dirs}},
+      else: {:error, "writable_dirs must contain paths as strings"}
+  end
+
+  def filesystem(_value),
+    do: {:error, "expected :read_write, :read_only, or [writable_dirs: paths]"}
 
   defp cacerts(:host) do
     for {:cert, der, _decoded} <- :public_key.cacerts_get(), do: der
