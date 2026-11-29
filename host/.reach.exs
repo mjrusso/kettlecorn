@@ -13,8 +13,9 @@ all = ["Kettlecorn", "Kettlecorn.*", "Mix.Tasks.Kettlecorn.*"]
       {all, [":erlang.binary_to_term"]},
       # Only Kettlecorn.VM opens the launcher port.
       {all, ["Port.open", ":erlang.open_port"], except: ["Kettlecorn.VM"]},
-      # Dir copies assets and removes instance directories; Runtime populates
-      # roots; the Mix run task owns CLI stdio and lifetime.
+      # Dir.copy_tree!/2 copies trees and Dir.remove_tree/1 deletes them.
+      # Runtime invokes launcher tools and root preparation. The Mix run task
+      # runs the CLI with inherited stdio.
       {all, ["System.cmd", "System.shell", ":os.cmd"],
        except: ["Kettlecorn.Dir", "Kettlecorn.Runtime", "Mix.Tasks.Kettlecorn.Run"]},
       # Strings from the guest never become atoms. Only Kettlecorn.Cook,
@@ -28,6 +29,7 @@ all = ["Kettlecorn", "Kettlecorn.*", "Mix.Tasks.Kettlecorn.*"]
       # The decoders of guest output do no I/O.
       {"Kettlecorn.ETF", [:pure, :exception, :unknown]},
       {"Kettlecorn.Protocol", [:pure, :exception, :unknown]},
+      {"Kettlecorn.Runtime.Report", [:pure, :exception, :unknown]},
       {"Kettlecorn.Source.Report", [:pure, :exception, :unknown]}
     ]
   ]

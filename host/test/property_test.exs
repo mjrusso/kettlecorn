@@ -424,7 +424,7 @@ defmodule Kettlecorn.PropertyTest do
             target <- binary(),
             request <- plain_term()
           ) do
-      prepared = Protocol.prepare_call(target, request, timeout)
+      prepared = Protocol.call_frame!(target, request, timeout)
       frame = Protocol.send_frame(id, prepared) |> IO.iodata_to_binary()
 
       assert <<16, ^id::32, 2, size::32, proxy::binary-size(size), payload::binary>> = frame

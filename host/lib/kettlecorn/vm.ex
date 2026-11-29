@@ -171,6 +171,12 @@ defmodule Kettlecorn.VM do
     fatal: nil
   ]
 
+  def call_guest(vm, frame, timeout) do
+    GenServer.call(vm, {:request, :call, nil, frame, timeout}, :infinity)
+  catch
+    :exit, reason -> {:error, {:vm_down, reason}}
+  end
+
   @impl true
   def init(opts) do
     Process.flag(:trap_exit, true)
@@ -330,6 +336,8 @@ defmodule Kettlecorn.VM do
         {:reply, {:error, :request_queue_full}, state}
     end
   end
+
+  def handle_call(:runtime, _from, state), do: {:reply, state.instance.sandbox.runtime, state}
 
   def handle_call(:stats_source, _from, state) do
     os_pid =

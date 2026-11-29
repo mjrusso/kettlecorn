@@ -3,7 +3,8 @@ defmodule Kettlecorn.VM.Termination do
 
   alias Kettlecorn.Sandbox.Instance
 
-  @type outcome :: {:exited, integer()} | :cancelled | :timeout | :out_of_fuel | :failed
+  @type outcome ::
+          {:exited, integer()} | :cancelled | :timeout | :out_of_fuel | :failed
   @type t :: %{outcome: outcome() | nil, stats: Kettlecorn.stats() | nil}
 
   @spec read(Instance.t()) :: t()

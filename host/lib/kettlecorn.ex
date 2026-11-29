@@ -219,7 +219,9 @@ defmodule Kettlecorn do
          "max_reductions" => opts[:max_reductions]
        }}
 
-    case guest_call(vm, "kettlecorn_evaluator", request, timeouts) do
+    frame = Protocol.call_frame!("kettlecorn_evaluator", request, timeouts.proxy)
+
+    case VM.call_guest(vm, frame, timeouts.host) do
       {:ok, {:ok, result}} -> {:ok, result}
       {:ok, {:error, error}} -> {:error, error}
       {:ok, other} -> {:error, {:bad_reply, other}}
@@ -241,14 +243,9 @@ defmodule Kettlecorn do
   """
   @spec call(vm(), atom() | String.t(), term(), timeout()) :: {:ok, term()} | {:error, term()}
   def call(vm, target, request, timeout \\ 5_000) do
-    guest_call(vm, name!(target), request, Timeout.request(timeout!(timeout)))
-  end
-
-  defp guest_call(vm, target, request, timeouts) do
-    prepared = Protocol.prepare_call(target, request, timeouts.proxy)
-    GenServer.call(vm, {:request, :call, nil, prepared, timeouts.host}, :infinity)
-  catch
-    :exit, reason -> {:error, {:vm_down, reason}}
+    timeouts = Timeout.request(timeout!(timeout))
+    frame = Protocol.call_frame!(name!(target), request, timeouts.proxy)
+    VM.call_guest(vm, frame, timeouts.host)
   end
 
   @doc """
@@ -469,10 +466,12 @@ defmodule Kettlecorn do
     opts = Options.validate!(opts, @reload_schema)
 
     with {:ok, request} <- Reload.request(bundle, opts) do
-      vm
-      |> guest_call("kettlecorn_reloader", request, Timeout.request(opts[:timeout]))
-      |> Protocol.decode_reload()
+      timeouts = Timeout.request(opts[:timeout])
+      frame = Protocol.call_frame!("kettlecorn_reloader", request, timeouts.proxy)
+      vm |> VM.call_guest(frame, timeouts.host) |> Protocol.decode_reload()
     end
+  catch
+    :exit, reason -> {:error, {:vm_down, reason}}
   end
 
   @doc "Stops the VM and its launcher process."

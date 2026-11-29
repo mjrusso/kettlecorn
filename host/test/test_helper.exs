@@ -73,6 +73,8 @@ defmodule TestRuntime do
 
     File.write!(Path.join(dir, "launch/module"), "beam.wasm\n")
     File.write!(Path.join(dir, "launch/http-module"), "beam-http.wasm\n")
+    File.write!(Path.join(dir, "launch/libraries"), "")
+    File.write!(Path.join(dir, "launch/application-digest"), String.duplicate("0", 64))
     dir
   end
 end

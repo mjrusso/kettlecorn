@@ -35,7 +35,11 @@ defmodule Kettlecorn.VM.HostCalls do
   # Kettlecorn.reply/3, for owners. Encoding in the caller keeps an
   # oversized reply from stopping the VM.
   def send_reply(vm, reply_to, result),
-    do: GenServer.cast(vm, {:host_reply, reply_to, Protocol.prepare_reply(reply_to, result)})
+    do:
+      GenServer.cast(
+        vm,
+        {:host_reply, reply_to, Protocol.reply_frame!(reply_to, result)}
+      )
 
   def send_handler_reply({vm, id, token}, result),
     do: GenServer.cast(vm, {:host_calls, {:reply, id, prepare(token, result, nil)}})
@@ -54,9 +58,14 @@ defmodule Kettlecorn.VM.HostCalls do
       end
 
     case Protocol.encode_reply(token, result) do
-      {:ok, frame} -> frame
-      {:error, :function} -> Protocol.prepare_reply(token, invalid(result, name))
-      {:error, :too_large} -> Protocol.prepare_reply(token, {:error, "host reply too large"})
+      {:ok, frame} ->
+        frame
+
+      {:error, :function} ->
+        Protocol.reply_frame!(token, invalid(result, name))
+
+      {:error, :too_large} ->
+        Protocol.reply_frame!(token, {:error, "host reply too large"})
     end
   end
 

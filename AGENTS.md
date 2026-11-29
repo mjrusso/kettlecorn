@@ -65,14 +65,13 @@ HTML links. Run it after documentation changes.
 `host/.reach.exs` encodes invariants below as call rules: nothing calls
 `binary_to_term`, only `Kettlecorn.VM` opens ports, only `Dir`, `Runtime`, and
 `Mix.Tasks.Kettlecorn.Run` run external commands, only `Cook` turns strings
-into atoms, and the decoders of guest output (`Kettlecorn.ETF`,
-`Kettlecorn.Protocol`) do no I/O. A new caller
+into atoms, and the guest and launcher
+decoders listed in `host/.reach.exs` do no I/O. A new caller
 of one of these changes an invariant: update the rule and its comment with it.
 
-`host/test/property_test.exs` (StreamData) checks the parsers of guest
-output: they decode what OTP encodes, and never raise or create atoms on
-anything else. Extend it when changing `Kettlecorn.ETF` or
-`Kettlecorn.Protocol`.
+`host/test/property_test.exs` checks ETF and frame decoding and exercises
+launcher report parsers with StreamData. Extend those properties when changing
+the decoders. They must handle malformed input without raising or creating atoms.
 
 `just bench` runs the benchmarks (`host/bench/startup.exs`: VM start, cold
 and warm; `host/bench/workloads.exs`: round trips and programs, guest
@@ -90,11 +89,13 @@ runs `just lint typecheck docs`, `just test-rust-examples`, and
 
 ## Invariants
 
-- The guest is untrusted. The host decodes everything the guest sends with
+- The guest is untrusted. The host decodes guest ETF payloads with
   `Kettlecorn.ETF` (no new atoms, no funs, no structs of host modules), never
   with `binary_to_term/1`, and treats it as data. Structs whose module atom
   exists on the host arrive as `Kettlecorn.Struct`; unknown module atoms stay
-  in ordinary maps as `{:unknown_atom, name}`.
+  in ordinary maps as `{:unknown_atom, name}`. Application commands also
+  return launcher JSON reports that may contain guest data. Parse those reports
+  as data without creating atoms.
 - The guest decodes host payloads with `ERL_NIF_BIN2TERM_SAFE`: no new atoms.
 - VMs started by users have network and HTTP grants off by default
   (`network: true`, `http: true`, `--network`, `--http` opt in). `beam.wasm` doesn't

@@ -11,7 +11,7 @@ defmodule Kettlecorn.VMTest do
     from = {caller, make_ref()}
 
     request =
-      {:request, :call, nil, Protocol.prepare_call("missing", "request", :infinity), :infinity}
+      {:request, :call, nil, Protocol.call_frame!("missing", "request", :infinity), :infinity}
 
     assert {:noreply, state} = VM.handle_call(request, from, %VM{port: self()})
     assert_receive {_, {:command, _frame}}
@@ -111,7 +111,7 @@ defmodule Kettlecorn.VMTest do
   defp request(kind, timeout \\ :infinity) do
     prepared =
       if kind == :call,
-        do: Protocol.prepare_call("missing", "request", timeout),
+        do: Protocol.call_frame!("missing", "request", timeout),
         else: Protocol.prepare("missing", "request")
 
     {:request, kind, nil, prepared, timeout}

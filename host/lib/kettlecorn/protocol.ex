@@ -174,11 +174,15 @@ defmodule Kettlecorn.Protocol do
 
   def prepare(target, payload) do
     {kind, name} = encode_target(target)
-    prepare(kind, name, payload)
+    encode_payload(kind, name, payload) |> frame!()
   end
 
   defp prepare(kind, name, payload) do
-    case encode_payload(kind, name, payload) do
+    frame!(encode_payload(kind, name, payload))
+  end
+
+  defp frame!(result) do
+    case result do
       {:ok, frame} ->
         frame
 
@@ -191,40 +195,40 @@ defmodule Kettlecorn.Protocol do
   end
 
   defp encode_payload(kind, name, payload) do
-    if contains_fun?(payload) do
-      {:error, :function}
-    else
-      etf = :erlang.term_to_binary(payload)
+    if contains_fun?(payload),
+      do: {:error, :function},
+      else: encoded_frame(kind, name, :erlang.term_to_binary(payload))
+  end
 
-      if 10 + byte_size(name) + byte_size(etf) <= @max_input,
-        do: {:ok, {kind, name, etf}},
-        else: {:error, :too_large}
-    end
+  defp encoded_frame(kind, name, etf) do
+    if 10 + byte_size(name) + byte_size(etf) <= @max_input,
+      do: {:ok, {kind, name, etf}},
+      else: {:error, :too_large}
   end
 
   def send_frame(id, {kind, name, etf}),
     do: [<<@send, id::32, kind, byte_size(name)::32>>, name, etf]
 
-  def prepare_call(target, request, proxy_timeout) do
-    prepare(@target_proxy, @proxy, %{
+  def call_frame!(target, request, proxy_timeout) do
+    encode_payload(@target_proxy, @proxy, %{
       "kind" => "call",
       "target" => target,
       "request" => request,
       "proxy_timeout_ms" => proxy_timeout
     })
+    |> frame!()
   end
 
   def prepare_cast(target, request),
     do:
       prepare(@target_proxy, @proxy, %{"kind" => "cast", "target" => target, "request" => request})
 
-  def prepare_reply(reply_to, result) when is_binary(reply_to),
-    do: prepare(@target_pid, reply_to, result)
-
-  def prepare_reply(_reply_to, _result), do: raise(ArgumentError, "reply_to must be a binary")
+  def reply_frame!(reply_to, result), do: frame!(encode_reply(reply_to, result))
 
   def encode_reply(reply_to, result) when is_binary(reply_to),
     do: encode_payload(@target_pid, reply_to, result)
+
+  def encode_reply(_reply_to, _result), do: raise(ArgumentError, "reply_to must be a binary")
 
   # The guest's safe decoder accepts export funs of its own modules, which would
   # let host data carry a callable such as &Code.eval_string/1.
