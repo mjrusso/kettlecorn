@@ -304,11 +304,10 @@ replaced by bundles; the others are core. Compiled modules may not share a name
 with any runtime module, and input bundles may not contain a core application
 or a core module.
 
-Successful compilation publishes a temporary bundle compatible with
-`VmOptions::app_dir`. The application artifact cache uses the component
-cache's private-directory checks, digest validation, publication, and
-eviction rules in a separate cache directory. Cache hits materialize
-bundles without starting the compiler. Bundle composition generates an
+Compilation returns a temporary bundle for `VmOptions::app_dir`. The
+application cache uses the same private-directory checks as the component
+cache. Each entry stores the bundle files and reports in a checksummed
+binary format. A cache hit skips the compiler. Composition generates an
 entry application and leaves dependency startup to `Kettlecorn.Boot`.
 
 `Kettlecorn.Source` reaches the same code through the launcher's `compile`
@@ -327,9 +326,9 @@ It strips each file with `:beam_lib.strip/1`, checks it with
 `beam_disasm`, so the report uses the runtime's own OTP release to decode
 literals and instructions. The reader rejects missing line tables, filenames
 that differ from module names, duplicate chunks, and surviving attributes.
-Rust checks that the report and the stripped files
-name exactly the staged files, bounds their size, and publishes the stripped
-files in place of the compiler's. The reader inspects the `.beam` files in
+Rust bounds the output size and verifies that the report and the stripped
+files cover exactly the staged files. When compilation requests call reports,
+Rust publishes the stripped files in place of the originals. The reader inspects the `.beam` files in
 each bundled application's `ebin/`, including dependencies. `Runtime::compile` and
 `Runtime::compile_project` finish their bundles the same way
 (`application/artifact.rs`). Rust validates the bundle against the runtime,
@@ -354,10 +353,9 @@ under its application name. The job adds the runtime's Mix from
 `/tools/mix` to its code path. Keeping Mix outside the runtime root avoids
 copying it into other guests.
 
-With `reuse_package_builds`, a cache miss runs the compiler in `packages`
-mode with the project files outside `lib/` and `src/`. It writes each
-dependency build directory. Rust caches the builds after the finished
-bundle passes its checks, using those input files and the runtime as the key.
+With `reuse_package_builds`, a dependency-build cache miss runs the compiler
+in `packages` mode with `lib/` and `src/` excluded. Rust caches the resulting
+dependency builds using the staged project files and runtime as the key.
 
 The full project build copies saved dependency builds to
 `Mix.Project.build_path()` after evaluating `mix.exs`, then runs Mix

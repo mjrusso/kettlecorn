@@ -286,6 +286,13 @@ The [bundle layout](#bundle-layout-and-configuration) applies to both cooked
 and source-compiled applications. Combined configurations are applied in
 input order, with later values taking precedence.
 
+The default application and package caches are under
+`$XDG_CACHE_HOME/kettlecorn/applications` and
+`$XDG_CACHE_HOME/kettlecorn/packages`. Without `XDG_CACHE_HOME`, the base is
+`~/.cache` on Linux or `~/Library/Caches` on macOS. After publishing an
+entry, the launcher evicts older entries of that cache type to try to bring
+it back to 256 MiB.
+
 Kettlecorn caches compiled files and warnings in a private per-user
 directory. It reuses them when the source files, dependencies, compiler
 settings, and runtime match a previous build. Set `:cache` to a private
@@ -416,10 +423,10 @@ including `mix.lock`. Enable `:reuse_package_builds`
 without those directories and configure dependencies the same way.
 `cache: false` disables reuse.
 
-On a dependency cache miss, a guest builds the packages with only the files
-outside `lib/` and `src/`. The dependency cache key uses those same files
-and the runtime. If that build fails, the full project build compiles the
-dependencies without populating the dependency cache.
+On a dependency cache miss, the package build uses only the project files
+outside `lib/` and `src/`. Those files and the runtime also determine
+the cache key. If the package compiler rejects the build, stops early, or
+exceeds the output limit, the full project build compiles the dependencies.
 
 ## Running the cooked application
 

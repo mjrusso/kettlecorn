@@ -111,8 +111,7 @@ Call `vm.stats()` to read counters while the VM is running.
 
 `Runtime::compile` uses the runtime's Elixir and Erlang compilers in a
 disposable VM. Supply source files and any precompiled dependency bundles.
-Compiler diagnostics come back separately from errors starting or running
-the compiler VM.
+A rejected build returns `Error::Compile` with its diagnostics.
 
 The compilation examples use the runtime from the [quickstart](#quickstart).
 
