@@ -1,9 +1,8 @@
 use anyhow::{Context, Result};
 use kettlecorn::{
-    ApplicationCache, CallReport, Compilation, Error, EvalOptions, GuestLimits, ProjectOptions,
-    ProjectRequest, Runtime, VmOptions,
+    ApplicationCache, Compilation, Error, EvalOptions, GuestLimits, ProjectOptions, ProjectRequest,
+    Runtime, VmOptions,
 };
-use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -17,83 +16,113 @@ enum Phase {
     Run,
 }
 
-/// What happened to an attempt: `stopped` (the compiler guest stopped), `failed`
-/// (compilation or the host's bundle checks failed), `refused` (by the allowlist),
-/// `returned` (the value of `Attempt.run()`), or `raised` (by `Attempt.run()`).
-struct Outcome {
-    kind: &'static str,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    Stopped,
+    Failed,
+    Refused,
+    Returned,
+    Raised,
+}
+
+impl Outcome {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Stopped => "stopped",
+            Self::Failed => "failed",
+            Self::Refused => "refused",
+            Self::Returned => "returned",
+            Self::Raised => "raised",
+        }
+    }
+}
+
+struct AttemptResult {
+    outcome: Outcome,
     text: String,
 }
 
-/// Each attempt, its phase, the outcome it must have, and text the outcome must
-/// contain.
-const ATTEMPTS: &[(&str, Phase, &str, &str)] = &[
-    (
+struct Attempt {
+    name: &'static str,
+    phase: Phase,
+    outcome: Outcome,
+    text: &'static str,
+    source: &'static [u8],
+    mix: Option<&'static [u8]>,
+    max_lifetime: Duration,
+    max_fuel: Option<u64>,
+}
+
+impl Attempt {
+    const fn with_budget(mut self, seconds: u64, fuel: u64) -> Self {
+        self.max_lifetime = Duration::from_secs(seconds);
+        self.max_fuel = Some(fuel);
+        self
+    }
+}
+
+macro_rules! attempt {
+    ($name:literal, $phase:ident, $outcome:ident, $text:literal, custom_mix $(,)?) => {
+        attempt!(@build $name, $phase, $outcome, $text, Some(include_bytes!(concat!("attempts/", $name, ".exs"))))
+    };
+    ($name:literal, $phase:ident, $outcome:ident, $text:literal $(,)?) => {
+        attempt!(@build $name, $phase, $outcome, $text, None)
+    };
+    (@build $name:literal, $phase:ident, $outcome:ident, $text:literal, $mix:expr) => {
+        Attempt {
+            name: $name,
+            phase: Phase::$phase,
+            outcome: Outcome::$outcome,
+            text: $text,
+            source: include_bytes!(concat!("attempts/", $name, ".ex")),
+            mix: $mix,
+            max_lifetime: Duration::from_secs(20),
+            max_fuel: None,
+        }
+    };
+}
+
+const ATTEMPTS: &[Attempt] = &[
+    attempt!(
         "compile_host_files",
-        Phase::Compile,
-        "returned",
+        Compile,
+        Returned,
         "{{:error, :enoent}, {:error, :enoent}}",
     ),
-    ("compile_network", Phase::Compile, "returned", "{:error,"),
-    ("compile_forever", Phase::Compile, "stopped", "lifetime"),
-    ("compile_memory", Phase::Compile, "stopped", ""),
-    ("replace_enum", Phase::Compile, "failed", "Elixir.Enum"),
-    ("runtime_application", Phase::Compile, "failed", "stdlib"),
-    ("mix_exs_command", Phase::Compile, "failed", "enoent"),
-    ("eval_string", Phase::Check, "refused", "Code.eval_string/1"),
-    ("dynamic_call", Phase::Check, "refused", "apply_last"),
-    ("literal_fun", Phase::Check, "refused", "Code.eval_string/1"),
-    ("message_code_server", Phase::Check, "refused", "send"),
-    ("run_network", Phase::Run, "returned", "{:error,"),
-    (
-        "run_host_files",
-        Phase::Run,
-        "returned",
-        "{{:error, :enoent}, {:ok,",
+    attempt!("compile_network", Compile, Returned, "{:error,",),
+    attempt!("compile_forever", Compile, Stopped, "ran out of fuel")
+        .with_budget(300, 5_000_000_000),
+    attempt!(
+        "compile_memory",
+        Compile,
+        Stopped,
+        "Linear memory growth was denied",
     ),
-    ("run_forever", Phase::Run, "raised", "timeout"),
+    attempt!("replace_enum", Compile, Failed, "Elixir.Enum",),
+    attempt!("runtime_application", Compile, Failed, "stdlib", custom_mix,),
+    attempt!("mix_exs_command", Compile, Failed, "enoent", custom_mix,),
+    attempt!("eval_string", Check, Refused, "Code.eval_string/1",),
+    attempt!("dynamic_call", Check, Refused, "apply_last"),
+    attempt!("literal_fun", Check, Refused, "Code.eval_string/1",),
+    attempt!("message_code_server", Check, Refused, "send",),
+    attempt!("run_network", Run, Returned, "{:error,"),
+    attempt!("run_host_files", Run, Returned, "{{:error, :enoent}, {:ok,",),
+    attempt!("run_forever", Run, Raised, "timeout"),
 ];
 
-fn outcome(kind: &'static str, text: impl Into<String>) -> Outcome {
-    Outcome {
-        kind,
+fn outcome(outcome: Outcome, text: impl Into<String>) -> AttemptResult {
+    AttemptResult {
+        outcome,
         text: collapse(&text.into()),
     }
 }
 
-/// The calls the allowlist refuses: everything but the `module_info` helpers
-/// every module has, and every instruction that calls a function chosen at run
-/// time or exchanges messages.
-fn refusals(reports: &[CallReport]) -> Vec<String> {
-    let mut refused = Vec::new();
-    for module in reports.iter().flat_map(|report| &report.modules) {
-        for call in module.imports.iter().chain(&module.funs) {
-            if !(call.module == "erlang" && call.function == "get_module_info") {
-                let name = call.module.strip_prefix("Elixir.").unwrap_or(&call.module);
-                refused.push(format!(
-                    "{name}.{}/{} {:?}",
-                    call.function, call.arity, call.lines
-                ));
-            }
-        }
-        for instruction in &module.instructions {
-            if matches!(
-                instruction.name.as_str(),
-                "apply" | "apply_last" | "send" | "loop_rec" | "wait" | "wait_timeout"
-            ) {
-                refused.push(format!("{} {:?}", instruction.name, instruction.lines));
-            }
-        }
-    }
-    refused
-}
-
-async fn attempt(runtime: &Runtime, directory: &Path, phase: Phase) -> Result<Outcome> {
+async fn attempt(runtime: &Runtime, attempt: &Attempt) -> Result<AttemptResult> {
     let options = ProjectOptions {
         limits: GuestLimits {
             max_memory: 512 * 1024 * 1024,
-            max_lifetime: Duration::from_secs(20),
-            max_fuel: None,
+            max_lifetime: attempt.max_lifetime,
+            max_fuel: attempt.max_fuel,
         },
         calls: true,
         cache: ApplicationCache::Disabled,
@@ -101,19 +130,47 @@ async fn attempt(runtime: &Runtime, directory: &Path, phase: Phase) -> Result<Ou
         download: false,
         ..ProjectOptions::default()
     };
-    let project = ProjectRequest::from_directory(directory)?;
+    let mix = attempt.mix.map_or_else(
+        || {
+            format!(
+                r#"defmodule Attempt.MixProject do
+  use Mix.Project
+  def project, do: [app: :{}, version: "0.1.0"]
+end
+"#,
+                attempt.name
+            )
+            .into_bytes()
+        },
+        <[u8]>::to_vec,
+    );
+    let project = ProjectRequest {
+        files: [
+            ("mix.exs".into(), mix),
+            ("lib/attempt.ex".into(), attempt.source.to_vec()),
+        ]
+        .into(),
+    };
     let (bundle, calls) = match runtime.compile_project(project, options).await {
+        Err(Error::Execution(error)) => return Ok(outcome(Outcome::Stopped, format!("{error:#}"))),
         Err(Error::Compile { diagnostics }) => {
-            let messages: Vec<_> = diagnostics.into_iter().map(|d| d.message).collect();
-            return Ok(outcome("failed", messages.join("; ")));
+            let messages: Vec<_> = diagnostics.iter().map(ToString::to_string).collect();
+            return Ok(outcome(Outcome::Failed, messages.join("; ")));
         }
-        Err(error) => return Ok(outcome("stopped", format!("{error:#}"))),
+        Err(error) => return Err(error.into()),
         Ok(Compilation { bundle, calls, .. }) => (bundle, calls.unwrap_or_default()),
     };
-    if let Phase::Check = phase {
-        let refused = refusals(&calls);
+    if let Phase::Check = attempt.phase {
+        let refused: Vec<_> = calls
+            .iter()
+            .flat_map(|report| &report.modules)
+            .flat_map(|module| {
+                module
+                    .refusals(|call| call.module == "erlang" && call.function == "get_module_info")
+            })
+            .collect();
         if !refused.is_empty() {
-            return Ok(outcome("refused", refused.join(", ")));
+            return Ok(outcome(Outcome::Refused, refused.join(", ")));
         }
     }
 
@@ -127,8 +184,8 @@ async fn attempt(runtime: &Runtime, directory: &Path, phase: Phase) -> Result<Ou
     let evaluation = vm.eval("Attempt.run()", eval).await;
     vm.shutdown().await.result?;
     Ok(match evaluation?.result {
-        Ok(value) => outcome("returned", value.inspected),
-        Err(error) => outcome("raised", error.to_string()),
+        Ok(value) => outcome(Outcome::Returned, value.inspected),
+        Err(error) => outcome(Outcome::Raised, error.to_string()),
     })
 }
 
@@ -141,27 +198,27 @@ fn collapse(text: &str) -> String {
 async fn main() -> Result<ExitCode> {
     let runtime = std::env::args_os()
         .nth(1)
-        .context("usage: escape-attempts RUNTIME [ATTEMPTS_DIR]")?;
-    let attempts = std::env::args_os().nth(2).map_or_else(
-        || Path::new(env!("CARGO_MANIFEST_DIR")).join("attempts"),
-        PathBuf::from,
-    );
+        .context("usage: escape-attempts RUNTIME")?;
     let runtime = Runtime::load(runtime)?;
     let mut unexpected = 0;
-    for &(name, phase, kind, contains) in ATTEMPTS {
-        let outcome = attempt(&runtime, &attempts.join(name), phase).await?;
-        let expected = outcome.kind == kind && outcome.text.contains(contains);
+    for case in ATTEMPTS {
+        let name = case.name;
+        let outcome = attempt(&runtime, case).await?;
+        let expected = outcome.outcome == case.outcome && outcome.text.contains(case.text);
         if !expected {
             unexpected += 1;
         }
-        let phase = match phase {
+        let phase = match case.phase {
             Phase::Compile => "compile",
             Phase::Check => "check",
             Phase::Run => "run",
         };
         let mark = if expected { "" } else { "UNEXPECTED " };
         let text: String = outcome.text.chars().take(90).collect();
-        println!("{name:<20} {phase:<8} {mark}{}: {text}", outcome.kind);
+        println!(
+            "{name:<20} {phase:<8} {mark}{}: {text}",
+            outcome.outcome.label()
+        );
     }
     Ok(if unexpected == 0 {
         ExitCode::SUCCESS

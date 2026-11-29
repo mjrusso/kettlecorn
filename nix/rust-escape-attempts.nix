@@ -7,8 +7,7 @@ buildRustExample {
     doInstallCheck = true;
     installCheckPhase = ''
       runHook preInstallCheck
-      project=${../examples/rust/escape-attempts}
-      HOME="$TMPDIR/home" "$out/bin/escape-attempts" ${runtime} "$project/attempts"
+      HOME="$TMPDIR/home" "$out/bin/escape-attempts" ${runtime}
       runHook postInstallCheck
     '';
   };

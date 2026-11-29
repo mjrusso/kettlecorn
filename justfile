@@ -5,7 +5,7 @@
 runtime := 'KETTLECORN_RUNTIME=$(if [ -n "${KETTLECORN_RUNTIME:-}" ]; then cd ' + quote(invocation_directory()) + ' && realpath -- "$KETTLECORN_RUNTIME"; else nix build .#runtime --no-link --print-out-paths; fi) || exit; export KETTLECORN_RUNTIME'
 rust_examples := '--manifest-path examples/rust/Cargo.toml --locked --target-dir rust/target'
 run_rust_example := 'cargo run --quiet ' + rust_examples
-extra_elixir := '../examples/apps/*/mix.exs $(find ../examples/rust -name target -prune -o -name "*.exs" -print) $(find ../guest/lib -name "*.ex")'
+extra_elixir := '../examples/apps/*/mix.exs $(find ../examples/rust -name target -prune -o \( -name "*.exs" -o -path "*/src/attempts/*.ex" \) -print) $(find ../guest/lib -name "*.ex")'
 release_targets := 'x86_64-linux aarch64-linux aarch64-darwin'
 
 default:

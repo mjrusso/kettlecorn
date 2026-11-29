@@ -556,13 +556,12 @@ run_host_files       run      returned: {{:error, :enoent}, {:ok, [...]}}
 run_forever          run      raised: timeout: evaluation timed out
 ```
 
-The attempts in the compile phase run while the compiler guest builds the
-project. Code in module bodies tries to read host files and open a socket.
-The guest sees only its own root, and DNS fails without the network grant.
-The launcher stops the guest when its time limit expires or it runs out of
-memory. A project that defines `Enum`, or names its application
-`stdlib`, compiles, and then the host refuses the bundle. A `mix.exs` that
-starts a host program fails because the guest has no ports.
+During compilation, the guest can read only its own filesystem. DNS
+fails without a network grant, and `mix.exs` cannot start a host process
+because the guest has no ports. `compile_forever` exhausts its fuel.
+`compile_memory` exits after the runtime denies a request to grow linear
+memory. The launcher rejects bundles that redefine `Enum` or replace
+`stdlib`.
 
 The check-phase projects compile. The allowlist permits only the generated
 `module_info` helpers. The check reports other imports, literal function
