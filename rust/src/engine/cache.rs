@@ -1,17 +1,22 @@
-use super::store::CacheLocation;
-use crate::unix::open_at;
+use super::store::{
+    CACHE_BYTES, CacheLocation, Eviction, entry_stat, lock, lowercase_hex, names, private_file,
+    remove_abandoned, rename, sha256_hex, stage, staged_target, staging_name, trim, unlink,
+};
 use anyhow::Result;
 use sha2::{Digest, Sha256};
-use std::fs::{self, File};
+use std::fs::File;
 use std::hash::{Hash, Hasher};
-use std::io::{Read, Seek, Write};
+use std::io::{Read, Seek};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use wasmtime::Engine;
 use wasmtime::component::Component;
 
-const MAX_BYTES: u64 = 256 * 1024 * 1024;
+// Older launchers share this directory, sweep by suffix, and use different locks.
+const COMPONENT_SUFFIX: &str = ".cwasm-v2";
+const ENTRY_SUFFIX: &str = ".entry-v2";
+const STAGING_SUFFIX: &str = ".tmp-v2";
+const PUBLICATION_LOCK: &str = "component-v2-publication.lock";
 
 impl CacheLocation {
     pub(crate) fn compile(
@@ -19,38 +24,157 @@ impl CacheLocation {
         engine: &Engine,
         source: &Path,
         guest_root: Option<&Path>,
-    ) -> Result<Component> {
-        let mut source = File::open(source)?;
-        let directory = self.open_directory("components", guest_root).ok().flatten();
-        let Some(directory) = directory else {
-            return Ok(Component::new(engine, read(&mut source)?)?);
-        };
-        let mut compatibility = std::collections::hash_map::DefaultHasher::new();
-        engine
-            .precompile_compatibility_hash()
-            .hash(&mut compatibility);
-        let compatibility = format!("{:x}", compatibility.finish());
-        let key = format!("{}-{compatibility}", digest(&mut source)?);
-        if let Some(component) = load(engine, &directory, &key) {
-            return Ok(component);
-        }
-        source.rewind()?;
-        let source = read(&mut source)?;
-        // Key the entry by the bytes compiled: the file may have changed since
-        // it was hashed above.
-        let key = format!("{:x}-{compatibility}", Sha256::digest(&source));
-        let component = Component::new(engine, &source)?;
-        if let Ok(bytes) = component.serialize()
-            && save(&directory, &key, &bytes).is_ok()
-        {
-            evict(&directory);
-            // Map the published entry, as on a hit, so this process shares its pages.
-            if let Some(mapped) = load(engine, &directory, &key) {
-                return Ok(mapped);
-            }
-        }
-        Ok(component)
+    ) -> Result<Component, crate::Error> {
+        let directory = self
+            .open_directory("components", guest_root)
+            .unwrap_or_default();
+        compile(engine, source, directory).map_err(crate::Error::Preparation)
     }
+}
+
+fn compile(engine: &Engine, source: &Path, directory: Option<File>) -> Result<Component> {
+    let mut source = File::open(source)?;
+    let Some(directory) = directory else {
+        return Ok(Component::new(engine, read(&mut source)?)?);
+    };
+    let mut compatibility = std::collections::hash_map::DefaultHasher::new();
+    engine
+        .precompile_compatibility_hash()
+        .hash(&mut compatibility);
+    let compatibility = format!("{:x}", compatibility.finish());
+    let key = format!("{}-{compatibility}", digest(&mut source)?);
+    if let Some(component) = load(engine, &directory, &key) {
+        return Ok(component);
+    }
+    source.rewind()?;
+    let source = read(&mut source)?;
+    // Key the entry by the bytes compiled: the file may have changed since
+    // it was hashed above.
+    let key = format!("{:x}-{compatibility}", Sha256::digest(&source));
+    let component = Component::new(engine, &source)?;
+    if let Ok(bytes) = component.serialize()
+        && save(&directory, &key, &bytes).is_ok()
+    {
+        // Map the published entry, as on a hit, so this process shares its pages.
+        if let Some(mapped) = load(engine, &directory, &key) {
+            return Ok(mapped);
+        }
+    }
+    Ok(component)
+}
+
+fn artifact_name(key: &str, digest: &str) -> String {
+    format!("{key}.{digest}{COMPONENT_SUFFIX}")
+}
+
+fn owns_key(key: &str) -> bool {
+    key.split_once('-').is_some_and(|(source, compatibility)| {
+        sha256_hex(source)
+            && !compatibility.is_empty()
+            && compatibility.len() <= 16
+            && lowercase_hex(compatibility)
+    })
+}
+
+fn artifact_parts(name: &str) -> Option<(&str, &str)> {
+    let (key, digest) = name.strip_suffix(COMPONENT_SUFFIX)?.split_once('.')?;
+    (owns_key(key) && sha256_hex(digest)).then_some((key, digest))
+}
+
+fn owns_staging(name: &str) -> bool {
+    let Some(target) = staged_target(name, STAGING_SUFFIX) else {
+        return false;
+    };
+    artifact_parts(target).is_some() || target.strip_suffix(ENTRY_SUFFIX).is_some_and(owns_key)
+}
+
+fn artifact(directory: &File, key: &str, expected: &str, limit: u64) -> Result<File> {
+    let mut file = private_file(directory, &artifact_name(key, expected))?;
+    anyhow::ensure!(file.metadata()?.len() <= limit, "cache entry too large");
+    anyhow::ensure!(digest(&mut file)? == expected, "corrupt cache entry");
+    Ok(file)
+}
+
+// Publish the immutable artifact before replacing its pointer.
+fn save(directory: &File, key: &str, code: &[u8]) -> Result<()> {
+    anyhow::ensure!(code.len() as u64 <= CACHE_BYTES, "cache entry too large");
+    let code_digest = format!("{:x}", Sha256::digest(code));
+    let (target, entry_name) = (
+        artifact_name(key, &code_digest),
+        format!("{key}{ENTRY_SUFFIX}"),
+    );
+    let (staged_artifact, staged_entry) = (
+        staging_name(&target, STAGING_SUFFIX)?,
+        staging_name(&entry_name, STAGING_SUFFIX)?,
+    );
+    let result = (|| -> Result<()> {
+        stage(directory, &staged_artifact, &[code])?;
+        stage(directory, &staged_entry, &[code_digest.as_bytes()])?;
+        let _lock = lock(directory, PUBLICATION_LOCK)?;
+        let previous = pointer(directory, key).ok();
+        // An intact artifact stays, so launchers that mapped it keep sharing
+        // its pages with new ones.
+        if artifact(directory, key, &code_digest, CACHE_BYTES).is_err() {
+            rename(directory, &staged_artifact, &target)?;
+        }
+        if previous.as_deref() != Some(code_digest.as_str()) {
+            rename(directory, &staged_entry, &entry_name)?;
+        }
+        if let Some(previous) = previous.filter(|previous| *previous != code_digest) {
+            unlink(directory, &artifact_name(key, &previous));
+        }
+        evict(directory);
+        Ok(())
+    })();
+    unlink(directory, &staged_artifact);
+    unlink(directory, &staged_entry);
+    result
+}
+
+// The publication lock covers this scan and removal so a writer cannot
+// replace an entry while the sweep is using its previous size and digest.
+fn evict(directory: &File) {
+    let mut pointed = std::collections::HashMap::new();
+    let mut artifacts = std::collections::HashMap::new();
+    for name in names(directory) {
+        if let Some(key) = name.strip_suffix(ENTRY_SUFFIX).filter(|key| owns_key(key)) {
+            if let Ok(digest) = pointer(directory, key) {
+                pointed.insert(key.to_owned(), digest);
+            }
+            continue;
+        }
+        if owns_staging(&name) {
+            remove_abandoned(directory, &name);
+            continue;
+        }
+        if let Some((key, digest)) = artifact_parts(&name)
+            && let Ok(stat) = entry_stat(directory, &name)
+        {
+            artifacts.insert((key.to_owned(), digest.to_owned()), stat);
+        }
+    }
+
+    let mut removals = Vec::new();
+    for ((key, digest), stat) in artifacts {
+        if pointed.get(&key) == Some(&digest) {
+            removals.push(Eviction {
+                stat,
+                entry: (key, digest),
+            });
+        } else {
+            remove_abandoned(directory, &artifact_name(&key, &digest));
+        }
+    }
+    trim(removals, |(key, digest)| {
+        unlink(directory, &format!("{key}{ENTRY_SUFFIX}"));
+        unlink(directory, &artifact_name(&key, &digest))
+    });
+}
+
+fn digest(file: &mut File) -> Result<String> {
+    let mut hasher = Sha256::new();
+    std::io::copy(file, &mut hasher)?;
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
 fn read(file: &mut File) -> Result<Vec<u8>> {
@@ -59,25 +183,8 @@ fn read(file: &mut File) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Hex SHA-256 of the rest of `file`, read in pieces to avoid holding a copy.
-fn digest(file: &mut File) -> Result<String> {
-    let mut hasher = Sha256::new();
-    std::io::copy(file, &mut hasher)?;
-    Ok(format!("{:x}", hasher.finalize()))
-}
-
-fn check_private(metadata: &fs::Metadata) -> Result<()> {
-    anyhow::ensure!(
-        metadata.uid() == unsafe { libc::geteuid() } && metadata.mode() & 0o077 == 0,
-        "cache must be private and owned by the current user"
-    );
-    Ok(())
-}
-
-// Publish the immutable artifact before replacing its .entry pointer.
-// Serialize publication and removal under the same per-key lock.
 fn load(engine: &Engine, directory: &File, key: &str) -> Option<Component> {
-    let file = artifact(directory, key, &pointer(directory, key).ok()?).ok()?;
+    let file = artifact(directory, key, &pointer(directory, key).ok()?, CACHE_BYTES).ok()?;
     // This private, non-symlink file contains host-generated code. The digest
     // detects accidental corruption; it does not authenticate same-user writes.
     // Mapping the verified descriptor lets processes share the code's pages;
@@ -87,284 +194,22 @@ fn load(engine: &Engine, directory: &File, key: &str) -> Option<Component> {
 
 fn pointer(directory: &File, key: &str) -> Result<String> {
     let mut digest = String::new();
-    private_file(directory, &format!("{key}.entry"))?
-        .take(64)
+    private_file(directory, &format!("{key}{ENTRY_SUFFIX}"))?
+        .take(65)
         .read_to_string(&mut digest)?;
-    anyhow::ensure!(
-        digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()),
-        "invalid cache entry"
-    );
+    anyhow::ensure!(sha256_hex(&digest), "invalid cache entry");
     Ok(digest)
-}
-
-fn artifact_name(key: &str, digest: &str) -> String {
-    format!("{key}.{digest}.cwasm")
-}
-
-fn artifact(directory: &File, key: &str, expected: &str) -> Result<File> {
-    let mut file = private_file(directory, &artifact_name(key, expected))?;
-    anyhow::ensure!(file.metadata()?.len() <= MAX_BYTES, "cache entry too large");
-    anyhow::ensure!(digest(&mut file)? == expected, "corrupt cache entry");
-    Ok(file)
-}
-
-fn private_file(directory: &File, name: &str) -> Result<File> {
-    let file = open_at(directory, name, libc::O_RDONLY | libc::O_NONBLOCK)?;
-    let metadata = file.metadata()?;
-    check_private(&metadata)?;
-    anyhow::ensure!(metadata.is_file(), "invalid cache file");
-    Ok(file)
-}
-
-fn save(directory: &File, key: &str, code: &[u8]) -> Result<()> {
-    anyhow::ensure!(code.len() as u64 <= MAX_BYTES, "cache entry too large");
-    let suffix = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)?
-        .as_nanos();
-    let staged = |name: &str| format!(".{name}.{}.{suffix}.tmp", std::process::id());
-    let code_digest = format!("{:x}", Sha256::digest(code));
-    let (artifact_name, entry_name) = (artifact_name(key, &code_digest), format!("{key}.entry"));
-    let (staged_artifact, staged_entry) = (staged(&artifact_name), staged(&entry_name));
-    let result = (|| -> Result<()> {
-        stage(directory, &staged_artifact, code)?;
-        stage(directory, &staged_entry, code_digest.as_bytes())?;
-        let _lock = KeyLock::acquire(directory, key)?;
-        let previous = pointer(directory, key).ok();
-        // An intact artifact stays, so launchers that mapped it keep sharing
-        // its pages with new ones.
-        if artifact(directory, key, &code_digest).is_err() {
-            rename(directory, &staged_artifact, &artifact_name)?;
-        }
-        if previous.as_deref() != Some(code_digest.as_str()) {
-            rename(directory, &staged_entry, &entry_name)?;
-        }
-        if let Some(previous) = previous.filter(|previous| *previous != code_digest) {
-            unlink(directory, &self::artifact_name(key, &previous));
-        }
-        Ok(())
-    })();
-    unlink(directory, &staged_artifact);
-    unlink(directory, &staged_entry);
-    result
-}
-
-fn stage(directory: &File, name: &str, contents: &[u8]) -> Result<()> {
-    let mut file = open_at(
-        directory,
-        name,
-        libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
-    )?;
-    file.write_all(contents)?;
-    file.sync_all()?;
-    Ok(())
-}
-
-fn rename(directory: &File, from: &str, to: &str) -> Result<()> {
-    let from = std::ffi::CString::new(from)?;
-    let to = std::ffi::CString::new(to)?;
-    let renamed = unsafe {
-        libc::renameat(
-            directory.as_raw_fd(),
-            from.as_ptr(),
-            directory.as_raw_fd(),
-            to.as_ptr(),
-        )
-    };
-    anyhow::ensure!(renamed == 0, "cache publication failed");
-    Ok(())
-}
-
-/// An exclusive `flock` on `<key>.lock`, released when dropped.
-struct KeyLock {
-    _file: File,
-}
-
-impl KeyLock {
-    fn acquire(directory: &File, key: &str) -> Result<Self> {
-        let name = format!("{key}.lock");
-        loop {
-            let file = open_at(directory, &name, libc::O_RDONLY | libc::O_CREAT)?;
-            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
-                return Err(std::io::Error::last_os_error().into());
-            }
-            // Eviction removes the lock file with its entry. A lock on a
-            // removed file excludes no one, so lock the current one.
-            let locked = file.metadata()?;
-            if let Ok(current) =
-                open_at(directory, &name, libc::O_RDONLY).and_then(|current| current.metadata())
-                && (current.dev(), current.ino()) == (locked.dev(), locked.ino())
-            {
-                return Ok(Self { _file: file });
-            }
-        }
-    }
-}
-
-/// Entry names, read through the validated descriptor, so listing stays
-/// anchored to it even if its original path is replaced while another VM starts.
-fn names(directory: &File) -> Vec<String> {
-    let duplicate = unsafe { libc::dup(directory.as_raw_fd()) };
-    if duplicate < 0 {
-        return Vec::new();
-    }
-    let dir = unsafe { libc::fdopendir(duplicate) };
-    if dir.is_null() {
-        unsafe {
-            libc::close(duplicate);
-        }
-        return Vec::new();
-    }
-    unsafe {
-        libc::rewinddir(dir);
-    }
-    let mut names = Vec::new();
-    loop {
-        let entry = unsafe { libc::readdir(dir) };
-        if entry.is_null() {
-            break;
-        }
-        names.push(
-            unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) }
-                .to_string_lossy()
-                .into_owned(),
-        );
-    }
-    unsafe {
-        libc::closedir(dir);
-    }
-    names
-}
-
-const ABANDONED_STAGING: std::time::Duration = std::time::Duration::from_secs(3600);
-
-/// Removes the oldest entries beyond the size budget, and abandoned staged
-/// files and artifacts. Staged files and artifacts no entry points to don't
-/// count toward the budget: a writer may still be filling or publishing one.
-/// One sweep runs at a time; overlapping sweeps would each free the space
-/// the budget requires. A launcher that finds a sweep running skips its own.
-fn evict(directory: &File) {
-    let Ok(sweep) = open_at(directory, "evict.lock", libc::O_RDONLY | libc::O_CREAT) else {
-        return;
-    };
-    if unsafe { libc::flock(sweep.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        return;
-    }
-    let mut pointed = std::collections::HashMap::new();
-    let mut artifacts = std::collections::HashMap::new();
-    let mut removals = Vec::new();
-    for name in names(directory) {
-        if let Some(key) = name.strip_suffix(".entry") {
-            if let Ok(digest) = pointer(directory, key) {
-                pointed.insert(key.to_owned(), digest);
-            }
-            continue;
-        }
-        if name.starts_with('.') && name.ends_with(".tmp") {
-            if abandoned(directory, &name) {
-                unlink(directory, &name);
-            }
-            continue;
-        }
-        let Some(stem) = name.strip_suffix(".cwasm") else {
-            continue;
-        };
-        let Ok(metadata) = private_file(directory, &name).and_then(|file| Ok(file.metadata()?))
-        else {
-            continue;
-        };
-        let stat = (metadata.modified().ok(), metadata.len());
-        match stem.rsplit_once('.') {
-            Some((key, digest)) => {
-                artifacts.insert((key.to_owned(), digest.to_owned()), stat);
-            }
-            // Earlier releases stored each entry as `<key>.cwasm`.
-            None => removals.push((stat.0, stat.1, Removal::Legacy(name))),
-        }
-    }
-    for (key, digest) in artifacts.keys() {
-        if pointed.get(key) != Some(digest) && abandoned(directory, &artifact_name(key, digest)) {
-            remove_orphan(directory, key, digest);
-        }
-    }
-    for (key, digest) in pointed {
-        if let Some(&(modified, bytes)) = artifacts.get(&(key.clone(), digest.clone())) {
-            removals.push((modified, bytes, Removal::Entry { key, digest }));
-        }
-    }
-    removals.sort();
-    let mut size: u64 = removals.iter().map(|(_, bytes, _)| bytes).sum();
-    for (_, bytes, removal) in removals {
-        if size <= MAX_BYTES {
-            break;
-        }
-        if removal.apply(directory) {
-            size = size.saturating_sub(bytes);
-        }
-    }
-}
-
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-enum Removal {
-    Entry { key: String, digest: String },
-    Legacy(String),
-}
-
-impl Removal {
-    fn apply(&self, directory: &File) -> bool {
-        match self {
-            Self::Legacy(name) => unlink(directory, name),
-            Self::Entry { key, digest } => {
-                let Ok(_lock) = KeyLock::acquire(directory, key) else {
-                    return false;
-                };
-                // A publisher may have replaced the entry since it was inspected.
-                if pointer(directory, key).ok().as_deref() != Some(digest.as_str()) {
-                    return false;
-                }
-                unlink(directory, &format!("{key}.entry"));
-                let removed = unlink(directory, &artifact_name(key, digest));
-                unlink(directory, &format!("{key}.lock"));
-                removed
-            }
-        }
-    }
-}
-
-/// Removes an artifact its key's entry didn't point to when inspected,
-/// unless a publisher has since reused it.
-fn remove_orphan(directory: &File, key: &str, digest: &str) {
-    let Ok(_lock) = KeyLock::acquire(directory, key) else {
-        return;
-    };
-    let current = pointer(directory, key).ok();
-    if current.as_deref() != Some(digest) {
-        unlink(directory, &artifact_name(key, digest));
-        if current.is_none() {
-            unlink(directory, &format!("{key}.lock"));
-        }
-    }
-}
-
-// Give publishers a grace period before eviction considers their files orphaned.
-fn abandoned(directory: &File, name: &str) -> bool {
-    private_file(directory, name)
-        .and_then(|file| Ok(file.metadata()?.modified()?))
-        .ok()
-        .and_then(|modified| modified.elapsed().ok())
-        .is_some_and(|age| age > ABANDONED_STAGING)
-}
-
-fn unlink(directory: &File, name: &str) -> bool {
-    std::ffi::CString::new(name)
-        .is_ok_and(|name| unsafe { libc::unlinkat(directory.as_raw_fd(), name.as_ptr(), 0) } == 0)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::store::trusted_directory;
     use super::*;
-    use crate::engine::store::trusted_directory;
+    use crate::unix::open_at;
+    use std::fs;
+    use std::io::Write;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::path::PathBuf;
-    use std::os::unix::fs::PermissionsExt;
 
     fn fixture() -> (tempfile::TempDir, Engine, PathBuf, PathBuf) {
         let base = tempfile::tempdir().unwrap();
@@ -406,32 +251,21 @@ mod tests {
     }
 
     #[test]
-    fn unsafe_unwritable_and_guest_directories_fall_back_without_repairs() {
+    fn insecure_explicit_cache_directories_fall_back_without_writes() {
         let (base, engine, source, root) = fixture();
-        for mode in [0o777, 0o500] {
-            let directory = base.path().join(format!("cache-{mode}"));
-            fs::create_dir(&directory).unwrap();
-            fs::set_permissions(&directory, fs::Permissions::from_mode(mode)).unwrap();
-            CacheLocation::Directory(directory.clone())
-                .compile(&engine, &source, Some(&root))
-                .unwrap();
-            assert_eq!(fs::metadata(&directory).unwrap().mode() & 0o777, mode);
-            assert_eq!(fs::read_dir(&directory).unwrap().count(), 0);
-        }
-        let inside = root.join("cache");
-        CacheLocation::Directory(inside.clone())
-            .compile(&engine, &source, Some(&root))
-            .unwrap();
-        assert!(!inside.exists());
-        CacheLocation::Directory(PathBuf::from("/"))
-            .compile(&engine, &source, Some(&root))
-            .unwrap();
+        let directory = base.path().join("cache");
+        fs::create_dir(&directory).unwrap();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o777)).unwrap();
         let link = base.path().join("link");
         std::os::unix::fs::symlink(&root, &link).unwrap();
-        CacheLocation::Directory(link.join("cache"))
-            .compile(&engine, &source, Some(&root))
-            .unwrap();
-        assert!(!inside.exists());
+        for path in [directory.clone(), root.join("cache"), link.join("cache")] {
+            CacheLocation::Directory(path)
+                .compile(&engine, &source, Some(&root))
+                .unwrap();
+        }
+        assert_eq!(fs::metadata(&directory).unwrap().mode() & 0o777, 0o777);
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 0);
+        assert!(!root.join("cache").exists());
     }
 
     #[test]
@@ -439,22 +273,33 @@ mod tests {
         let (base, _engine, _source, root) = fixture();
         let path = base.path().join("cache");
         let directory = trusted_directory(&path, Some(&root)).unwrap();
-        evict(&directory);
-        // Larger than an entry can be, so loading rejects it.
-        let old = entry(&directory, "old", "a", MAX_BYTES + 1);
-        old.set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
-        // An earlier release's entry.
-        let legacy = open_at(&directory, "legacy.cwasm", libc::O_CREAT | libc::O_WRONLY).unwrap();
-        legacy.set_len(MAX_BYTES).unwrap();
-        legacy
-            .set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1))
+        let [old, recent, gone] = ['a', 'c', 'd'].map(component_key);
+        let legacy = format!("{}-1", "b".repeat(64));
+        entry(&directory, &old, "a", CACHE_BYTES + 1)
+            .set_modified(std::time::SystemTime::UNIX_EPOCH)
             .unwrap();
-        // Another key's artifact with the same contents is its own file.
-        entry(&directory, "recent", "a", 3);
-        let staging = open_at(&directory, ".staging.tmp", libc::O_CREAT | libc::O_WRONLY).unwrap();
-        staging.set_len(MAX_BYTES).unwrap();
-        let orphan = artifact_name("gone", &"c".repeat(64));
-        for name in [".abandoned.tmp", &orphan] {
+        let legacy_name = format!("{legacy}.{}.cwasm", "b".repeat(64));
+        open_at(&directory, &legacy_name, libc::O_CREAT | libc::O_WRONLY)
+            .unwrap()
+            .set_len(CACHE_BYTES)
+            .unwrap();
+        open_at(
+            &directory,
+            &format!("{legacy}.entry"),
+            libc::O_CREAT | libc::O_WRONLY,
+        )
+        .unwrap()
+        .write_all("b".repeat(64).as_bytes())
+        .unwrap();
+        entry(&directory, &recent, "a", 3);
+        let active = format!(".{recent}{ENTRY_SUFFIX}.123.1{STAGING_SUFFIX}");
+        open_at(&directory, &active, libc::O_CREAT | libc::O_WRONLY)
+            .unwrap()
+            .set_len(CACHE_BYTES)
+            .unwrap();
+        let orphan = artifact_name(&gone, &"c".repeat(64));
+        let abandoned = format!(".{orphan}.123.2{STAGING_SUFFIX}");
+        for name in [&abandoned, &orphan] {
             open_at(&directory, name, libc::O_CREAT | libc::O_WRONLY)
                 .unwrap()
                 .set_modified(std::time::SystemTime::UNIX_EPOCH)
@@ -462,86 +307,59 @@ mod tests {
         }
         evict(&directory);
         for name in [
-            "old.entry",
-            "old.lock",
-            &artifact_name("old", &"a".repeat(64)),
-            "legacy.cwasm",
+            format!("{old}{ENTRY_SUFFIX}"),
+            artifact_name(&old, &"a".repeat(64)),
+            abandoned,
+            orphan,
         ] {
-            assert!(!path.join(name).exists(), "{name}");
+            assert!(!path.join(&name).exists(), "{name}");
         }
-        assert!(path.join(".staging.tmp").exists());
-        assert!(!path.join(".abandoned.tmp").exists());
-        assert!(!path.join(orphan).exists());
-        assert!(!path.join("gone.lock").exists());
-        assert!(path.join("recent.entry").exists());
-        assert!(path.join(artifact_name("recent", &"a".repeat(64))).exists());
+        assert!(path.join(format!("{legacy}.entry")).exists());
+        assert!(path.join(legacy_name).exists());
+        assert!(path.join(active).exists());
+        assert!(path.join(format!("{recent}{ENTRY_SUFFIX}")).exists());
+        assert!(path.join(artifact_name(&recent, &"a".repeat(64))).exists());
+    }
+
+    fn component_key(digit: char) -> String {
+        format!("{}-1", digit.to_string().repeat(64))
     }
 
     #[test]
-    fn eviction_keeps_an_entry_replaced_after_it_was_inspected() {
+    fn publication_waits_for_eviction() {
         let (base, _engine, _source, root) = fixture();
-        let path = base.path().join("cache");
-        let directory = trusted_directory(&path, Some(&root)).unwrap();
-        // Older than the replacement, so eviction removes it in either order.
-        entry(&directory, "filler", "f", MAX_BYTES)
-            .set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1))
-            .unwrap();
-        let old = entry(&directory, "key", "a", 3);
-        old.set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
-        // Hold the key's lock so eviction waits after inspecting the entry,
-        // then replace the entry before releasing it.
-        let lock = KeyLock::acquire(&directory, "key").unwrap();
+        let directory = trusted_directory(&base.path().join("cache"), Some(&root)).unwrap();
+        let key = component_key('b');
+        entry(&directory, &key, "a", CACHE_BYTES + 1);
+
         std::thread::scope(|scope| {
-            let eviction = scope.spawn(|| evict(&directory));
-            std::thread::sleep(std::time::Duration::from_millis(200));
-            entry(&directory, "key", "d", 3);
-            drop(lock);
-            eviction.join().unwrap();
+            let sweep = lock(&directory, PUBLICATION_LOCK).unwrap();
+            let writer = scope.spawn(|| save(&directory, &key, b"replacement"));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let staged = loop {
+                if names(&directory)
+                    .iter()
+                    .any(|name| staged_target(name, STAGING_SUFFIX).is_some())
+                {
+                    break true;
+                }
+                if writer.is_finished() || std::time::Instant::now() >= deadline {
+                    break false;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            };
+            let before_sweep = pointer(&directory, &key);
+            evict(&directory);
+            drop(sweep);
+            writer.join().unwrap().unwrap();
+            assert!(staged);
+            assert_eq!(before_sweep.unwrap(), "a".repeat(64));
         });
-        assert_eq!(pointer(&directory, "key").unwrap(), "d".repeat(64));
-        assert!(path.join(artifact_name("key", &"d".repeat(64))).exists());
-    }
 
-    #[test]
-    fn eviction_skips_while_another_sweep_runs() {
-        let (base, _engine, _source, root) = fixture();
-        let path = base.path().join("cache");
-        let directory = trusted_directory(&path, Some(&root)).unwrap();
-        entry(&directory, "key", "a", MAX_BYTES + 1);
-        let sweep = open_at(&directory, "evict.lock", libc::O_RDONLY | libc::O_CREAT).unwrap();
-        assert_eq!(unsafe { libc::flock(sweep.as_raw_fd(), libc::LOCK_EX) }, 0);
-        evict(&directory);
-        assert!(path.join("key.entry").exists());
-        drop(sweep);
-        evict(&directory);
-        assert!(!path.join("key.entry").exists());
-    }
-
-    #[test]
-    fn orphan_cleanup_keeps_an_artifact_published_after_it_was_inspected() {
-        let (base, _engine, _source, root) = fixture();
-        let path = base.path().join("cache");
-        let directory = trusted_directory(&path, Some(&root)).unwrap();
-        let digest = "a".repeat(64);
-        let name = artifact_name("key", &digest);
-        open_at(&directory, &name, libc::O_CREAT | libc::O_WRONLY)
-            .unwrap()
-            .set_modified(std::time::SystemTime::UNIX_EPOCH)
-            .unwrap();
-        // Hold the key's lock so eviction waits after classifying the
-        // artifact as abandoned, then publish an entry that reuses it.
-        let lock = KeyLock::acquire(&directory, "key").unwrap();
-        std::thread::scope(|scope| {
-            let eviction = scope.spawn(|| evict(&directory));
-            std::thread::sleep(std::time::Duration::from_millis(200));
-            open_at(&directory, "key.entry", libc::O_CREAT | libc::O_WRONLY)
-                .unwrap()
-                .write_all(digest.as_bytes())
-                .unwrap();
-            drop(lock);
-            eviction.join().unwrap();
-        });
-        assert!(path.join(name).exists());
+        assert_eq!(
+            pointer(&directory, &key).unwrap(),
+            format!("{:x}", Sha256::digest(b"replacement"))
+        );
     }
 
     /// Writes an entry for `key` pointing to an artifact of `bytes` zero
@@ -550,7 +368,7 @@ mod tests {
         let digest = digest.repeat(64);
         open_at(
             directory,
-            &format!("{key}.entry"),
+            &format!("{key}{ENTRY_SUFFIX}"),
             libc::O_CREAT | libc::O_WRONLY | libc::O_TRUNC,
         )
         .unwrap()
@@ -599,11 +417,14 @@ mod tests {
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
             .collect();
         assert_eq!(
-            names.iter().filter(|name| name.ends_with(".cwasm")).count(),
+            names
+                .iter()
+                .filter(|name| name.ends_with(COMPONENT_SUFFIX))
+                .count(),
             1
         );
         assert!(
-            !names.iter().any(|name| name.ends_with(".tmp")),
+            !names.iter().any(|name| name.ends_with(STAGING_SUFFIX)),
             "{names:?}"
         );
     }
@@ -613,7 +434,7 @@ mod tests {
             .unwrap()
             .filter_map(|entry| {
                 let name = entry.unwrap().file_name().into_string().unwrap();
-                name.strip_suffix(".entry").map(str::to_owned)
+                name.strip_suffix(ENTRY_SUFFIX).map(str::to_owned)
             })
             .collect()
     }
