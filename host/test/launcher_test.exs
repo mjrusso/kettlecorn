@@ -153,7 +153,12 @@ defmodule Kettlecorn.LauncherTest do
       :erlang.exit(port, :kill)
       await_stopped(marker, started + 2000)
       # Cancelled before the guest started: no memory yet, and no fuel without --fuel.
-      assert JSON.decode!(File.read!(marker)) == %{"outcome" => "cancelled", "memory" => 0}
+      assert JSON.decode!(File.read!(marker)) == %{
+               "outcome" => "cancelled",
+               "memory" => 0,
+               "memory_growth_denied" => false
+             }
+
       Instance.cleanup(instance)
       assert File.ls!(Path.join(tmp, "instances")) == []
     end

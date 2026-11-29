@@ -16,6 +16,7 @@ defmodule Kettlecorn.Runtime do
   that Wasmtime version. `launch/` defines the guest's arguments and environment.
   """
 
+  alias Kettlecorn.Dir
   alias Kettlecorn.Runtime.{Launch, Manifest}
 
   @enforce_keys [:dir, :manifest]
@@ -153,14 +154,30 @@ defmodule Kettlecorn.Runtime do
     end
   end
 
+  defp tool(runtime, command, args) do
+    System.cmd(executable(runtime), [command, "--runtime", runtime.dir | args])
+  end
+
   @doc false
-  # Runs a launcher subcommand that prints a JSON report.
-  def tool(runtime, command, args) do
-    case System.cmd(executable(runtime), [command, "--runtime", runtime.dir | args],
-           stderr_to_stdout: true
-         ) do
-      {output, 0} -> {:ok, output}
-      {output, _status} -> {:error, String.trim(output)}
+  def request(runtime, command, request) do
+    with_request_dir(&request(runtime, command, request, &1, []))
+  end
+
+  @doc false
+  def with_request_dir(fun) do
+    case System.tmp_dir() do
+      nil -> {:error, "no writable system temporary directory"}
+      dir -> Dir.with_temp(dir, fun)
+    end
+  end
+
+  @doc false
+  def request(runtime, command, request, work, args) do
+    path = Path.join(work, "request.json")
+
+    case File.write(path, JSON.encode!(request)) do
+      :ok -> {:ok, tool(runtime, command, ["--request", path | args])}
+      {:error, reason} -> {:error, "cannot write #{path}: #{:file.format_error(reason)}"}
     end
   end
 

@@ -104,15 +104,6 @@ impl Job {
                     error.to_owned(),
                 )]));
             }
-            let report = if kind.workspace == "packages" {
-                report
-                    .get("ok")
-                    .cloned()
-                    .context("expected a packages reply")
-                    .map_err(Error::Application)?
-            } else {
-                report
-            };
             let report = serde_json::from_value(report)
                 .with_context(context)
                 .map_err(Error::Application)?;

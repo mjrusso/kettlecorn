@@ -5,7 +5,7 @@ defmodule Kettlecorn.PropertyTest do
   use ExUnit.Case, async: false
   use ExUnitProperties
 
-  alias Kettlecorn.{ETF, Pid, Protocol}
+  alias Kettlecorn.{ETF, Pid, Protocol, Runtime}
   alias Kettlecorn.Source.Report
   alias Kettlecorn.VM.HostCalls
 
@@ -521,14 +521,15 @@ defmodule Kettlecorn.PropertyTest do
   defp report_json do
     keys =
       ~w(outcome digest diagnostics calls application modules module imports funs instructions) ++
-        ~w(function arity lines name severity file line column message lock)
+        ~w(function arity lines name severity file line column message lock resource status kind) ++
+        ~w(applications optional_applications included_applications start_phases start_module)
 
     leaf =
       one_of([
         integer(),
         string(:printable),
         member_of(
-          ~w(compiled compiled_project locked failed composed inspected error warning) ++
+          ~w(compiled locked failed composed inspected error warning) ++
             [nil, true]
         )
       ])
@@ -542,11 +543,31 @@ defmodule Kettlecorn.PropertyTest do
     |> map(&JSON.encode!/1)
   end
 
+  defp launcher_error_json do
+    map(
+      fixed_map(%{"outcome" => constant("error"), "message" => plain_term_for_json()}),
+      &JSON.encode!/1
+    )
+  end
+
+  defp plain_term_for_json, do: one_of([string(:printable), integer(), constant(nil)])
+
   property "launcher reports never raise or create atoms" do
-    check all(output <- one_of([report_json(), binary()]), max_runs: 500) do
+    check all(
+            output <- one_of([report_json(), launcher_error_json(), binary()]),
+            decode <-
+              member_of([
+                &Report.compiled/1,
+                &Report.locked/1,
+                &Report.composed/1,
+                &Report.inspected/1
+              ]),
+            status <- member_of([0, 1, 2]),
+            max_runs: 500
+          ) do
       before = :erlang.system_info(:atom_count)
 
-      assert_result(Report.decode(output))
+      assert_result(Runtime.Report.decode(output, status, decode))
 
       assert :erlang.system_info(:atom_count) == before
     end
@@ -555,9 +576,20 @@ defmodule Kettlecorn.PropertyTest do
   # The excerpt stops at 200 bytes, here inside the "é".
   test "unexpected launcher output appears in errors as valid UTF-8" do
     for output <- [<<0xFF, 0xFE, "not json">>, String.duplicate("a", 199) <> "é"] do
-      assert {:error, "unexpected launcher output: " <> excerpt} = Report.decode(output)
+      assert {:error, "unexpected launcher output: " <> excerpt} =
+               Runtime.Report.decode(output, 0, &Report.compiled/1)
+
       assert String.valid?(excerpt)
     end
+  end
+
+  test "a compilation accepts only a compilation report" do
+    assert {:error, "unexpected launcher output: " <> _} =
+             Runtime.Report.decode(
+               ~s({"outcome":"inspected","calls":[]}),
+               0,
+               &Report.compiled/1
+             )
   end
 
   @named_reload_reasons ~w(old_code_in_use invalid_modules module_conflict not_loaded

@@ -32,13 +32,6 @@ defmodule Kettlecorn.ProjectCompiler do
     config = Mix.Task.run("loadconfig")
 
     report(mode, config)
-  rescue
-    error ->
-      message = Exception.message(error)
-
-      false
-      |> Job.compilation([Diagnostic.new(@sources, :error, nil, nil, message)])
-      |> Map.put(:error, message)
   end
 
   defp unpack(%{"app" => app, "checksum" => checksum}) do
@@ -53,12 +46,7 @@ defmodule Kettlecorn.ProjectCompiler do
       :erl_tar.extract({:binary, contents}, [:compressed, cwd: String.to_charlist(destination)])
   end
 
-  defp report("requirements", _config) do
-    File.mkdir_p!(@output)
-    requirements = requirements()
-    File.write!(Path.join(@output, "requirements.json"), JSON.encode!(requirements))
-    Map.put(Job.compilation(true), :requirements, requirements)
-  end
+  defp report("requirements", _config), do: %{requirements: requirements()}
 
   defp report("packages", _config) do
     SCM.validate_locks!()

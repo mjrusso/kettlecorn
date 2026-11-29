@@ -2,7 +2,8 @@ defmodule Kettlecorn.SourceTest do
   # Compiler VMs are CPU-heavy: running them beside the async TLS tests makes
   # those exceed their evaluation timeouts.
   use ExUnit.Case, async: false
-  alias Kettlecorn.Source
+  alias Kettlecorn.{Runtime, Source}
+  alias Kettlecorn.Source.Report
 
   @moduletag :tmp_dir
   @moduletag :integration
@@ -69,7 +70,13 @@ defmodule Kettlecorn.SourceTest do
     assert {:ok, %{dir: dir, calls: calls}} =
              Source.compile(program, opts(tmp, app: :program, out: "program", calls: true))
 
-    assert [%{application: "program", modules: [%{module: "Elixir.Program"} = module]}] = calls
+    assert [
+             %{
+               application: "program",
+               resource: %{applications: ["kernel", "stdlib", "elixir"], start_module: :absent},
+               modules: [%{module: "Elixir.Program"} = module]
+             }
+           ] = calls
 
     assert %{module: "Elixir.DateTime", function: "utc_now", arity: 0, lines: [2]} in module.imports
     assert [%{module: "Elixir.Code", function: "eval_string", arity: 1, lines: [2]}] = module.funs
@@ -100,8 +107,84 @@ defmodule Kettlecorn.SourceTest do
                opts(tmp, app: :runaway, out: "runaway", max_fuel: 1_000_000)
              )
 
-    assert message =~ "fuel"
+    assert [_once] = :binary.matches(message, "compiler VM ran out of fuel")
     assert File.ls!(tmp) == []
+  end
+
+  test "launcher argument errors are returned as reports", %{tmp_dir: tmp} do
+    runtime = Runtime.load!(TestRuntime.runtime())
+
+    assert {:ok, {output, status}} =
+             Runtime.request(runtime, "calls", %{}, tmp, ["--unknown-option"])
+
+    assert status == 2
+    assert {:error, message} = Runtime.Report.decode(output, status, &Report.inspected/1)
+    assert message =~ "unexpected argument '--unknown-option'"
+  end
+
+  test "launcher lock requests reject compile options", %{tmp_dir: tmp} do
+    runtime = Runtime.load!(TestRuntime.runtime())
+
+    assert {:ok, {output, 1}} =
+             Runtime.request(runtime, "lock-project", %{
+               project: tmp,
+               options: %{calls: true}
+             })
+
+    assert {:error, message} =
+             Runtime.Report.decode(output, 1, &Report.locked/1)
+
+    assert message =~ "unknown field `calls`"
+  end
+
+  test "returns a diagnostic when a guest cannot encode its report", %{tmp_dir: tmp} do
+    File.write!(Path.join(tmp, "mix.exs"), "raise RuntimeError, <<255>>")
+    out = Path.join(tmp, "bundle")
+
+    assert {:error, {:compile, [%{message: "the guest could not encode its report"}]}} =
+             Source.compile_project(tmp,
+               runtime: TestRuntime.runtime(),
+               out: out,
+               cache: false
+             )
+
+    refute File.exists?(out)
+  end
+
+  test "uses the same configuration for compilation and boot", %{tmp_dir: tmp} do
+    for name <- ["config.exs", "custom.exs"] do
+      project = Path.join(tmp, Path.rootname(name))
+      File.mkdir_p!(Path.join(project, "config"))
+      File.mkdir_p!(Path.join(project, "lib"))
+
+      File.write!(Path.join(project, "mix.exs"), """
+      defmodule Configured.MixProject do
+        use Mix.Project
+        def project, do: [app: :configured, version: "0.1.0", config_path: "config/#{name}"]
+      end
+      """)
+
+      File.write!(Path.join([project, "config", name]), """
+      import Config
+      false = File.exists?("config/evaluated")
+      File.write!("config/evaluated", "")
+      config :configured, value: 42
+      """)
+
+      File.write!(Path.join(project, "lib/configured.ex"), """
+      defmodule Configured do
+        @value Application.compile_env!(:configured, :value)
+        def value, do: {@value, Application.fetch_env!(:configured, :value)}
+      end
+      """)
+
+      assert {:ok, %{dir: dir}} =
+               Source.compile_project(project, opts(tmp, out: "#{name}.bundle"))
+
+      {:ok, vm} = Kettlecorn.start_link(TestRuntime.opts(app: dir))
+      assert {:ok, %{"value" => {42, 42}}} = Kettlecorn.eval(vm, "Configured.value()")
+      Kettlecorn.stop(vm)
+    end
   end
 
   # A Hex tarball: an uncompressed tar of VERSION, metadata.config, and
@@ -143,7 +226,10 @@ defmodule Kettlecorn.SourceTest do
     """)
 
     File.write!(Path.join(project, "mix.lock"), """
-    %{"counting": {:hex, :counting, "1.0.0", "#{checksum}", [:mix], [], "hexpm", "#{checksum}"}}
+    %{
+      "counting": {:hex, :counting, "1.0.0", "#{checksum}", [:mix], [], "hexpm", "#{checksum}"},
+      "other": {:hex, :counting, "1.0.0", "#{checksum}", [:mix], [], "hexpm", "#{checksum}"}
+    }
     """)
 
     File.write!(

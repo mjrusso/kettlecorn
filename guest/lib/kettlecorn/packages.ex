@@ -10,11 +10,7 @@ defmodule Kettlecorn.Packages do
   @output @workspace <> "/output"
   @repository "https://repo.hex.pm/tarballs/"
 
-  def run do
-    Kettlecorn.Job.run(@workspace, fn request ->
-      %{ok: execute(Map.put_new(request, "max_bytes", 64 * 1024 * 1024))}
-    end)
-  end
+  def run, do: Kettlecorn.Job.run(@workspace, &execute/1)
 
   defp execute(%{"action" => "plan"}),
     do: %{packages: Lock.packages(File.read!(Path.join(@workspace, "mix.lock")))}

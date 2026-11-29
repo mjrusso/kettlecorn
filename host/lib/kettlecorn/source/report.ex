@@ -2,13 +2,6 @@ defmodule Kettlecorn.Source.Report do
   @moduledoc false
   # Keep guest-provided names as strings to avoid creating atoms on the host.
 
-  def decode(output), do: Kettlecorn.Runtime.Report.decode(output, 0, &legacy/1)
-
-  defp legacy(%{"outcome" => "locked"} = report), do: locked(report)
-  defp legacy(%{"outcome" => "composed"} = report), do: composed(report)
-  defp legacy(%{"outcome" => "inspected"} = report), do: inspected(report)
-  defp legacy(report), do: compiled(report)
-
   def compiled(%{"outcome" => "compiled", "digest" => digest} = report)
       when is_binary(digest) do
     with {:ok, diagnostics} <- all(report["diagnostics"], &diagnostic/1),
@@ -85,14 +78,6 @@ defmodule Kettlecorn.Source.Report do
       {:ok, %{application: name, modules: modules, resource: resource}}
     end
   end
-
-  defp application(%{"application" => name, "modules" => modules}) when is_binary(name),
-    do:
-      application(%{
-        "application" => name,
-        "modules" => modules,
-        "resource" => %{"status" => "invalid"}
-      })
 
   defp application(_entry), do: :error
 

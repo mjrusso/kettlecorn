@@ -8,7 +8,7 @@ use crate::engine::{
     streams::Streams,
 };
 use anyhow::{Context, Result};
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::File;
@@ -26,9 +26,7 @@ use std::time::Duration;
     name = "kettlecorn-launcher",
     version,
     about = "Run a Kettlecorn guest with the bundled Wasmtime engine",
-    after_help = "Run `kettlecorn-launch compile --help`, `compile-project --help`, \
-                  `lock-project --help`, `compose --help`, or `calls --help` to build \
-                  application bundles from source and report their calls."
+    after_help = application::help()
 )]
 struct Args {
     /// Platform runtime directory containing the launcher and guest files
@@ -405,10 +403,11 @@ pub fn main() {
     // Establish the error sink and marker before argument validation, so a
     // malformed host invocation still confirms termination to Kettlecorn.VM.
     let raw = std::env::args_os().collect::<Vec<_>>();
-    if matches!(
-        raw.get(1).and_then(|a| a.to_str()),
-        Some("compile" | "compile-project" | "lock-project" | "compose" | "calls")
-    ) {
+    if raw
+        .get(1)
+        .and_then(|a| a.to_str())
+        .is_some_and(application::Command::has_subcommand)
+    {
         std::process::exit(application::main(raw));
     }
     let end = raw.iter().position(|arg| arg == "--").unwrap_or(raw.len());

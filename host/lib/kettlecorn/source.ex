@@ -48,6 +48,7 @@ defmodule Kettlecorn.Source do
   """
   @type calls :: %{
           application: String.t(),
+          resource: application_resource(),
           modules: [
             %{
               module: String.t(),
@@ -57,6 +58,22 @@ defmodule Kettlecorn.Source do
             }
           ]
         }
+
+  @typedoc """
+  Startup properties from the application's `.app` file. A `nil` dependency
+  list means the property has an invalid value. The flags for included
+  applications and start phases are false for `[]` and `:undefined`.
+  """
+  @type application_resource ::
+          :invalid
+          | :non_ascii
+          | %{
+              applications: [String.t()] | nil,
+              optional_applications: [String.t()] | nil,
+              included_applications: boolean(),
+              start_phases: boolean(),
+              start_module: :absent | :invalid | {:module, String.t()}
+            }
 
   @type diagnostic :: %{
           severity: :warning | :error,
@@ -84,20 +101,38 @@ defmodule Kettlecorn.Source do
   @limits [
     max_memory: [
       type: :pos_integer,
-      default: 512 * 1024 * 1024,
-      doc: "Each disposable guest's linear memory cap in bytes."
+      doc:
+        "Each disposable guest's linear memory cap in bytes. Defaults to 512 MiB for `compile/2` and 1 GiB for the Mix commands and `calls/2`."
     ],
     max_lifetime: [
       type: :pos_integer,
-      default: 30_000,
-      doc: "Each disposable guest's wall-clock limit in milliseconds."
+      doc:
+        "Each disposable guest's wall-clock limit in milliseconds. Defaults to 30,000 for `compile/2` and 300,000 for the Mix commands and `calls/2`."
     ],
     max_fuel: [
       type: {:or, [:pos_integer, {:in, [:infinity]}]},
-      default: :infinity,
       doc: """
-      Each disposable guest's CPU budget in Wasmtime fuel units, which, unlike
-      `:max_lifetime`, does not depend on host load.
+      Each disposable guest's CPU budget in Wasmtime fuel units. The budget
+      is independent of host load. Defaults to `:infinity`.
+      """
+    ]
+  ]
+
+  @compile_output [
+    calls: [
+      type: :boolean,
+      doc: """
+      Inspect the bundle in a separate guest and return one `t:calls/0` per
+      application, including dependencies. The bundle contains the stripped
+      `.beam` files inspected for the reports. Stripping can change the digest.
+      Builds with and without reports use separate cache entries. Defaults to `false`.
+      """
+    ],
+    cache: [
+      type: {:or, [{:in, [:per_user, false]}, :string]},
+      doc: """
+      `:per_user`, `false`, or a private cache directory. Disable it for builds
+      that read inputs outside the sources, such as the current time. Defaults to `:per_user`.
       """
     ]
   ]
@@ -133,87 +168,42 @@ defmodule Kettlecorn.Source do
                         Cooked or compiled bundle directories whose modules are available to macros
                         and parse transforms, and which the output bundle includes.
                         """
-                      ],
-                      calls: [
-                        type: :boolean,
-                        default: false,
-                        doc: """
-                        Inspect the bundle's modules in a second guest and return one
-                        `t:calls/0` per application, including dependencies. The bundle contains
-                        the exact stripped `.beam` files the reports describe. Stripping can
-                        change the digest. The cache keeps both modes separate.
-                        """
-                      ],
-                      cache: [
-                        type: {:or, [{:in, [:per_user, false]}, :string]},
-                        default: :per_user,
-                        doc: """
-                        `:per_user`, `false`, or a private cache directory. Disable it for builds
-                        that read inputs outside the sources, such as the current time.
-                        """
                       ]
-                    ] ++ @limits ++ @out ++ @runtime
+                    ] ++ @compile_output ++ @limits ++ @out ++ @runtime
                   )
 
   @project [
-    calls: [
-      type: :boolean,
-      default: false,
-      doc: """
-      Also read the compiled modules in a second guest and return one
-      `t:calls/0` per application, as `compile/2` does.
-      """
-    ],
-    cache: [
-      type: {:or, [{:in, [:per_user, false]}, :string]},
-      default: :per_user,
-      doc: "`:per_user`, `false`, or a private cache directory for compiled projects."
-    ],
-    reuse_package_builds: [
-      type: :boolean,
-      default: false,
-      doc: """
-      Reuse dependency builds when only `lib/` or `src/` changes. Enable it only
-      if `mix.exs` and configuration can run without those directories and
-      configure dependencies the same way. `cache: false` disables reuse.
-      """
-    ],
-    package_dir: [
-      type: :string,
-      doc: """
-      A directory of `<name>-<version>.tar` files, such as Hex's
-      `~/.hex/packages/hexpm`, searched before `:packages`.
-      """
-    ],
-    packages: [
-      type: {:or, [{:in, [:per_user, false]}, :string]},
-      default: :per_user,
-      doc: """
-      `:per_user`, `false`, or a private directory that keeps downloaded package
-      tarballs by checksum.
-      """
-    ],
-    download: [
-      type: :boolean,
-      default: true,
-      doc: """
-      Download locked packages missing from `:package_dir` and `:packages` from
-      repo.hex.pm. With `false`, every package must be in one of them, so the build
-      runs offline.
-      """
-    ],
-    max_memory: [
-      type: :pos_integer,
-      default: 1024 * 1024 * 1024,
-      doc: "Each disposable guest's linear memory cap in bytes."
-    ],
-    max_lifetime: [
-      type: :pos_integer,
-      default: 300_000,
-      doc: "Each disposable guest's wall-clock limit in milliseconds."
-    ],
-    max_fuel: Keyword.fetch!(@limits, :max_fuel)
-  ]
+             reuse_package_builds: [
+               type: :boolean,
+               doc: """
+               Reuse dependency builds when only `lib/` or `src/` changes. Enable it only
+               if `mix.exs` and configuration can run without those directories and
+               configure dependencies the same way. `cache: false` disables reuse. Defaults to `false`.
+               """
+             ],
+             package_dir: [
+               type: :string,
+               doc: """
+               A directory of `<name>-<version>.tar` files, such as Hex's
+               `~/.hex/packages/hexpm`, searched before `:packages`.
+               """
+             ],
+             packages: [
+               type: {:or, [{:in, [:per_user, false]}, :string]},
+               doc: """
+               `:per_user`, `false`, or a private directory that keeps downloaded package
+               tarballs by checksum. Defaults to `:per_user`.
+               """
+             ],
+             download: [
+               type: :boolean,
+               doc: """
+               Allow downloads from repo.hex.pm. Set to `false` for offline
+               builds, which read tarballs from `:package_dir` or `:packages`.
+               A compiled-bundle cache hit skips package lookup. Defaults to `true`.
+               """
+             ]
+           ] ++ @compile_output ++ @limits
 
   @project_schema NimbleOptions.new!(@project ++ @out ++ @runtime)
 
@@ -238,6 +228,8 @@ defmodule Kettlecorn.Source do
   A compiler error or a module refused by the inspector returns
   `{:error, {:compile, diagnostics}}`. Other errors return `{:error, message}`.
 
+  Raises `ArgumentError` unless every source path and its contents are UTF-8 strings.
+
   #{NimbleOptions.docs(@compile_schema)}
   """
   @spec compile(%{String.t() => String.t()}, keyword()) ::
@@ -252,14 +244,7 @@ defmodule Kettlecorn.Source do
   def compile(sources, opts) when is_map(sources) do
     opts = Options.validate!(opts, @compile_schema)
 
-    with {:ok, runtime} <- Runtime.find(opts),
-         {:ok, request} <- request(sources, opts) do
-      build(opts[:out], fn work, bundle ->
-        path = Path.join(work, "request.json")
-        File.write!(path, JSON.encode!(request))
-        Runtime.tool(runtime, "compile", ["--request", path, "--output", bundle])
-      end)
-    end
+    build(opts, "compile", request(sources, opts), &Report.compiled/1)
   end
 
   @doc """
@@ -268,12 +253,13 @@ defmodule Kettlecorn.Source do
   `include/`, `lib/`, `priv/`, and `src/`. Projects with Hex dependencies
   need a lockfile.
 
-  The project's and the packages' code runs only in the compiler guest, which has
-  no grants. The compiler checks `:package_dir`, then `:packages`. If downloads are
-  enabled, a separate guest fetches missing packages from repo.hex.pm. That guest
-  has HTTP access only to repo.hex.pm and runs no package code. Every package must
-  match its checksum in the lock. Mix generates each application's `.app` file. The
-  project's `config/config.exs` becomes the bundle's `sys.config`.
+  The launcher checks `:package_dir`, then `:packages`. If downloads are enabled,
+  a separate guest with HTTP access limited to `repo.hex.pm` fetches missing
+  tarballs. Project and package code runs in compiler guests with no grants.
+  Every package must match its checksum in the lock. The locked tarballs can
+  total up to 64 MiB.
+  Mix generates each application's `.app` file. The configuration Mix loads
+  from the project's `:config_path` becomes the bundle's `sys.config`.
 
   Returns `{:ok, %{dir: out, digest: digest, diagnostics: warnings, calls: calls}}`,
   with `calls` a list with one entry per application, or nil unless `:calls` is
@@ -294,26 +280,13 @@ defmodule Kettlecorn.Source do
   def compile_project(dir, opts) do
     opts = Options.validate!(opts, @project_schema)
 
-    request = %{
-      project: Path.expand(dir),
-      max_memory: opts[:max_memory],
-      max_lifetime_ms: opts[:max_lifetime],
-      max_fuel: if(opts[:max_fuel] != :infinity, do: opts[:max_fuel]),
-      calls: opts[:calls],
-      cache: cache(opts[:cache]),
-      reuse_package_builds: opts[:reuse_package_builds],
-      package_directory: opts[:package_dir] && Path.expand(opts[:package_dir]),
-      packages: cache(opts[:packages]),
-      download: opts[:download]
-    }
+    request =
+      %{
+        project: Path.expand(dir),
+        options: project_options(opts)
+      }
 
-    with {:ok, runtime} <- Runtime.find(opts) do
-      build(opts[:out], fn work, bundle ->
-        path = Path.join(work, "request.json")
-        File.write!(path, JSON.encode!(request))
-        Runtime.tool(runtime, "compile-project", ["--request", path, "--output", bundle])
-      end)
-    end
+    build(opts, "compile-project", request, &Report.compiled/1)
   end
 
   @doc """
@@ -340,35 +313,10 @@ defmodule Kettlecorn.Source do
   def lock_project(dir, opts \\ []) do
     opts = Options.validate!(opts, @lock_schema)
 
-    request = %{
-      project: Path.expand(dir),
-      max_memory: opts[:max_memory],
-      max_lifetime_ms: opts[:max_lifetime],
-      max_fuel: if(opts[:max_fuel] != :infinity, do: opts[:max_fuel]),
-      packages: cache(opts[:packages])
-    }
+    request =
+      %{project: Path.expand(dir), options: lock_options(opts)}
 
-    with {:ok, runtime} <- Runtime.find(opts) do
-      work =
-        Path.join(
-          System.tmp_dir!(),
-          "kettlecorn-lock-" <> Base.url_encode64(:crypto.strong_rand_bytes(9), padding: false)
-        )
-
-      File.mkdir!(work)
-      File.chmod!(work, 0o700)
-
-      try do
-        path = Path.join(work, "request.json")
-        File.write!(path, JSON.encode!(request))
-
-        with {:ok, output} <- Runtime.tool(runtime, "lock-project", ["--request", path]) do
-          Report.decode(output)
-        end
-      after
-        File.rm_rf(work)
-      end
-    end
+    launch(opts, "lock-project", request, &Report.locked/1)
   end
 
   @doc """
@@ -385,11 +333,7 @@ defmodule Kettlecorn.Source do
   def compose([_ | _] = bundles, opts) do
     opts = Options.validate!(opts, @compose_schema)
 
-    with {:ok, runtime} <- Runtime.find(opts) do
-      build(opts[:out], fn _work, bundle ->
-        Runtime.tool(runtime, "compose", ["--output", bundle | Enum.map(bundles, &Path.expand/1)])
-      end)
-    end
+    build(opts, "compose", %{bundles: Enum.map(bundles, &Path.expand/1)}, &Report.composed/1)
   end
 
   @doc """
@@ -398,94 +342,101 @@ defmodule Kettlecorn.Source do
   the bundle's `.beam` files and leaves the original files untouched.
   To get a bundle containing the inspected files, compile with `calls: true`.
 
-  Returns `{:ok, [calls]}`, one entry per application, or `{:error, message}`,
-  including when the reader refuses a module.
+  Returns `{:ok, [calls]}`, one entry per application,
+  `{:error, {:compile, diagnostics}}` for refused modules, or `{:error, message}`.
 
   #{NimbleOptions.docs(@calls_schema)}
   """
-  @spec calls(Path.t(), keyword()) :: {:ok, [calls()]} | {:error, String.t()}
+  @spec calls(Path.t(), keyword()) ::
+          {:ok, [calls()]} | {:error, String.t() | {:compile, [diagnostic()]}}
   def calls(bundle, opts \\ []) do
     opts = Options.validate!(opts, @calls_schema)
 
-    fuel =
-      if opts[:max_fuel] == :infinity, do: [], else: ["--fuel", to_string(opts[:max_fuel])]
-
-    args = [
-      "--max-memory",
-      to_string(opts[:max_memory]),
-      "--lifetime-ms",
-      to_string(opts[:max_lifetime]),
-      Path.expand(bundle) | fuel
-    ]
-
-    with {:ok, runtime} <- Runtime.find(opts),
-         {:ok, output} <- Runtime.tool(runtime, "calls", args) do
-      Report.decode(output)
-    end
+    launch(
+      opts,
+      "calls",
+      %{bundle: Path.expand(bundle), limits: launcher_limits(opts)},
+      &Report.inspected/1
+    )
   end
 
   defp request(sources, opts) do
-    if Enum.all?(sources, fn {path, source} ->
-         is_binary(path) and is_binary(source) and String.valid?(source)
-       end) do
-      {:ok,
-       %{
-         application: %{
-           name: to_string(opts[:app]),
-           version: opts[:version],
-           applications: Enum.map(opts[:applications], &to_string/1),
-           start_module: opts[:mod] && to_string(opts[:mod])
-         },
-         sources: sources,
-         dependencies: Enum.map(opts[:deps], &Path.expand/1),
-         max_memory: opts[:max_memory],
-         max_lifetime_ms: opts[:max_lifetime],
-         max_fuel: if(opts[:max_fuel] != :infinity, do: opts[:max_fuel]),
-         calls: opts[:calls],
-         cache: cache(opts[:cache])
-       }}
-    else
-      {:error, "sources must map string paths to UTF-8 strings"}
+    unless Enum.all?(sources, fn {path, source} ->
+             is_binary(path) and String.valid?(path) and is_binary(source) and
+               String.valid?(source)
+           end) do
+      raise ArgumentError, "sources must map UTF-8 string paths to UTF-8 strings"
     end
+
+    %{
+      options: compile_options(opts),
+      application: %{
+        name: to_string(opts[:app]),
+        version: opts[:version],
+        applications: Enum.map(opts[:applications], &to_string/1),
+        start_module: opts[:mod] && to_string(opts[:mod])
+      },
+      sources: sources,
+      dependencies: Enum.map(opts[:deps], &Path.expand/1)
+    }
   end
 
+  defp compile_options(opts) do
+    omit_nil(%{limits: launcher_limits(opts), calls: opts[:calls], cache: cache(opts[:cache])})
+  end
+
+  defp lock_options(opts),
+    do: omit_nil(%{limits: launcher_limits(opts), packages: cache(opts[:packages])})
+
+  defp project_options(opts) do
+    extra = %{
+      packages: cache(opts[:packages]),
+      package_directory: opts[:package_dir] && Path.expand(opts[:package_dir]),
+      reuse_package_builds: opts[:reuse_package_builds],
+      download: opts[:download]
+    }
+
+    Map.merge(compile_options(opts), omit_nil(extra))
+  end
+
+  defp launcher_limits(opts) do
+    %{
+      max_memory: opts[:max_memory],
+      max_lifetime_ms: opts[:max_lifetime],
+      max_fuel: if(opts[:max_fuel] != :infinity, do: opts[:max_fuel])
+    }
+    |> omit_nil()
+  end
+
+  defp omit_nil(map), do: Map.reject(map, fn {_key, value} -> is_nil(value) end)
+
+  defp cache(nil), do: nil
   defp cache(:per_user), do: "per_user"
   defp cache(false), do: "disabled"
   defp cache(dir), do: %{directory: Path.expand(dir)}
 
-  # `work` sits beside `out` so the bundle reaches Dir's staging directory by a
-  # rename, which fails across file systems.
-  defp build(out, run) do
-    out = Path.expand(out)
-
-    unique = Base.url_encode64(:crypto.strong_rand_bytes(9), padding: false)
-    work = Path.join(Path.dirname(out), ".kettlecorn-source-" <> unique)
-
-    bundle = Path.join(work, "bundle")
-
-    with :ok <- File.mkdir_p(Path.dirname(out)),
-         :ok <- File.mkdir(work),
-         :ok <- File.chmod(work, 0o700) do
-      try do
-        with {:ok, output} <- run.(work, bundle),
-             {:ok, report} <- Report.decode(output),
-             :ok <- Dir.replace(out, &move(bundle, &1)) do
-          {:ok, Map.put(report, :dir, out)}
-        end
-      after
-        File.rm_rf(work)
-      end
-    else
-      {:error, reason} -> {:error, "cannot create #{work}: #{:file.format_error(reason)}"}
+  defp launch(opts, command, request, decode) do
+    with {:ok, runtime} <- Runtime.find(opts),
+         {:ok, {output, status}} <- Runtime.request(runtime, command, request) do
+      Runtime.Report.decode(output, status, decode)
     end
   end
 
-  defp move(bundle, staging) do
-    destination = Path.join(staging, "out")
-
-    case File.rename(bundle, destination) do
-      :ok -> {:ok, destination, :ok}
-      {:error, reason} -> {:error, "cannot move #{bundle}: #{:file.format_error(reason)}"}
+  defp build(opts, command, request, decode) do
+    with {:ok, runtime} <- Runtime.find(opts) do
+      build(runtime, Path.expand(opts[:out]), command, request, decode)
     end
+  end
+
+  defp build(runtime, out, command, request, decode) do
+    Dir.replace(out, fn staging ->
+      bundle = Path.join(staging, "out")
+
+      with {:ok, {output, status}} <-
+             Runtime.request(runtime, command, request, staging, ["--output", bundle]),
+           {:ok, report} <- Runtime.Report.decode(output, status, decode) do
+        {:ok, bundle, {:ok, Map.put(report, :dir, out)}}
+      end
+    end)
   end
 end
