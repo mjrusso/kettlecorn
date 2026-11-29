@@ -178,7 +178,10 @@ API reference:
 * `Kettlecorn` - evaluate code, call and cast to guest GenServers, exchange
   messages, and answer host calls.
 * `Kettlecorn.start_link/1` - start a VM and configure boot and event delivery.
-* `Kettlecorn.Sandbox` - resource limits, network grants, guest code, and caching.
+* `Kettlecorn.Source` - compile, compose, and inspect application bundles.
+* `Kettlecorn.reload/3` - replace application code and migrate process state.
+* `Kettlecorn.Sandbox` - resource limits, filesystem access, network grants,
+  guest code, and caching.
 
 [![Run in Livebook](https://livebook.dev/badge/v1/blue.svg)](https://livebook.dev/run?url=https%3A%2F%2Fgithub.com%2Fmjrusso%2Fkettlecorn%2Fblob%2Fmain%2Fhost%2Fnotebooks%2Fgetting-started.livemd)
 

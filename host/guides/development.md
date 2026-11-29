@@ -78,9 +78,10 @@ LICENSE                Apache-2.0; third-party components have separate notices
 ## Checks
 
 Run `just check` from the development shell after setting up dependencies with
-`just deps`. It runs the flake checks, lint, type checks, docs, and cooked-app
-and Rust example tests. Use `just flake-check` to run `nix flake check -L` on
-its own.
+`just deps`. It runs the flake checks, lint, type checks, docs, cooked-app
+tests, Rust example tests, and `just test-network`. The network tests need
+access to `repo.hex.pm`. Use `just flake-check` to run `nix flake check -L`
+on its own.
 
 `lint` checks Rust, Nix and Elixir formatting, unused dependencies, Credo with
 ExSlop and ExDNA, and the host's architecture rules. `typecheck` compiles
@@ -103,7 +104,7 @@ Adding an example requires its project directory and tests; no flake entry or
 dependency hash is needed.
 
 `just test-unit` runs host tests that need no guest runtime.
-Pass a file or line selector to run specific host tests:
+Pass a test file or line selector to `just test-host`.
 
 ```sh
 just test-host test/source_test.exs
@@ -116,7 +117,9 @@ Recipes that need a runtime build it from the working tree. Set
 KETTLECORN_RUNTIME=/path/to/runtime just test-host test/source_test.exs
 ```
 
-Relative paths start at the directory where you ran `just`.
+Relative `KETTLECORN_RUNTIME` paths resolve from the directory where you run
+`just`. The `test-host` recipe runs Mix from `host/`, so test selectors resolve
+from there.
 
 The flake checks run the native C stdio tests, host tests, notebook cells, and
 CLI tests for scripts, `-e`, and IEx in the Nix sandbox. They also verify the
@@ -235,10 +238,10 @@ rewrites this table; run `nix flake check` afterwards, because a new Popcorn
 or OTP can make a patch stop applying.
 
 To update Wasmtime, edit the three exact `=` pins in `rust/Cargo.toml`,
-then refresh the lockfiles for the library and standalone Rust projects:
+then refresh the lockfiles for the library and the examples workspace:
 
 ```sh
-for manifest in rust/Cargo.toml examples/rust/*/Cargo.toml; do
+for manifest in rust/Cargo.toml examples/rust/Cargo.toml; do
   cargo update --manifest-path "$manifest" -p wasmtime || exit
 done
 ```
@@ -274,6 +277,20 @@ An unchanged hash can reuse a cached output locally even when the project's
 dependencies changed. Rebuilding the fixed-output target catches that
 mismatch before CI. Example apps built with `just build-examples` use Mix
 directly and do not have fixed-output hashes.
+
+### Updating the curve plugin fixtures
+
+Generate a new lock from the trusted project and replace its lockfile after
+resolution succeeds.
+
+```sh
+trusted=examples/rust/curve-plugins/trusted
+just curve-plugins lock "$trusted" > "$trusted/mix.lock.new" &&
+  mv "$trusted/mix.lock.new" "$trusted/mix.lock"
+```
+
+The example uses this lock for every plugin. The Nix check fetches its packages
+by their outer checksums.
 
 ### Maintaining the binary cache
 

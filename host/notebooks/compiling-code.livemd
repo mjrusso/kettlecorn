@@ -124,8 +124,6 @@ allowed =
     {"erlang", "get_module_info", 2}
   ])
 
-refused_instructions = ~w(apply apply_last send loop_rec wait wait_timeout)
-
 problems = fn report ->
   calls =
     for %{module: m, function: f, arity: a, lines: lines} <- report.imports ++ report.funs,
@@ -134,7 +132,6 @@ problems = fn report ->
 
   instructions =
     for %{name: name, lines: lines} <- report.instructions,
-        name in refused_instructions,
         do: {:instruction, name, lines}
 
   for problem <- calls ++ instructions, do: {report.module, problem}
@@ -242,18 +239,19 @@ defmodule Greeter.Application do
 end
 """)
 
-{:ok, %{dir: greeter_project, calls: [%{application: "greeter"}]}} =
+{:ok, %{dir: greeter_project, calls: [%{application: "greeter", resource: resource}]}} =
   Kettlecorn.Source.compile_project(project, out: Path.join(out, "greeter-bundle"), calls: true)
+
+%{start_module: {:module, "Elixir.Greeter.Application"}} = resource
 
 {:ok, vm} = Kettlecorn.start_link(app: greeter_project)
 {:ok, %{"value" => "Hello"}} = Kettlecorn.eval(vm, "Agent.get(Greeter, & &1)")
 Kettlecorn.stop(vm)
 ```
 
-A project with Hex dependencies needs a `mix.lock` that pins them. Use
-`Kettlecorn.Source.lock_project/2` to resolve them in a guest and get the
-lockfile contents to write. With `calls: true`, you get a separate report
-for the project and each bundled dependency. See
+The report's `resource` field shows which module the application calls at
+startup. If the project has Hex dependencies, resolve them with
+`Kettlecorn.Source.lock_project/2` and save the result as `mix.lock`. See
 [Compiling Mix projects](../guides/running-applications.md#compiling-mix-projects).
 
 ## Combine plugins

@@ -187,7 +187,7 @@ See the [examples guide](examples/README.md) for setup and commands.
 |---|---|
 | [Sandbox and resource limits](host/guides/sandbox.md) | Read-only filesystems, VM limits and stats, evaluation budgets, and network allowlists |
 | [Running applications](host/guides/running-applications.md) | CLI and IEx, compiling and cooking applications, code reloads, and offline deployment |
-| [Guest API](host/guides/guest-api.md) | Guest messages, host calls, HTTP requests, and streaming |
+| [Guest API](host/guides/guest-api.md) | Guest messages, host calls, process reduction budgets, and HTTP requests |
 | [Architecture](host/guides/architecture.md) | Host and guest processes, threads, OTP patches, framing, and Popcorn |
 | [Development](host/guides/development.md) | Nix setup, binary cache, build stages, checks, and pinned versions |
 | [Performance](host/guides/performance.md) | Startup behavior and local benchmark instructions |

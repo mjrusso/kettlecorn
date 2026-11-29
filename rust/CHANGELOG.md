@@ -4,9 +4,11 @@
 
 ### Upgrading
 
-* Upgrade Kettlecorn and install its matching protocol 3 runtime with
-  `Runtime::install()` and the `installer` feature, or replace your deployed
-  runtime. Rebuild existing bundles before starting them on the new runtime.
+* Install a protocol 3 runtime with `Runtime::install()` (requires the
+  `installer` feature) or replace the runtime in your deployment.
+  Rebuild existing application bundles for the new runtime.
+* Include `filesystem` in `VmOptions` struct literals or use
+  `..VmOptions::default()`.
 * If you match `Error::Boot` from `Runtime::start`, also handle
   `Error::InvalidOptions` for invalid options such as scratch paths and
   `Error::Preparation` for failures such as component compilation.
@@ -15,26 +17,33 @@
 
 ### New capabilities
 
+* [Compile Mix projects](https://github.com/mjrusso/kettlecorn/blob/main/host/guides/running-applications.md#compiling-mix-projects)
+  and their locked Hex dependencies in a guest with `Runtime::compile_project`.
+  Use `Runtime::compile` to compile individual Elixir and Erlang source files.
+  Both APIs return `Error::Compile` with diagnostics for compiler failures.
+* Set `ProjectOptions::download` to `false` to compile offline. Use
+  `package_directory` for local tarballs, `packages` for the tarball cache, and
+  `cache` for the build cache.
+* Use `Vm::reload` to load application code in a running VM. Pass registered
+  process names in `ReloadOptions::code_change` to migrate their state. Reload
+  requires a writable root. The launcher and guest report rejections through
+  `Error::Reload`.
 * Set `VmOptions::filesystem` to `Filesystem::ReadOnly { writable_dirs }`
-  to limit writes to private scratch paths.
-* Build Elixir and Erlang application bundles in a guest with `Runtime::compile`.
-* Combine existing bundles with `Runtime::compose_bundles`.
-* Set `CompileOptions::calls` or use `Runtime::calls` to report imports, literal
-  function references, and selected instructions for each application.
-* Compile a Mix project and its locked Hex packages in a guest with
-  `Runtime::compile_project`. See the
-  [Mix compilation guide](https://github.com/mjrusso/kettlecorn/blob/main/host/guides/running-applications.md#compiling-mix-projects).
-* Set `ProjectOptions::reuse_package_builds` to reuse compiled dependencies
-  when only files under `lib/` or `src/` change.
-* Resolve Hex dependencies with `Runtime::lock_project` and write the returned
-  contents to `mix.lock`.
-* Use `Vm::reload` to load a bundle's code into a running VM. Set
-  `ReloadOptions::code_change` to run `code_change/3` for named processes.
-* Guest applications can use [`Kettlecorn.Budget`](https://github.com/mjrusso/kettlecorn/blob/main/host/guides/guest-api.md#reduction-budgets)
-  to count and limit reductions for a worker and its descendants.
+  to restrict guest writes to the scratch directories you list.
+* Set `CompileOptions::calls` or `ProjectOptions::calls` to include a call
+  report with a build. Use `Runtime::calls` to inspect an existing bundle.
+  Reports include imports, literal function references, and selected instructions.
+* Resolve Hex dependencies with `Runtime::lock_project` and save the result
+  as `mix.lock`. Enable `ProjectOptions::reuse_package_builds` to use cached
+  dependency builds when you change only files under `lib/` or `src/`.
+* Combine application bundles for one VM with `Runtime::compose_bundles`.
+* Count and limit reductions for a guest process and its descendants with
+  [`Kettlecorn.Budget`](https://github.com/mjrusso/kettlecorn/blob/main/host/guides/guest-api.md#reduction-budgets).
 
 ### Runtime and tooling
 
+* Read `memory_growth_denied` in `Stats` or the launcher's termination record
+  to see whether Wasmtime denied a request to grow the VM's linear memory.
 * When no guest is executing, the launcher stops waking up every 10 ms to
   advance Wasmtime's epoch clock.
 

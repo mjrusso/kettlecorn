@@ -3,7 +3,7 @@
 Starting a VM copies the guest filesystem and boots OTP. The launcher
 compiles the emulator on a cache miss. Reuse a VM for repeated evaluations
 from the same tenant. Give mutually untrusted tenants separate VMs. See
-[compilation cache](sandbox.md#compilation-cache) for cache configuration and
+[component cache](sandbox.md#component-cache) for cache configuration and
 trust requirements.
 
 ## Local benchmarks

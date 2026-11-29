@@ -109,6 +109,9 @@ cancelled. Further calls get `{:error, "host call capacity exhausted"}`.
 Invalid results return `{:error, "invalid host function result"}` and
 oversized replies return `{:error, "host reply too large"}`.
 `Kettlecorn.reply/3` queues a reply without confirming delivery.
+If a handler returns a function anywhere in its result, the guest receives
+the invalid result error. Passing a function to `Kettlecorn.reply/3` raises
+`ArgumentError` on the host.
 
 ### Cancellation and late replies
 
@@ -191,9 +194,8 @@ process that exceeded the limit. Other charged processes are killed when
 they next account for reductions.
 
 After the worker exits, call `Budget.close(budget)` to stop counting and get
-`{reductions_used, exceeded?}`. An exhausted budget still stops its charged
-processes as they run. Closing a budget within its limit lets its processes
-continue without charging them. Their existing attachments still prevent
+`{reductions_used, exceeded?}`. Closing a budget within its limit lets its
+processes continue without further charges. Their existing attachments prevent
 reattachment, and children they spawn after closing start without that budget.
 Use [whole-VM limits](sandbox.md) to bound all guest work.
 

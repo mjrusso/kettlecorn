@@ -5,9 +5,10 @@ Read [sandbox and resource limits](sandbox.md) before running untrusted code.
 
 ## Command line
 
-`kettlecorn-run` runs scripts, expressions, cooked applications, and IEx in a
-guest VM. It is included in every runtime. Each invocation uses a private
-writable copy of the guest filesystem, which is deleted when the command exits.
+`kettlecorn-run` runs scripts, expressions, application bundles, and IEx in a
+guest VM. It is included in every runtime. Each invocation uses a private copy
+of the guest filesystem. The copy is writable by default and is deleted when
+the command exits.
 
 ### Install and invoke
 
@@ -27,8 +28,8 @@ Put an explicit `--runtime DIR` first in the Mix form so the task can find
 that runtime's CLI before the CLI itself parses the remaining arguments.
 It preserves standard input, output, and error, and exit status.
 If the host Mix process exits, its CLI child stops and removes the private guest root.
-It does not cook or start the host project's application. Supply `--app DIR`
-to start a cooked application in the guest.
+It does not cook or start the host project's application. Pass `--app DIR`
+with a compatible bundle directory to start its entry application in the guest.
 
 With `--iex`, the task validates the runtime, prints a shell-quoted standalone
 command, and exits without starting a guest:
@@ -172,7 +173,8 @@ mix kettlecorn.install --dir .kettlecorn-runtime
 MIX_ENV=prod mix kettlecorn.cook --runtime .kettlecorn-runtime
 ```
 
-Runtime installations and cooked bundles are symlinks to directories under
+Runtime installations and bundles published by `Kettlecorn.Cook` or
+`Kettlecorn.Source` are symlinks to directories under
 `<destination>.versions/`. Add both the links and their target directories to
 `.gitignore`:
 
@@ -190,7 +192,7 @@ major release must match the runtime, and the runtime must provide any
 required dependencies absent from the bundle. If no runtime is configured
 or installed, the task prints a message and continues without these checks.
 If the selected runtime is invalid, the task stops with an error.
-The `runtime: false` dependency keeps the host library out of the guest bundle.
+For `mix kettlecorn.cook`, `runtime: false` keeps the host library out of the bundle.
 
 ### Bundle compatibility
 
@@ -253,19 +255,20 @@ The compiler gets its own copies of the inputs, no network or HTTP grants,
 and no host callbacks. The defaults are 512 MiB of Wasm memory and 30
 seconds of guest execution, with no fuel limit. Set `:max_fuel`
 (`GuestLimits::max_fuel`) to bound the compiler's CPU work independently
-of host load; macros that exhaust it fail compilation. Compiler errors are
-returned as diagnostics (`{:error, {:compile, diagnostics}}`,
-`CompileOutcome::Failed`); a successful compilation also returns its
-warnings. Diagnostic file, line, and column are optional. Input,
-filesystem, and execution failures are returned as errors.
+of host load. A compiler error or a BEAM file rejected by the inspector
+returns `{:error, {:compile, diagnostics}}` in Elixir or `Error::Compile` in Rust.
+Fuel exhaustion and lifetime expiry return `{:error, message}` in Elixir
+or `Error::Execution` in Rust. Successful builds can include warnings.
+A diagnostic's file, line, and column are optional.
 
 Source inputs and completed bundles are each limited to 64 MiB and 16,384
-files. The compiler diagnostic report is limited to 1 MiB.
+paths, including directories. The compiler diagnostic report is limited to
+1 MiB. Mix tarballs have a separate 64 MiB budget, counted once per checksum.
 
 The Elixir API publishes the bundle at `:out`. In Rust, pass
 `bundle.path().into()` as `VmOptions::app_dir` and keep the bundle handle
-alive until startup completes. Use `ApplicationBundle::persist` to save the
-bundle beyond the handle's lifetime. Both APIs report a hex SHA-256 digest
+alive until startup completes. Use `ApplicationBundle::persist` to publish it
+as a directory at a new path. Both APIs report a hex SHA-256 digest
 of the bundle's paths and contents at build time. Compare digests to check
 whether two builds produced the same bundle.
 
@@ -286,19 +289,20 @@ The [bundle layout](#bundle-layout-and-configuration) applies to both cooked
 and source-compiled applications. Combined configurations are applied in
 input order, with later values taking precedence.
 
-The default application and package caches are under
+The application cache stores compiled bundles and warnings in a private
+per-user directory. The default application and package directories are
 `$XDG_CACHE_HOME/kettlecorn/applications` and
 `$XDG_CACHE_HOME/kettlecorn/packages`. Without `XDG_CACHE_HOME`, the base is
 `~/.cache` on Linux or `~/Library/Caches` on macOS. After publishing an
 entry, the launcher evicts older entries of that cache type to try to bring
 it back to 256 MiB.
 
-Kettlecorn caches compiled files and warnings in a private per-user
-directory. It reuses them when the source files, dependencies, compiler
-settings, and runtime match a previous build. Set `:cache` to a private
-directory (`ApplicationCache::Directory` in Rust) to change the location.
-Set it to `false` (`ApplicationCache::Disabled`) if your build depends on
-inputs outside the request, such as the current time.
+The application cache key includes the source files, dependencies,
+application metadata, call-report option, and runtime. A cache hit skips
+guest compilation. Memory, lifetime, and fuel limits apply when a guest runs.
+Set `:cache` to a private directory (`ApplicationCache::Directory` in Rust)
+to change the location. Set it to `false` (`ApplicationCache::Disabled`) if
+your build depends on inputs outside the request, such as the current time.
 
 ### Call reports
 
@@ -310,6 +314,17 @@ functions), literal function references, and uses of `apply`, `apply_last`,
 available. Use the report to
 [check the bundle against an allowlist](sandbox.md#checking-programs-against-an-allowlist)
 before running it.
+
+Each application report also has a `resource` field with startup properties
+from its `.app` file. Use it to check the declared start module and dependency
+lists alongside the module calls. If your policy also checks the arguments
+passed to `start/2`, read them from the `mod` property in the bundle's `.app`
+file. In Elixir, `:invalid` means the inspector could not read or parse the
+file as an application resource. `:non_ascii` means the file contains
+non-ASCII bytes. A parsed resource can still contain an
+invalid start module or dependency list. The
+[Curve Plugins example](https://github.com/mjrusso/kettlecorn/blob/main/examples/README.md#curve-plugins)
+checks these properties before starting the VM.
 
 The published bundle contains the exact stripped `.beam` files the report
 describes. Stripping removes debug info, docs, and persisted attributes.
@@ -331,6 +346,10 @@ file, the build returns an error diagnostic.
 Names in the report are strings. To inspect an existing bundle, call
 `Kettlecorn.Source.calls/2` (`Runtime::calls`). It returns one entry per
 application based on stripped copies. The bundle keeps its original files.
+The Elixir API defaults to 1 GiB and five minutes for this inspection. In
+Rust, pass the desired `GuestLimits`. To check a Rust report against an
+allowlist, pass a predicate to `ModuleCalls::refusals`. It formats the calls
+the predicate rejects and includes every flagged instruction.
 
 ### Compiling Mix projects
 
@@ -370,16 +389,25 @@ solver can select new versions for that dependency and its transitive
 dependencies. The lock omits packages used only in `:dev` or `:test`.
 Dependency resolution supports packages from the public Hex repository (`hexpm`).
 
-A guest with no grants evaluates `mix.exs`. The host validates the reported
-requirements. A separate guest reads the signed registry and downloads the
-chosen packages from `repo.hex.pm`. Resolving a lock requires network access.
-Hex requests use the launcher's bundled public CAs. If your proxy presents
-TLS certificates signed by a private CA, use a direct connection to
-`repo.hex.pm` where your network permits it. See
-[proxy settings](sandbox.md#proxies).
+Resolving a lock requires access to `repo.hex.pm`. Hex requests use the
+launcher's bundled public CAs. If your proxy presents TLS certificates
+signed by a private CA and your network permits a direct connection, add
+`repo.hex.pm` to your comma-separated `no_proxy` or `NO_PROXY` list.
+The launcher uses the first nonblank value, checking `no_proxy` before
+`NO_PROXY`. See [proxy settings](sandbox.md#proxies).
 
 To compile offline, supply an existing lock and set `download: false`.
-The tarballs must be in the local package directory or cache.
+If the application cache contains the bundle, the launcher skips package
+lookup. When the project needs to build, its tarballs must be in the local
+package directory or package cache. If you generated the lock with
+`lock_project/2`, use the same `:packages` setting for locking and compiling.
+Both use the per-user package cache by default. In Rust, use the same
+`ApplicationCache` for `LockOptions::packages` and `ProjectOptions::packages`.
+
+```elixir
+{:ok, %{dir: dir}} =
+  Kettlecorn.Source.compile_project("plugin", out: "_kettlecorn/plugin", download: false)
+```
 
 For each locked package it needs, the launcher checks these sources in order.
 
@@ -389,48 +417,44 @@ For each locked package it needs, the launcher checks these sources in order.
    downloaded tarballs by checksum, per user by default;
 3. `repo.hex.pm`, if downloads are enabled with `:download` (`ProjectOptions::download`).
 
-A guest with no grants parses `mix.lock` as literal data. A separate guest
-receives the list of missing packages and downloads them from
-`repo.hex.pm:443`. The host uses a tarball only if its SHA-256 matches the
-lock's outer checksum.
-
 With `download: false`, a missing package produces a diagnostic for
 `mix.lock`. Diagnostics also identify unsupported repositories and lockfiles
 that contain expressions.
 
-The compiler guest has no grants. It unpacks the packages, and Mix evaluates
-the `mix.exs` files and compiles the packages and then the project, so their
-compile-time code runs only there. Mix generates each application's
-`.app` file. The project's `config/config.exs` becomes the bundle's
-`sys.config`. The guest does not evaluate `config/runtime.exs`, and protocols
-are not consolidated.
+The configuration Mix loads from the project's `:config_path` becomes the
+bundle's `sys.config`. The build skips `config/runtime.exs` and protocol
+consolidation. See [Mix project isolation](sandbox.md#compiling-mix-projects)
+for what each guest can access.
 
-The bundle contains the project and its production runtime dependencies.
-The launcher checks the output for protected OTP, Elixir, Mix, and
-`kettlecorn_guest` applications and modules. With `calls: true`, each
-application gets its own report, so you can apply different checks to the
-project's code and its dependencies.
+The bundle includes the project and the dependencies built for
+`MIX_ENV=prod`, including dependencies marked `runtime: false`. OTP starts
+dependencies according to the application's `.app` file. With `calls: true`,
+each bundled application gets its own report.
 
 Packages that build with Mix are supported. Those that need rebar3, `make`, or
 native code fail to compile, as do `:git` and `:path` dependencies and `.xrl`
 or `.yrl` sources, which need `parsetools`. Each guest defaults to 1 GiB of
 memory and five minutes.
 
-The project cache key includes the runtime and all staged project files,
-including `mix.lock`. Enable `:reuse_package_builds`
+For Mix bundles, the application cache key includes the runtime and all
+staged project files, including `mix.lock`. Enable `:reuse_package_builds`
 (`ProjectOptions::reuse_package_builds`) to reuse dependency builds when only
 `lib/` or `src/` changes. Use it only if `mix.exs` and configuration can run
 without those directories and configure dependencies the same way.
 `cache: false` disables reuse.
 
-On a dependency cache miss, the package build uses only the project files
-outside `lib/` and `src/`. Those files and the runtime also determine
-the cache key. If the package compiler rejects the build, stops early, or
-exceeds the output limit, the full project build compiles the dependencies.
+If the application cache lacks a matching dependency build, the package build
+uses the project files outside `lib/` and `src/`. Those files and the runtime
+determine the key for the dependency build. If the package compiler rejects
+the build or reaches an execution or output limit, the full project build
+compiles the dependencies.
 
-## Running the cooked application
+<a id="running-the-cooked-application"></a>
 
-Run the launcher from the installed runtime:
+## Starting an application bundle
+
+`--app DIR` accepts any compatible bundle, including cooked, source-compiled,
+and composed bundles. Run `kettlecorn-run` from the installed runtime:
 
 ```sh
 .kettlecorn-runtime/bin/kettlecorn-run --app _kettlecorn --iex
@@ -521,20 +545,20 @@ runtime application. The `{:error, {:module_conflict, modules}}` reply lists
 protected runtime modules, modules owned by applications outside the bundle,
 and modules defined by more than one application in the incoming bundle.
 
-The guest writes the bundle's applications to a new directory, loads from there every module that is new or that differs from
-the loaded one, and then removes the applications' previous directories. Either
-all of them load or none does. Modules that left an application's `ebin` are
-deleted. Applications in the VM but not in the bundle are left as they are.
+The guest writes the replacement applications to a new directory and loads
+new and changed modules as a group. The first reload loads every module in
+the bundle. Later reloads skip modules that match a previous reload's bytes
+and load path and still belong to the same application. The guest removes
+the previous directories and any modules omitted from the applications it
+replaces.
 
-A reload returns `{:error, {:invalid_modules, modules}}` if a new or changed
-module declares an `on_load` hook. Restart the VM with the new bundle to load
-that module.
+If a module to be loaded declares an `on_load` hook, reload returns
+`{:error, {:invalid_modules, modules}}`. Restart the VM with the new bundle
+to load it.
 
-`loaded` lists modules only. A reload that changes only other files, such as
-those in `priv/`, returns `loaded: []` and still replaces them. Each successful
-reload moves the bundle's applications to new directories, so
-`Application.app_dir/1` and `:code.lib_dir/1` return a new path afterwards;
-look up the path again after a reload.
+Even a reply with `loaded: []` can replace files in `priv/`. Each successful
+reload moves the bundle's applications to new directories. Look up
+`Application.app_dir/1` or `:code.lib_dir/1` again after reloading.
 
 `:timeout` (`ReloadOptions::timeout`) defaults to 30 seconds. The guest can continue
 a reload after the caller times out.
@@ -553,12 +577,10 @@ requires purging the old one. If a process still runs old code, the default
 
 ### Converting process state
 
-When new code expects a different state format, name the processes whose state
-to convert:
-
-```elixir
-Kettlecorn.reload(vm, v2, code_change: [:plugin_server])
-```
+When new code expects a different state format, pass the registered process
+names in `:code_change`. The notebook's
+[pricing plugin example](../notebooks/compiling-code.livemd#update-a-plugin-without-restarting)
+starts a GenServer, reloads its callback module, and checks the converted state.
 
 Each named process must be registered and handle `:sys` messages, as
 `GenServer` and `:gen_statem` do. If the reload loads or removes a module, the
@@ -581,6 +603,11 @@ the processes whose state was converted.
 - `{:error, {:not_resumed, names}}` takes precedence over other results.
   The named processes may still be suspended. This error can occur before
   or after loading the new code.
+
+After `:code_change_failed` or `:not_resumed`, reloads that name an affected
+process in `:code_change` return its error until that process restarts.
+The VM exits if the reloader dies during installation or migration, or if it
+cannot switch code paths after loading the module group.
 
 The guest sends callback requests in the order of `:code_change`, waiting
 up to five seconds per process before sending the next request. A callback
@@ -705,13 +732,15 @@ Cooking uses local files. To build an app offline, fetch its Hex
 dependencies before entering the offline environment, or populate Hex's
 cache in advance and set `HEX_OFFLINE=1`.
 
-### The compilation cache
+<a id="the-compilation-cache"></a>
+
+### Component cache
 
 The launcher reuses compiled code when the component and Wasmtime's
 engine compatibility key match. The key includes engine settings and CPU
 features. A cache miss triggers compilation.
 
-To warm the [compilation cache](sandbox.md#compilation-cache), start and
+To warm the [component cache](sandbox.md#component-cache), start and
 stop a VM as the deployment user with the cache path and VM options it
 will use in production. Keep the cache private to that user.
 
@@ -790,7 +819,7 @@ See [network grants](sandbox.md#network-grants) for destination access.
 `kettlecorn-run --iex` (`nix run .#iex`) starts IEx in the guest, with line
 editing, history, tab completion, and colours in a terminal. With piped
 input, it reads lines and exits at the end of input. Use `--app DIR --iex`
-to start a cooked application before entering the shell.
+to start the bundle's entry application before entering the shell.
 
 `mix kettlecorn.run --iex` prints the standalone command to run, preserving
 any supplied `--http` and `--network` flags.

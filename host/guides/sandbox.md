@@ -68,7 +68,6 @@ event is `{:stopped, nil}`. This event needs no acknowledgement.
 
 In Rust, `Vm::shutdown` returns a `Shutdown` with the final `stats` and a
 `result` that can report a guest exit or a cleanup failure.
-
 Rust's `Stats::memory_growth_denied` and the launcher's `.stopped` record
 indicate whether Wasmtime refused a request to grow the VM's linear memory.
 
@@ -434,20 +433,24 @@ each request. See the
 
 ## Checking programs against an allowlist
 
-Set `calls: true` to get a call report. Your host application decides which
-calls to allow and whether to start the VM. Build an allowlist of module,
-function, and arity entries.
+Compile with `calls: true` and check the report against an allowlist of module,
+function, and arity entries before starting the VM.
 
 Compilation with `calls: true` returns a bundle containing the same stripped
 `.beam` files the report describes. `Kettlecorn.Source.calls/2` and
 `Runtime::calls` inspect stripped copies and leave the original bundle files
 untouched. See [call reports](running-applications.md#call-reports).
 
+In Elixir, give each build you check a unique `:out` path and use that path to
+start the VM. Publishing another build at the same path can replace the bundle
+between the check and startup.
+
 1. Reject imports of functions outside the allowlist.
 2. Reject literal references to functions outside the allowlist.
 3. Reject `apply` and `apply_last`, which can call functions chosen at runtime.
-4. Reject `send`, `loop_rec`, `wait`, and `wait_timeout` when the program
-   should be unable to exchange messages.
+4. Reject `send`, `loop_rec`, `wait`, and `wait_timeout` to disallow direct
+   send and receive instructions. Review allowed functions for messaging
+   they perform on the caller's behalf.
 
 Leave code evaluation, compilation, and loading APIs off the allowlist.
 Functions that take a module and function name, such as `Task.start/3` or
@@ -457,8 +460,6 @@ function appear in the report for the module that defines it.
 Review which functions the program can obtain and invoke, including functions
 returned by allowed APIs. Host payloads cannot contain functions. A program
 that receives messages can get function values from other guest processes.
-
-Review the behavior of each allowed API.
 
 - `:erlang.send/2` (`Kernel.send/2`) reaches registered processes that do privileged work when given
   the right message, such as `:code_server` and `:init`. Refuse it, and the
@@ -470,8 +471,8 @@ Review the behavior of each allowed API.
 - `:erlang.binary_to_term/1` builds export funs of existing modules from
   bytes, even with `[:safe]`.
 
-The report includes calls from `on_load` callbacks. Stripping removes
-persisted attributes, so `module_info(:attributes)` returns an empty list.
+The report includes calls from `on_load` callbacks. Stripping preserves
+these callbacks, and they run when the VM loads the module.
 
 [Compiling code in the guest](../notebooks/compiling-code.livemd#check-a-program-against-an-allowlist)
 implements this check and shows the report for a module it refuses.
@@ -490,13 +491,13 @@ code, but the requested package names reach repo.hex.pm.
 phase in its own disposable guest. A guest with no grants parses
 `mix.lock` as literal data. A separate guest receives the missing package
 names, versions, and checksums and can reach only `repo.hex.pm:443`.
-Project and package code runs in the compiler guest with no grants. When
+Project and package code runs in compiler guests with no grants. When
 requested, a separate guest inspects the compiled modules for the call
 report without running them. With `:reuse_package_builds`, the guest that
-produces cached dependency builds sees `mix.exs` and configuration but does
-not receive `lib/` or `src/`. The host checks each tarball's SHA-256
-against the lock before caching or using it, and checks the bundle as it
-checks any input bundle.
+produces cached dependency builds receives the project files outside
+`lib/` and `src/`. The host checks each tarball's SHA-256 against the lock
+before caching or using it. It rejects bundles that replace protected
+applications or modules, including OTP, Elixir, Mix, and `kettlecorn_guest`.
 
 Treat the result as untrusted code: check its call report and give its VM
 only the grants it needs. See
@@ -526,7 +527,9 @@ process; OS-level resource limits apply to the whole Rust application.
 `Vm::shutdown` waits for execution and private-filesystem cleanup.
 See [Threads](architecture.md#threads) for scheduling and parallelism.
 
-## Compilation cache
+<a id="compilation-cache"></a>
+
+## Component cache
 
 The shared Rust engine caches native compiled components under
 `$XDG_CACHE_HOME/kettlecorn/components`, or `~/.cache/kettlecorn/components` on
@@ -538,19 +541,22 @@ root are refused. The guest receives no access to the cache.
 Native artifacts are executable host code. Any process running as your
 user can replace them. Launchers map verified artifacts so VMs using the
 same component share its compiled code. Editing or truncating a mapped
-file can crash VMs using it. The first use of a component from the old
-cache format recompiles it.
+file can crash VMs using it. The cache format uses distinct filename suffixes, so older launchers can
+share the directory using their original locks. A launcher recompiles a
+component on first use of the new format.
 
 After publishing a new artifact, the launcher tries to bring the cache
-back to 256 MiB by evicting old entries. Active mappings remain valid
-after eviction. If the cache is unavailable or the component is too
-large to cache, the VM can still compile and run it.
+back to 256 MiB by evicting old entries in the current format. Active mappings
+remain valid after eviction.
 
 In Elixir, use `compile_cache: false` to disable caching or `cache_dir: path`
 to choose a private directory. `bin/kettlecorn-launch` accepts `--no-cache`
 and `--cache-dir`. The Rust public API uses the default cache location.
-The first use compiles in memory and populates the cache; release archives ship
-portable `.wasm`, since native artifacts also depend on CPU and engine settings.
+If the selected cache directory is unavailable or the component is too large
+to cache, the launcher compiles it in memory.
+
+The launcher populates the cache on first use. Release archives ship portable
+`.wasm`, since native artifacts also depend on CPU and engine settings.
 
 The [Rust execution API](architecture.md#rust-execution-api) also retains
 prepared components in memory for in-process embedding.

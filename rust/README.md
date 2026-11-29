@@ -111,13 +111,14 @@ Call `vm.stats()` to read counters while the VM is running.
 
 `Runtime::compile` uses the runtime's Elixir and Erlang compilers in a
 disposable VM. Supply source files and any precompiled dependency bundles.
-A rejected build returns `Error::Compile` with its diagnostics.
+A compiler error or a BEAM file rejected by the inspector returns `Error::Compile`.
+Fuel exhaustion and lifetime expiry return `Error::Execution`.
 
 The compilation examples use the runtime from the [quickstart](#quickstart).
 
 ```rust
 use kettlecorn::{
-    ApplicationSpec, CompileOptions, CompileOutcome, CompileRequest, EvalOptions, VmOptions,
+    ApplicationSpec, Compilation, CompileOptions, CompileRequest, Error, EvalOptions, VmOptions,
 };
 
 let request = CompileRequest {
@@ -134,8 +135,8 @@ let request = CompileRequest {
     dependencies: vec![],
 };
 
-match runtime.compile(request, CompileOptions::default()).await? {
-    CompileOutcome::Compiled { bundle, .. } => {
+match runtime.compile(request, CompileOptions::default()).await {
+    Ok(Compilation { bundle, .. }) => {
         let mut options = VmOptions::default();
         options.app_dir = Some(bundle.path().into());
         let vm = runtime.start(options).await?;
@@ -143,11 +144,12 @@ match runtime.compile(request, CompileOptions::default()).await? {
         vm.shutdown().await.result?;
         println!("{}", answer?.result?.inspected);
     }
-    CompileOutcome::Failed { diagnostics } => {
+    Err(Error::Compile { diagnostics }) => {
         for diagnostic in diagnostics {
-            eprintln!("{}", diagnostic.message);
+            eprintln!("{diagnostic}");
         }
     }
+    Err(error) => return Err(error.into()),
 }
 ```
 
@@ -167,34 +169,37 @@ By default, a guest downloads missing packages from `repo.hex.pm`. Each
 package must match its checksum in the lock. Set `download: false` to build
 offline using the local directory and the package cache.
 
-`Runtime::lock_project` contacts `repo.hex.pm` to resolve dependencies and
-returns the contents to write to `mix.lock`.
+`Runtime::lock_project` takes a `ProjectRequest` and `LockOptions`, resolves
+dependencies against
+`repo.hex.pm`, and returns the contents of `mix.lock`.
 
 This example compiles the Mix project in `plugin/`, prints how many modules
 appear in each application's call report, and discards the temporary bundle.
-Use the returned bundle to start a VM or save it with `ApplicationBundle::persist`.
+Bind `bundle` in the `Compilation` match to start a VM with it or save it with
+`ApplicationBundle::persist`.
 
 ```rust
-use kettlecorn::{CompileOutcome, ProjectOptions, ProjectRequest};
+use kettlecorn::{Compilation, Error, ProjectOptions, ProjectRequest};
 
 let project = ProjectRequest::from_directory("plugin")?;
 let options = ProjectOptions { calls: true, ..ProjectOptions::default() };
-match runtime.compile_project(project, options).await? {
-    CompileOutcome::Compiled { calls, .. } => {
+match runtime.compile_project(project, options).await {
+    Ok(Compilation { calls, .. }) => {
         for report in calls.unwrap_or_default() {
             println!("{}: {} modules", report.application, report.modules.len());
         }
     }
-    CompileOutcome::Failed { diagnostics } => {
+    Err(Error::Compile { diagnostics }) => {
         for diagnostic in diagnostics {
-            eprintln!("{}", diagnostic.message);
+            eprintln!("{diagnostic}");
         }
     }
+    Err(error) => return Err(error.into()),
 }
 ```
 
 See [compiling Mix projects](https://github.com/mjrusso/kettlecorn/blob/main/host/guides/running-applications.md#compiling-mix-projects)
-for what runs in which guest and which packages are supported.
+for supported dependencies and offline builds.
 
 ## Reload application code
 
@@ -282,7 +287,19 @@ linear memory; host memory and disk use need separate controls.
 
 Each VM gets a writable private root by default. Set `VmOptions::filesystem`
 to `Filesystem::ReadOnly { writable_dirs }` to restrict writes to the scratch
-directories you list. See [read-only filesystems](https://github.com/mjrusso/kettlecorn/blob/main/host/guides/sandbox.md#read-only-filesystem)
+directories you list.
+
+```rust
+use kettlecorn::{Filesystem, VmOptions, WritableDirs};
+
+let mut options = VmOptions::default();
+options.filesystem = Filesystem::ReadOnly {
+    writable_dirs: WritableDirs::new(["/scratch".into()])?,
+};
+```
+
+Use `WritableDirs::default()` for a fully read-only filesystem. See
+[read-only filesystems](https://github.com/mjrusso/kettlecorn/blob/main/host/guides/sandbox.md#read-only-filesystem)
 for path requirements.
 
 Reuse a loaded `Runtime` across VMs to share prepared components. Call

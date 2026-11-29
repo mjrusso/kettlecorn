@@ -4,37 +4,39 @@
 
 ### Upgrading
 
-* Upgrade Kettlecorn and install its matching protocol 3 runtime with
-  `mix kettlecorn.install` or replace your deployed runtime. Rebuild existing
-  bundles before starting them on the new runtime.
-* Payloads sent to the guest, including eval bindings and host-call
-  replies, can no longer contain functions. Sending one raises
-  `ArgumentError`. A host handler that returns one replies
-  `{:error, "invalid host function result"}`.
+* Install a protocol 3 runtime with `mix kettlecorn.install` or replace the
+  runtime in your deployment. Rebuild existing application bundles for the
+  new runtime.
+* Kettlecorn raises `ArgumentError` if you send a function in an eval binding
+  or another guest request. If a host handler returns a function, Kettlecorn
+  sends the guest `{:error, "invalid host function result"}`.
 
 ### New capabilities
 
-* Set `filesystem: :read_only` for a
-  [read-only guest root](guides/sandbox.md#read-only-filesystem). Use
-  `filesystem: [writable_dirs: paths]` to allow writes to scratch directories.
-  On the CLI, pass `--read-only` and repeat `--writable-dir PATH` for each
-  scratch directory.
-* [Compile guest applications](guides/running-applications.md#compiling-guest-applications)
-  with `Kettlecorn.Source.compile/2`.
-* Combine existing bundles with `Kettlecorn.Source.compose/2`.
-* Set `calls: true` to report imports, literal function references, and
-  selected instructions for each application.
-* [Compile a Mix project](guides/running-applications.md#compiling-mix-projects)
-  and its locked Hex packages in a guest with `Kettlecorn.Source.compile_project/2`.
-* Set `:reuse_package_builds` to reuse compiled dependencies when only files
-  under `lib/` or `src/` change.
-* Resolve Hex dependencies with `Kettlecorn.Source.lock_project/2` and write
-  the returned contents to `mix.lock`.
-* [Reload a bundle's code](guides/running-applications.md#reloading-code)
-  into a running VM with `Kettlecorn.reload/3`. Name processes in
-  `:code_change` to run their `code_change/3` callbacks.
-* Guest applications can use [`Kettlecorn.Budget`](guides/guest-api.md#reduction-budgets)
-  to count and limit reductions for a worker and its descendants.
+* [Compile Mix projects](guides/running-applications.md#compiling-mix-projects)
+  and their locked Hex dependencies in a guest with
+  `Kettlecorn.Source.compile_project/2`. Use `Kettlecorn.Source.compile/2`
+  to compile individual Elixir and Erlang source files.
+* Set `:download` to `false` to compile offline. Use `:package_dir` for local
+  tarballs, `:packages` for the tarball cache, and `:cache` for the build cache.
+* [Reload application code](guides/running-applications.md#reloading-code)
+  in a running VM with `Kettlecorn.reload/3`. Pass registered process names in
+  `:code_change` to migrate their state. Reload requires a writable root.
+* [Restrict guest writes](guides/sandbox.md#read-only-filesystem) with
+  `filesystem: :read_only`. Use `filesystem: [writable_dirs: paths]` to grant
+  writable scratch directories. On the CLI, use `--read-only` and repeat
+  `--writable-dir PATH` for each scratch directory. `kettlecorn-run` exits with
+  status 64 if you omit `PATH`.
+* [Inspect application calls](guides/running-applications.md#call-reports)
+  by compiling with `calls: true` or passing an existing bundle to
+  `Kettlecorn.Source.calls/2`. Reports include imports, literal function
+  references, and selected instructions.
+* Resolve Hex dependencies with `Kettlecorn.Source.lock_project/2` and save
+  the result as `mix.lock`. Enable `:reuse_package_builds` to use cached
+  dependency builds when you change only files under `lib/` or `src/`.
+* Combine application bundles for one VM with `Kettlecorn.Source.compose/2`.
+* Count and limit reductions for a guest process and its descendants with
+  [`Kettlecorn.Budget`](guides/guest-api.md#reduction-budgets).
 
 ### Runtime and tooling
 

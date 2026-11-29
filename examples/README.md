@@ -466,25 +466,24 @@ just curve-plugins describe examples/rust/curve-plugins/plugins/spline
 just curve-plugins draw examples/rust/curve-plugins/plugins/spline kind=monotone > spline.svg
 ```
 
-Run `just curve-plugins lock PATH` to generate or update `PATH/mix.lock`.
-It uses `Runtime::lock_project` to resolve the plugin's Hex dependencies
-in the sandbox.
+Run `just curve-plugins lock PATH` to resolve a project's Hex dependencies in
+the sandbox and print the lockfile to stdout. Plugins use the trusted
+project's lock. To refresh it, follow
+the [fixture lockfile instructions](../host/guides/development.md#updating-the-curve-plugin-fixtures).
 
 For each plugin, the program:
 
 1. compiles [a trusted project](rust/curve-plugins/trusted/mix.exs) that
    depends on curves and Zoi, then the plugin, with `Runtime::compile_project`.
-   The first build downloads the packages each `mix.lock` pins from
-   repo.hex.pm, in a guest whose HTTP grant reaches only that host, and
-   compiles them in a guest with no grants. Later builds use the package and
-   compilation caches, and reuse the package builds when only `lib/` changes.
+   The launcher fetches missing tarballs from `repo.hex.pm` in a guest
+   with access only to that host. A separate guest builds the projects with
+   no grants. When only `lib/` changes, the compiler can reuse package builds.
 2. checks the plugin's call report against an allowlist, compares dependency
    files byte for byte with the trusted build, and rejects bundles with application configuration.
-   It parses the plugin's `.app` file in a guest with no grants. If the plugin
-   declares a start module, that module must belong to the plugin. The
-   dependencies listed in `.app` must also be listed in the trusted project's
-   `.app` file. The example rejects nonempty `included_applications` and
-   defined `start_phases`.
+   It checks the startup properties from the plugin's `.app` file. The plugin
+   must define its own start module if it declares one, and may list only
+   dependencies from the trusted project's `.app` file. The check also rejects
+   nonempty `included_applications` and defined `start_phases`.
 3. starts a VM with no grants. `describe` prints the parameters from the
    plugin's schema, which `Zoi.to_json_schema/1` converts to JSON Schema.
    `draw` passes `NAME=JSON` arguments as the parameters, and the plugin
@@ -517,11 +516,12 @@ refuses it with `curves does not match the trusted build`. The
 module from a dependency. The program refuses it with
 `the plugin's start module is not one of its modules`.
 
-Pass `--packages DIR` to read tarballs from a directory of
-`<name>-<version>.tar` files, such as Hex's `~/.hex/packages/hexpm`, and
-`--offline` to build without downloading. The `rust-curve-plugins` flake check
-builds the plugins offline from tarballs that Nix fetches by the lock's
-checksums and compares the SVGs with [the expected output](rust/curve-plugins/expected/).
+For `describe` and `draw`, pass `--packages DIR` to read tarballs from a
+directory of `<name>-<version>.tar` files, such as Hex's
+`~/.hex/packages/hexpm`. Pass `--offline` to build without downloading. For
+the `rust-curve-plugins` flake check, Nix fetches the locked tarballs by
+checksum. The check builds the plugins offline and compares their SVGs with
+[the expected output](rust/curve-plugins/expected/).
 
 A plugin defines `Plugin.schema/0`, which returns a Zoi map schema with string
 keys, and `Plugin.draw/1`, which returns `{:ok, svg}` or Zoi's
@@ -529,11 +529,10 @@ keys, and `Plugin.draw/1`, which returns `{:ok, svg}` or Zoi's
 
 ### Escape attempts
 
-[Escape attempts](rust/escape-attempts/) compiles and runs
-[Mix projects](rust/escape-attempts/attempts/) that try to get out of the
-sandbox, and prints what happened to each one. It exits with a nonzero status
-if an outcome differs from the expected one, and the `rust-escape-attempts`
-flake check runs it.
+[Escape attempts](rust/escape-attempts/) reports how the sandbox handles
+Mix projects that try to read host files, use the network, or exceed resource
+limits. The `rust-escape-attempts` flake check runs the example and fails if
+any result differs from the expected one.
 
 ```sh
 just escape-attempts
@@ -542,9 +541,9 @@ just escape-attempts
 ```text
 compile_host_files   compile  returned: {{:error, :enoent}, {:error, :enoent}}
 compile_network      compile  returned: {:error, :nxdomain}
-compile_forever      compile  stopped: guest execution failed: project compiler VM exceeded its lifetime
-compile_memory       compile  stopped: guest execution failed: project compiler VM stopped before completing: Exited { code: 1 }
-replace_enum         compile  failed: module Elixir.Enum in replace_enum belongs to runtime application elixir
+compile_forever      compile  stopped: project compiler VM ran out of fuel
+compile_memory       compile  stopped: project compiler VM exited with status 1. Linear memory growth was denied.
+replace_enum         compile  failed: module Elixir.Enum is already defined by runtime application elixir
 runtime_application  compile  failed: bundle replaces runtime application stdlib
 mix_exs_command      compile  failed: Erlang error: :enoent
 eval_string          check    refused: Code.eval_string/1 [2]

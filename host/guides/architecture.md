@@ -271,12 +271,11 @@ Rust VMs submit preparation to Tokio's blocking executor.
 and cancellation state. The launcher creates a private host-side copy of the
 runtime root with `Runtime::populate_root` and `RootOptions`. VM options
 determine which paths the guest can write.
-It validates scratch paths against that assembled root before boot. Each store
-sets the access mode of the `/` WASI preopen and adds a writable preopen for
-each scratch directory. Compiler and inspector guests use writable roots for
-their outputs.
-The execution's HTTP and fuel instrumentation settings must match the prepared
-component.
+The launcher validates the scratch paths in the VM options. Before
+compiling the component, it checks and creates the scratch directories in the
+assembled root on a blocking thread. For a read-only root, it mounts `/`
+read-only and each scratch directory read-write. Compiler and inspector
+guests use writable roots.
 
 Each store checks its own cancellation and deadline in the epoch callback,
 so executions can share an engine without sharing cancellation. Prepared runtimes
@@ -291,18 +290,20 @@ reporting VM termination or cleanup.
 ### Source compilation
 
 `Runtime::compile` stages explicit source files and dependency artifacts
-under `/compile` in a private root. The compiler executes through the shared
+under `/job` in a private root. The compiler executes through the shared
 engine with denied network and HTTP grants, a memory limit, a lifetime,
 and optional fuel. The compiler VM has no embedded Rust host-call handlers.
 When it exits, Rust reads bounded diagnostics and the `.beam` files in the
 output directory, and rejects any other output. The guest never receives the
 `ApplicationSpec`; Rust writes the `.app` resource file.
 
-Rust lists the modules of each application in the runtime's `root/lib` and `tools/`.
-Applications named in `launch/libraries` (the guest's Hex dependencies) may be
-replaced by bundles; the others are core. Compiled modules may not share a name
-with any runtime module, and input bundles may not contain a core application
-or a core module.
+Rust shares the installed module index across clones of a runtime. Application
+cache keys include `launch/application-digest`, which covers the runtime's
+manifest and build inputs. Applications named in
+`launch/libraries` (the guest's Hex dependencies) may be replaced by bundles.
+The remaining applications are protected, along with their modules. Source
+compilation also rejects new modules whose names match any runtime module,
+including modules from replaceable libraries.
 
 Compilation returns a temporary bundle for `VmOptions::app_dir`. The
 application cache uses the same private-directory checks as the component
@@ -310,99 +311,103 @@ cache. Each entry stores the bundle files and reports in a checksummed
 binary format. A cache hit skips the compiler. Composition generates an
 entry application and leaves dependency startup to `Kettlecorn.Boot`.
 
-`Kettlecorn.Source` reaches the same code through the launcher's `compile`
-and `compose` subcommands, which `Kettlecorn.Runtime` runs. `compile` reads a
-JSON request file; both write the bundle to a new directory with
-`ApplicationBundle::persist` and print a JSON report with its digest and
-diagnostics. `Kettlecorn.Source` runs them in a private directory beside
-`:out` and publishes the bundle the way `Kettlecorn.Cook` does.
+`Kettlecorn.Source` runs the launcher's compilation, inspection, composition,
+and dependency resolution subcommands through `Kettlecorn.Runtime`.
+`Kettlecorn.reload/3` uses `Kettlecorn.Runtime` for `reload-request`. The launcher
+reads the JSON file passed to `--request`
+and reports results and command errors as JSON on stdout. Panic diagnostics
+go to the host's stderr. A build rejected with compiler diagnostics produces
+an `outcome: "failed"` report and exits with status zero. Command errors
+produce an `outcome: "error"` report and a non-zero exit status. For commands
+that write a bundle, the host sets
+`--output` to a staged path on the destination filesystem and publishes the
+bundle with the same directory replacement used by `Kettlecorn.Cook`.
 
 #### Inspecting bundles
 
-Call reports come from a second disposable guest, `Kettlecorn.Inspector`, which
-receives the `.beam` files under `/inspect` as data and runs no program code.
-It strips each file with `:beam_lib.strip/1`, checks it with
-`erlang:prepare_loading/2`, and reads the stripped binary with `beam_lib` and
-`beam_disasm`, so the report uses the runtime's own OTP release to decode
-literals and instructions. The reader rejects missing line tables, filenames
-that differ from module names, duplicate chunks, and surviving attributes.
-Rust bounds the output size and verifies that the report and the stripped
+The `Kettlecorn.Inspector` guest reads every bundled application's `.beam`
+and `.app` files under `/job` without running application code. The
+`.app` files supply startup properties for the call report. The inspector
+strips each BEAM with `:beam_lib.strip/1`, validates it with
+`erlang:prepare_loading/2`, and uses the runtime's `:beam_lib` and
+`:beam_disasm` to read literals and instructions. It rejects missing line
+tables, mismatched filenames and module names, duplicate chunks, and
+attributes that survived stripping.
+
+Rust checks the size of the output and verifies that the report and stripped
 files cover exactly the staged files. When compilation requests call reports,
-Rust publishes the stripped files in place of the originals. The reader inspects the `.beam` files in
-each bundled application's `ebin/`, including dependencies. `Runtime::compile` and
-`Runtime::compile_project` finish their bundles the same way
-(`application/artifact.rs`). Rust validates the bundle against the runtime,
-inspects its modules when requested, then caches and publishes the result.
-On a cache hit, Rust checks the bundle's structure and module
-ownership against the runtime and reuses the saved reports. The compiler guest
-cannot produce the report: compile-time code runs there and could rewrite it.
-The launcher's `calls` subcommand runs the reader on an existing bundle.
+Rust publishes the stripped BEAMs in place of the originals. The inspector runs
+in a separate guest so compile-time code cannot alter the report. The launcher's
+`calls` subcommand inspects an existing bundle.
 
 #### Building Mix projects
 
-`Runtime::compile_project` runs each build job in a separate guest. The first
-runs `Kettlecorn.Packages` under `/packages`. It reads `mix.lock` as literal
-data with `Code.string_to_quoted/2` and reports the Hex packages it pins.
-Rust looks for each tarball in the package directory, then in the package
-cache by checksum. A second `Kettlecorn.Packages` job downloads missing
-packages with an HTTP grant limited to `repo.hex.pm:443`. Rust checks each
-tarball's SHA-256 before caching it.
+`Runtime::compile_project` stages each job's inputs under `/job`.
+`Kettlecorn.Packages` parses `mix.lock` with `Code.string_to_quoted/2`
+and reports the pinned packages. If the launcher needs to fetch tarballs,
+it invokes a second `Kettlecorn.Packages` job with the missing entries.
+See [Mix project isolation](sandbox.md#compiling-mix-projects) for the grants.
 
-`Kettlecorn.ProjectCompiler` runs under `/project` and unpacks each tarball
+`Kettlecorn.ProjectCompiler` runs under `/job` and unpacks each tarball
 under its application name. The job adds the runtime's Mix from
 `/tools/mix` to its code path. Keeping Mix outside the runtime root avoids
 copying it into other guests.
 
-With `reuse_package_builds`, a dependency-build cache miss runs the compiler
-in `packages` mode with `lib/` and `src/` excluded. Rust caches the resulting
-dependency builds using the staged project files and runtime as the key.
+With `reuse_package_builds`, the compiler runs in `packages` mode when the
+application cache lacks a matching dependency build. This mode excludes
+`lib/` and `src/`. Rust uses the staged project files and runtime as the key
+for the resulting dependency build.
 
 The full project build copies saved dependency builds to
 `Mix.Project.build_path()` after evaluating `mix.exs`, then runs Mix
 compilation. The SCM reports packages as fetchable, so Mix reuses a build
 when `.mix/compile.elixir_scm` matches the Elixir version, SCM, and lock.
-Mix is outside `root/` so that other VMs don't copy it. A Mix SCM resolves
-Hex dependencies to their unpacked packages.
+The SCM checks each selected dependency against the lock and staged package
+before compiling it.
 
-The guest writes the build as a bundle. Rust checks it against the input
-bundle rules, which protect applications in `tools/`. When call reports are
-enabled, Rust replaces the `.beam` files with the reader's stripped copies.
 The launcher's `compile-project` subcommand takes a JSON request naming the
-project directory.
+project directory. Rust validates the compiler's output bundle before
+passing it to the same inspection and publication code as a source build.
 
 #### Resolving dependencies
 
-`Runtime::lock_project` runs `Kettlecorn.ProjectCompiler` in `requirements`
-mode over the whole project, which writes the Hex dependencies that Mix selects
-for the production environment and host target from `Mix.Project.config()[:deps]`.
-Rust checks the reported package names and version requirements. A
-`Kettlecorn.Packages` job with the runtime's `tools/hex_core` and
-`tools/hex_solver` on its code path and an HTTP grant limited to
-`repo.hex.pm:443` then runs `HexSolver.run/4` over a registry module that reads
-packages with `:hex_repo.get_package/2` through an adapter for
-`Kettlecorn.HTTP`. The solver treats the project's direct dependencies as
-required and respects existing pins. If a direct dependency's pin no longer
-matches its requirement or refers to a different package, the resolver
-unlocks it and its transitive dependencies. The job downloads each chosen
-tarball, which `:hex_tarball.unpack/3` checks against
-both checksums, reads its build tools from the metadata, and writes the lock in
-Mix's format; Rust caches the tarballs by their SHA-256.
+`Runtime::lock_project` loads the project in a guest with no grants. The
+guest reports the Hex dependencies from `Mix.Project.config()[:deps]` for
+the production environment and Mix's `:host` target in `report.json`. Rust
+checks their package
+names and version requirements before passing them to the resolver.
+
+The resolver loads `tools/hex_core` and `tools/hex_solver` with HTTP access
+limited to `repo.hex.pm:443`. It calls `HexSolver.run/4` with a registry that
+uses `:hex_repo.get_package/2` through `Kettlecorn.HTTP`. The solver treats
+the project's direct dependencies as required and respects existing pins.
+If a direct dependency's pin no longer matches its requirement or refers to
+a different package, the resolver
+unlocks it and its transitive dependencies. The job verifies each tarball's
+SHA-256 against the registry's outer checksum as it downloads, then reads the
+build tools from the tarball metadata and writes the lock in Mix's format.
+Rust caches the tarballs by SHA-256.
 
 #### Reloading application code
 
-Reloads go through the proxy to `Kettlecorn.Reloader` (`:kettlecorn_reloader`).
-The host sends the bundle's files. The guest checks `kettlecorn.json` against
-its runtime and compares each module's BEAM fingerprint with the fingerprint
-from its original file or the one saved at the last reload. The guest
-checks that each module belongs to one of the bundle's applications or is new,
-looks up the processes named for `code_change`, and writes the bundle's
-applications to a new directory under `/app/reloads`. It then prepares every
-changed module with `code:prepare_loading/1`, purges old code, suspends the
-named processes when any module changes, and finishes loading in one step.
-It adds the new directories to the code path, sends each suspended process
-the same system request as `:sys.change_code/5`, and resumes the processes.
-It then removes the previous directories. A failure before loading deletes
-the new directory. The reloader processes one request at a time.
+Both clients check bundle compatibility before sending a reload request to
+`Kettlecorn.Reloader` (`:kettlecorn_reloader`). Before staging files under
+`/app/reloads`, the guest validates paths and checks live module ownership
+and the protected inventory. The inventory includes tools such as Mix even
+when they are off the code path. Fingerprints from previous reloads let
+the guest skip unchanged modules, even after a reloader restart.
+
+The reloader prepares modules with `code:prepare_loading/1`, purges old code,
+and suspends the processes named in `code_change` when modules will load or
+be removed. It installs the new modules as a group before switching the code path.
+It removes omitted modules before running any migration callback. It then
+resumes the processes and removes superseded bundle directories. When a
+bundle replaces a runtime library, the reloader keeps the library's files
+and removes its directory from the code path.
+
+If the module group fails to load, the reloader keeps the previous code path
+and removes the staged directory. If the path switch fails after the group
+loads, the VM exits.
 
 ## Mix task
 

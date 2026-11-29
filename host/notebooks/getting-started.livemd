@@ -168,6 +168,28 @@ reachable destination. Set either grant to `[allow: rules]` to limit its
 destinations. The [network notebook](network.livemd#compare-network-grants)
 shows both grants and an allowlist.
 
+### Limit filesystem writes
+
+Start a VM with a read-only root and a writable scratch directory. The
+guest can write under `/scratch` while the rest of its filesystem stays
+read-only.
+
+```elixir
+{:ok, scratch_vm} = Kettlecorn.start_link(filesystem: [writable_dirs: ["/scratch"]])
+
+{:ok, %{"value" => {:ok, "notes"}}} =
+  Kettlecorn.eval(scratch_vm, ~S<File.write!("/scratch/notes", "notes"); File.read("/scratch/notes")>)
+
+{:ok, %{"value" => {:error, _}}} =
+  Kettlecorn.eval(scratch_vm, ~S<File.write("/tmp/notes", "notes")>)
+
+Kettlecorn.stop(scratch_vm)
+```
+
+Use `filesystem: :read_only` for a VM with no writable directories. See the
+[filesystem options](../guides/sandbox.md#read-only-filesystem) for scratch
+path requirements.
+
 ## Limits
 
 An evaluation that runs past its `:timeout` is killed. The evaluator also
