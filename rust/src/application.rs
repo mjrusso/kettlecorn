@@ -430,7 +430,7 @@ fn compiler_inputs(sources: Files) -> Result<Files> {
 
 fn cache_key(work: &CompileWork, calls: bool, runtime_digest: &[u8; 32]) -> String {
     let mut digest = Sha256::new();
-    bundle::hash_bytes(&mut digest, b"kettlecorn-application-6");
+    bundle::hash_bytes(&mut digest, b"kettlecorn-application-7");
     bundle::hash_bytes(&mut digest, &[u8::from(calls)]);
     bundle::hash_bytes(&mut digest, runtime_digest);
     bundle::hash_files(&mut digest, &work.input);

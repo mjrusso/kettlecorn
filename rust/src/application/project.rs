@@ -640,7 +640,7 @@ fn prepare(
     let cache = CacheEntry {
         directory: directory.clone(),
         key: key(
-            b"kettlecorn-project-4",
+            b"kettlecorn-project-5",
             &[
                 u8::from(options.calls),
                 u8::from(options.reuse_package_builds),

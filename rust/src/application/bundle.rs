@@ -9,7 +9,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 pub(super) const MAX_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_FILES: usize = 16_384;
+pub(super) const MAX_FILES: usize = 16_384;
 
 pub(super) type Files = BTreeMap<String, Vec<u8>>;
 pub(super) type Applications = BTreeMap<String, Files>;
