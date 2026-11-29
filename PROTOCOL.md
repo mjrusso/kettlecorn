@@ -280,14 +280,27 @@ On success:
 }}
 ```
 
-Write failures return `{:error, %{"reason" => "not_written", "message" => message}}`
-with a string message.
-
-Other failures return `{:error, %{"reason" => reason, "names" => names}}`, where
-`names` is a list of module or process names as strings. The list may be empty.
-Possible reasons are `"incompatible_bundle"`, `"module_conflict"`, `"no_process"`,
+Failures return `{:error, %{"reason" => reason, "details" => details}}`.
+The `"not_written"` reply is
+`{:error, %{"reason" => "not_written", "message" => message}}`, where
+`message` is a string.
+The `"details"` list for `"protected_application"` contains application
+names. Other rejections carry module or process names, or an empty list.
+Those reasons are `"incompatible_bundle"`, `"module_conflict"`, `"no_process"`,
 `"invalid_modules"`, `"old_code_in_use"`, `"not_suspended"`, `"not_loaded"`,
 `"code_change_failed"`, `"not_resumed"`, and `"invalid_request"`.
+
+The launcher uses the same reason and details fields in its `reload_rejected`
+JSON report when it rejects a bundle before sending it to the guest. On
+success, the launcher writes the ETF payload to `--output` and prints
+`{"outcome":"reload_request"}` on stdout. Rust's `protocol::call_payload`
+builds the proxy call for both the embedded client and the launcher. Elixir
+adds the request ID and sends the frame to the VM. Reload does not apply the
+bundle's entrypoint or `sys.config`.
+
+Elixir reload requests share the 64 MiB host frame limit. The embedded Rust
+client limits its request frames to 8 MiB. Both limits include the request
+envelope.
 
 ## Cooked applications
 

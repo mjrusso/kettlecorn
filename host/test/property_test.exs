@@ -6,6 +6,7 @@ defmodule Kettlecorn.PropertyTest do
   use ExUnitProperties
 
   alias Kettlecorn.{ETF, Pid, Protocol, Runtime}
+  alias Kettlecorn.Reload.Reply
   alias Kettlecorn.Source.Report
   alias Kettlecorn.VM.HostCalls
 
@@ -592,7 +593,18 @@ defmodule Kettlecorn.PropertyTest do
              )
   end
 
-  @named_reload_reasons ~w(old_code_in_use invalid_modules module_conflict not_loaded
+  test "launcher reload rejections use the guest's reason and details" do
+    for {reason, details, expected} <- [
+          {"incompatible_bundle", [], :incompatible_bundle},
+          {"protected_application", ["stdlib"], {:protected_application, ["stdlib"]}},
+          {"module_conflict", ["Elixir.String"], {:module_conflict, ["Elixir.String"]}}
+        ] do
+      report = JSON.encode!(%{outcome: "reload_rejected", reason: reason, details: details})
+      assert Runtime.Report.decode(report, 0, &Reply.report/1) == {:error, expected}
+    end
+  end
+
+  @named_reload_reasons ~w(old_code_in_use invalid_modules module_conflict protected_application not_loaded
     not_resumed no_process not_suspended code_change_failed)a
 
   property "reload replies decode valid results and failures without creating atoms" do
@@ -608,20 +620,20 @@ defmodule Kettlecorn.PropertyTest do
       before = :erlang.system_info(:atom_count)
       summary = %{loaded: loaded, removed: removed, migrated: migrated, unchanged: unchanged}
       wire = Map.new(summary, fn {key, value} -> {Atom.to_string(key), value} end)
-      assert Protocol.decode_reload({:ok, {:ok, wire}}) == {:ok, summary}
+      assert Reply.decode({:ok, {:ok, wire}}) == {:ok, summary}
 
       for reason <- @named_reload_reasons do
-        wire = %{"reason" => Atom.to_string(reason), "names" => loaded}
-        assert Protocol.decode_reload({:ok, {:error, wire}}) == {:error, {reason, loaded}}
+        wire = %{"reason" => Atom.to_string(reason), "details" => loaded}
+        assert Reply.decode({:ok, {:error, wire}}) == {:error, {reason, loaded}}
       end
 
       for reason <- [:incompatible_bundle, :invalid_request] do
-        wire = %{"reason" => Atom.to_string(reason), "names" => []}
-        assert Protocol.decode_reload({:ok, {:error, wire}}) == {:error, reason}
+        wire = %{"reason" => Atom.to_string(reason), "details" => []}
+        assert Reply.decode({:ok, {:error, wire}}) == {:error, reason}
       end
 
       wire = %{"reason" => "not_written", "message" => message}
-      assert Protocol.decode_reload({:ok, {:error, wire}}) == {:error, {:not_written, message}}
+      assert Reply.decode({:ok, {:error, wire}}) == {:error, {:not_written, message}}
       assert :erlang.system_info(:atom_count) == before
     end
   end
@@ -635,15 +647,15 @@ defmodule Kettlecorn.PropertyTest do
 
     check all(
             reason <- one_of([string(:printable), member_of(known)]),
-            body <- map_of(member_of(["names", "message"]), plain_term(), max_length: 2),
+            body <- optional_map(%{"details" => plain_term(), "message" => plain_term()}),
             success <-
               fixed_map(Map.new(~w(loaded removed unchanged migrated), &{&1, plain_term()})),
             payload <- plain_term()
           ) do
       before = :erlang.system_info(:atom_count)
-      assert_result(Protocol.decode_reload({:ok, {:error, Map.put(body, "reason", reason)}}))
-      assert_result(Protocol.decode_reload({:ok, {:ok, success}}))
-      assert_result(Protocol.decode_reload({:ok, payload}))
+      assert_result(Reply.decode({:ok, {:error, Map.put(body, "reason", reason)}}))
+      assert_result(Reply.decode({:ok, {:ok, success}}))
+      assert_result(Reply.decode({:ok, payload}))
       assert :erlang.system_info(:atom_count) == before
     end
   end

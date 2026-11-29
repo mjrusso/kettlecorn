@@ -1,4 +1,3 @@
-use super::MAX_FRAME_BYTES;
 use anyhow::{Context, Result, bail, ensure};
 use num_bigint::{BigInt, Sign};
 use std::borrow::Cow;
@@ -464,24 +463,26 @@ impl<'a> Decoder<'a> {
     }
 }
 
-pub(super) fn encode(value: &Value, frame: &mut Vec<u8>) -> Result<()> {
-    frame.push(VERSION);
-    Encoder {
+pub(super) fn encode(value: &Value, frame: &mut Vec<u8>, limit: usize) -> Result<()> {
+    let mut encoder = Encoder {
         bytes: frame,
         budget: Budget::default(),
-    }
-    .term(0, value)
+        limit,
+    };
+    encoder.append(&[VERSION])?;
+    encoder.term(0, value)
 }
 
 struct Encoder<'a> {
     bytes: &'a mut Vec<u8>,
     budget: Budget,
+    limit: usize,
 }
 
 impl Encoder<'_> {
     fn append(&mut self, bytes: &[u8]) -> Result<()> {
         ensure!(
-            self.bytes.len() + bytes.len() <= 4 + MAX_FRAME_BYTES,
+            self.bytes.len() + bytes.len() <= self.limit,
             "request exceeds frame limit"
         );
         self.bytes.extend_from_slice(bytes);

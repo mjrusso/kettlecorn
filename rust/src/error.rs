@@ -1,4 +1,4 @@
-use crate::{CompileDiagnostic, Value};
+use crate::{CompileDiagnostic, ReloadFailure, Value};
 use std::fmt;
 
 #[derive(Debug)]
@@ -29,14 +29,10 @@ pub enum Error {
     },
     Protocol(anyhow::Error),
     GuestCall(Value),
-    /// The guest reported a reload error. See the
+    /// A reload was rejected during preflight or by the guest. See the
     /// [reload protocol](https://github.com/mjrusso/kettlecorn/blob/main/PROTOCOL.md#reloading-application-code)
     /// for the reason codes and their details.
-    Reload {
-        reason: String,
-        names: Vec<String>,
-        message: Option<String>,
-    },
+    Reload(ReloadFailure),
 }
 
 impl Error {
@@ -87,19 +83,7 @@ impl fmt::Display for Error {
                 Ok(())
             }
             Self::Protocol(error) => contextual(formatter, "guest protocol error: ", error),
-            Self::Reload {
-                reason,
-                message: Some(message),
-                ..
-            } => {
-                write!(formatter, "reload failed: {reason}: {message}")
-            }
-            Self::Reload { reason, names, .. } if names.is_empty() => {
-                write!(formatter, "reload failed: {reason}")
-            }
-            Self::Reload { reason, names, .. } => {
-                write!(formatter, "reload failed: {reason}: {}", names.join(", "))
-            }
+            Self::Reload(failure) => write!(formatter, "reload failed: {failure}"),
             Self::GuestCall(reason) => write!(
                 formatter,
                 "guest call failed: {}",

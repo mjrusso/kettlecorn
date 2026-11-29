@@ -29,6 +29,8 @@ pub(super) enum Command {
     Compose(OutputArgs),
     /// Report imports, literal function references, and selected instructions
     Calls(RequestArgs),
+    /// Validate and read a bundle for a host reload
+    ReloadRequest(OutputArgs),
 }
 
 pub(super) fn help() -> clap::builder::StyledStr {
@@ -90,6 +92,15 @@ struct Lock {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Reload {
+    bundle: PathBuf,
+    purge: crate::Purge,
+    code_change: Vec<String>,
+    timeout_ms: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Calls {
     bundle: PathBuf,
     #[serde(
@@ -124,6 +135,11 @@ enum Report {
     },
     Error {
         message: String,
+    },
+    ReloadRequest,
+    ReloadRejected {
+        reason: &'static str,
+        details: Vec<String>,
     },
     Inspected {
         calls: Vec<CallReport>,
@@ -241,6 +257,33 @@ async fn run(command: Command) -> Result<Report> {
             let digest = bundle.digest().to_owned();
             bundle.persist(output)?;
             Ok(Report::Composed { digest })
+        }
+        Command::ReloadRequest(OutputArgs { input, output }) => {
+            use crate::protocol;
+            let wire: Reload = request(&input.request)?;
+            let runtime = Runtime::load(input.runtime)?;
+            let bundle =
+                match runtime.reload_bundle(&wire.bundle, protocol::MAX_HOST_FRAME_BYTES as u64) {
+                    Ok(bundle) => bundle,
+                    Err(Error::Reload(crate::ReloadFailure::Rejected { reason, names })) => {
+                        return Ok(Report::ReloadRejected {
+                            reason: reason.as_str(),
+                            details: names,
+                        });
+                    }
+                    Err(error) => return Err(error.into()),
+                };
+            let payload = bundle.into_request(wire.purge, wire.code_change);
+            let bytes =
+                protocol::host_call_payload("kettlecorn_reloader", payload, wire.timeout_ms)?;
+            use std::io::Write;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&output)
+                .and_then(|mut file| file.write_all(&bytes))
+                .with_context(|| format!("write {}", output.display()))?;
+            Ok(Report::ReloadRequest)
         }
         Command::Calls(input) => {
             let wire: Calls = request(&input.request)?;

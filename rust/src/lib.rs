@@ -30,7 +30,7 @@ pub use application::{
     ApplicationBundle, ApplicationCache, ApplicationResource, ApplicationSpec, Call, CallReport,
     Compilation, CompileDiagnostic, CompileOptions, CompileRequest, DiagnosticSeverity,
     GuestLimits, Instruction, LockOptions, ModuleCalls, ProjectOptions, ProjectRequest, Purge,
-    ReloadOptions, Reloaded, StartModule, display_module_name,
+    ReloadFailure, ReloadOptions, ReloadReason, Reloaded, StartModule, display_module_name,
 };
 #[cfg(feature = "cli")]
 #[doc(hidden)]

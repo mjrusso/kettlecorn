@@ -1,13 +1,15 @@
 use super::bundle;
-use crate::{Error, Value, Vm, protocol};
-use anyhow::{Context, anyhow};
-use std::collections::BTreeMap;
+use crate::engine::runtime_applications::RuntimeApplications;
+use crate::{Error, Runtime, Value, Vm, protocol};
+use anyhow::anyhow;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
 
 /// What [`Vm::reload`] does with processes still running a version of a changed
 /// module older than the current one.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Purge {
     /// Leave them running and refuse the reload.
     #[default]
@@ -53,6 +55,129 @@ pub struct Reloaded {
     pub migrated: Vec<String>,
 }
 
+macro_rules! reload_reasons {
+    ($($name:ident => $wire:literal),+ $(,)?) => {
+        /// Reason the launcher or guest rejected a reload.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[non_exhaustive]
+        pub enum ReloadReason { $($name),+ }
+
+        impl ReloadReason {
+            pub(crate) fn as_str(self) -> &'static str {
+                match self { $(Self::$name => $wire),+ }
+            }
+
+            fn parse(reason: &str) -> Option<Self> {
+                match reason {
+                    $($wire => Some(Self::$name),)+
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+reload_reasons! {
+    InvalidRequest => "invalid_request",
+    IncompatibleBundle => "incompatible_bundle",
+    ModuleConflict => "module_conflict",
+    ProtectedApplication => "protected_application",
+    NoProcess => "no_process",
+    InvalidModules => "invalid_modules",
+    OldCodeInUse => "old_code_in_use",
+    NotSuspended => "not_suspended",
+    NotLoaded => "not_loaded",
+    CodeChangeFailed => "code_change_failed",
+    NotResumed => "not_resumed",
+}
+
+/// Details of a rejected reload.
+#[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ReloadFailure {
+    NotWritten {
+        message: String,
+    },
+    Rejected {
+        reason: ReloadReason,
+        names: Vec<String>,
+    },
+}
+
+impl std::fmt::Display for ReloadFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotWritten { message } => write!(f, "not_written: {message}"),
+            Self::Rejected { reason, names } => {
+                f.write_str(reason.as_str())?;
+                if !names.is_empty() {
+                    write!(f, ": {}", names.join(", "))?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+pub(crate) struct ReloadBundle {
+    pub(crate) compatibility: String,
+    pub(crate) applications: bundle::Applications,
+}
+
+impl Runtime {
+    pub(crate) fn reload_bundle(&self, path: &Path, limit: u64) -> Result<ReloadBundle, Error> {
+        let installed = self.runtime_applications()?;
+        let expected = &installed.compatibility;
+        let path = bundle::compatible_directory(path, expected)
+            .map_err(Error::InvalidRequest)?
+            .ok_or_else(|| {
+                Error::Reload(ReloadFailure::Rejected {
+                    reason: ReloadReason::IncompatibleBundle,
+                    names: Vec::new(),
+                })
+            })?;
+        let applications =
+            bundle::read_applications(&path, &mut bundle::BundleBudget::within(limit))
+                .map_err(Error::InvalidRequest)?;
+        check_reload(installed, &applications)?;
+        Ok(ReloadBundle {
+            compatibility: serde_json::to_string(expected)
+                .map_err(|error| Error::InvalidRequest(error.into()))?,
+            applications,
+        })
+    }
+}
+
+fn check_reload(
+    installed: &RuntimeApplications,
+    applications: &bundle::Applications,
+) -> Result<(), Error> {
+    let mut protected = Vec::new();
+    let mut conflicts = BTreeSet::new();
+    for conflict in bundle::conflicts(applications, installed, None) {
+        match conflict {
+            bundle::Conflict::ProtectedApplication(app) => protected.push(app.to_owned()),
+            bundle::Conflict::DuplicateModule { module, .. }
+            | bundle::Conflict::RuntimeModule { module, .. } => {
+                conflicts.insert(module);
+            }
+        }
+    }
+    if !protected.is_empty() {
+        return Err(Error::Reload(ReloadFailure::Rejected {
+            reason: ReloadReason::ProtectedApplication,
+            names: protected,
+        }));
+    }
+    if !conflicts.is_empty() {
+        return Err(Error::Reload(ReloadFailure::Rejected {
+            reason: ReloadReason::ModuleConflict,
+            names: conflicts.into_iter().map(str::to_owned).collect(),
+        }));
+    }
+    Ok(())
+}
+
 impl Vm {
     /// Replaces the code of the applications in `bundle`, a cooked or compiled bundle
     /// for this runtime, while the VM runs. Reloading requires a writable root.
@@ -71,7 +196,7 @@ impl Vm {
     /// to apply configuration and application specification changes. The reload
     /// request, including the bundle files, is limited to 8 MiB.
     ///
-    /// The guest reports failures through [`Error::Reload`]. If a module to be
+    /// Reload rejections use [`Error::Reload`]. If a module to be
     /// loaded declares an `on_load` hook, the guest returns `invalid_modules`.
     /// Restart the VM with the new bundle to load it.
     /// Reason `module_conflict` names modules that belong to an application the
@@ -96,10 +221,13 @@ impl Vm {
     ) -> Result<Reloaded, Error> {
         let bundle = bundle.as_ref().to_path_buf();
         let timeout = options.timeout;
-        let request = tokio::task::spawn_blocking(move || request(&bundle, &options))
-            .await
-            .map_err(|error| Error::Application(error.into()))?
-            .map_err(Error::InvalidRequest)?;
+        let runtime = self.runtime.clone();
+        let request = tokio::task::spawn_blocking(move || {
+            let bundle = runtime.reload_bundle(&bundle, protocol::MAX_FRAME_BYTES as u64)?;
+            Ok::<_, Error>(bundle.into_request(options.purge, options.code_change))
+        })
+        .await
+        .map_err(|error| Error::Application(error.into()))??;
         let reply = self
             .call_with_timeout("kettlecorn_reloader", request, timeout)
             .await?;
@@ -107,56 +235,37 @@ impl Vm {
     }
 }
 
-fn request(bundle: &Path, options: &ReloadOptions) -> anyhow::Result<Value> {
-    let bundle = bundle
-        .canonicalize()
-        .with_context(|| format!("{} is not an application bundle", bundle.display()))?;
-    let json = bundle::read_regular(&bundle.join("kettlecorn.json"), 4096)?;
-    // The encoder enforces the frame limit on the whole request.
-    let mut files = bundle::Files::new();
-    bundle::read_tree_into(
-        &bundle.join("lib"),
-        "",
-        &mut bundle::BundleBudget::within(protocol::MAX_FRAME_BYTES as u64),
-        &mut files,
-    )?;
-    let mut applications = BTreeMap::<String, Vec<(Value, Value)>>::new();
-    for (name, bytes) in files {
-        let (app, path) = name.split_once('/').context("expected lib/<app>/...")?;
-        applications
-            .entry(app.to_owned())
-            .or_default()
-            .push((Value::from(path), Value::Binary(bytes)));
+impl ReloadBundle {
+    pub(crate) fn into_request(self, purge: Purge, code_change: Vec<String>) -> Value {
+        let purge = match purge {
+            Purge::Soft => "soft",
+            Purge::Hard => "hard",
+        };
+        Value::Tuple(vec![
+            Value::atom("reload"),
+            Value::map([
+                ("kettlecorn".into(), self.compatibility.into()),
+                (
+                    "applications".into(),
+                    Value::map(self.applications.into_iter().map(|(app, files)| {
+                        (
+                            Value::from(app),
+                            Value::map(
+                                files
+                                    .into_iter()
+                                    .map(|(path, bytes)| (Value::from(path), Value::Binary(bytes))),
+                            ),
+                        )
+                    })),
+                ),
+                ("purge".into(), purge.into()),
+                (
+                    "code_change".into(),
+                    Value::List(code_change.into_iter().map(Value::from).collect()),
+                ),
+            ]),
+        ])
     }
-    let purge = match options.purge {
-        Purge::Soft => "soft",
-        Purge::Hard => "hard",
-    };
-    Ok(Value::Tuple(vec![
-        Value::atom("reload"),
-        Value::map([
-            ("kettlecorn".into(), Value::Binary(json)),
-            (
-                "applications".into(),
-                Value::map(
-                    applications
-                        .into_iter()
-                        .map(|(app, files)| (Value::from(app), Value::map(files))),
-                ),
-            ),
-            ("purge".into(), purge.into()),
-            (
-                "code_change".into(),
-                Value::List(
-                    options
-                        .code_change
-                        .iter()
-                        .map(|name| name.as_str().into())
-                        .collect(),
-                ),
-            ),
-        ]),
-    ]))
 }
 
 fn decode(reply: Value) -> Result<Reloaded, Error> {
@@ -182,22 +291,23 @@ fn decode(reply: Value) -> Result<Reloaded, Error> {
             migrated: names("migrated")?,
         }),
         Some("error") => {
-            let string = |key| {
-                fields
-                    .get_binary(key)
+            let reason = fields
+                .get_binary("reason")
+                .and_then(|value| value.clone().into_string())
+                .ok_or_else(invalid)?;
+            let failure = if reason == "not_written" {
+                let message = fields
+                    .get_binary("message")
                     .and_then(|value| value.clone().into_string())
-            };
-            let reason = string("reason").ok_or_else(invalid)?;
-            let (names, message) = if reason == "not_written" {
-                (Vec::new(), Some(string("message").ok_or_else(invalid)?))
+                    .ok_or_else(invalid)?;
+                ReloadFailure::NotWritten { message }
             } else {
-                (names("names")?, None)
+                ReloadFailure::Rejected {
+                    reason: ReloadReason::parse(&reason).ok_or_else(invalid)?,
+                    names: names("details")?,
+                }
             };
-            Err(Error::Reload {
-                reason,
-                names,
-                message,
-            })
+            Err(Error::Reload(failure))
         }
         _ => Err(invalid()),
     }

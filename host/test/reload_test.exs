@@ -32,7 +32,7 @@ defmodule Kettlecorn.ReloadTest do
     dir
   end
 
-  defp store(tmp, name, get, code_change) do
+  defp store(tmp, name, get, code_change, extra \\ "") do
     compile(tmp, name, """
     defmodule Store do
       use GenServer
@@ -40,6 +40,7 @@ defmodule Kettlecorn.ReloadTest do
       def handle_call(:get, _from, state), do: {:reply, #{get}, state}
       #{code_change}
     end
+    #{extra}
     """)
   end
 
@@ -96,6 +97,19 @@ defmodule Kettlecorn.ReloadTest do
 
     assert value(vm, "{Counter.version(), :code.is_loaded(Counter.Extra)}") == {3, false}
     assert [_current] = value(vm, ~S{File.ls!("/app/reloads")})
+  end
+
+  test "reloads a bundle larger than the embedded Rust frame limit", %{tmp_dir: tmp} do
+    {:ok, vm} = Kettlecorn.start_link(TestRuntime.opts(app: version(tmp, 1)))
+    replacement = version(tmp, 2)
+    priv = Path.join(replacement, "lib/counter/priv")
+    File.mkdir_p!(priv)
+    File.write!(Path.join(priv, "data"), :binary.copy(<<0, 255>>, 4_500_000))
+
+    assert {:ok, %{loaded: ["Elixir.Counter"]}} =
+             Kettlecorn.reload(vm, replacement, timeout: :infinity)
+
+    assert value(vm, "Counter.version()") == 2
   end
 
   test "soft purging refuses to replace code a process still runs", %{tmp_dir: tmp} do
@@ -156,6 +170,22 @@ defmodule Kettlecorn.ReloadTest do
 
     assert {:ok, %{migrated: ["store"]}} = Kettlecorn.reload(vm, v4, code_change: [:store])
     assert value(vm, "GenServer.call(:store, :get)") == {:v4, 2}
+  end
+
+  test "migration cannot load a module omitted from the replacement", %{tmp_dir: tmp} do
+    original = store(tmp, "old", "state", "", "defmodule OldModule do end")
+    {:ok, vm} = Kettlecorn.start_link(TestRuntime.opts(app: original))
+    assert {:ok, _} = Kettlecorn.eval(vm, "GenServer.start(Store, nil, name: :store)")
+
+    replacement =
+      store(tmp, "new", "state", """
+      def code_change(_, _, []), do: {:ok, Code.ensure_loaded?(OldModule)}
+      """)
+
+    assert {:ok, %{removed: ["Elixir.OldModule"]}} =
+             Kettlecorn.reload(vm, replacement, code_change: [:store])
+
+    assert value(vm, "GenServer.call(:store, :get)") == false
   end
 
   test "reloads a preloaded module after its BEAM is overwritten", %{tmp_dir: tmp} do
@@ -239,6 +269,86 @@ defmodule Kettlecorn.ReloadTest do
     assert_receive {:DOWN, ^monitor, :process, ^vm,
                     {:shutdown, {:vm_down, {:exit_status, 1, _}}}},
                    5_000
+  end
+
+  test "reloads a module replaced from another path within its application", %{tmp_dir: tmp} do
+    {:ok, vm} = Kettlecorn.start_link(TestRuntime.opts(app: version(tmp, 1)))
+    v2 = version(tmp, 2)
+    assert {:ok, %{loaded: ["Elixir.Counter"]}} = Kettlecorn.reload(vm, v2)
+    v3 = version(tmp, 3)
+    beam = File.read!(Path.join(v3, "lib/counter/ebin/Elixir.Counter.beam"))
+
+    assert {:ok, %{"value" => true}} =
+             Kettlecorn.eval(
+               vm,
+               """
+               ebin = "/app/reloads/alternate/counter/ebin"
+               File.mkdir_p!(ebin)
+               alternate = Path.join(ebin, "Elixir.Counter")
+               File.write!(alternate <> ".beam", beam)
+               :code.soft_purge(Counter)
+               match?({:module, Counter}, :code.load_abs(String.to_charlist(alternate)))
+               """,
+               binding: %{"beam" => beam}
+             )
+
+    assert value(vm, "Counter.version()") == 3
+    assert {:ok, %{loaded: ["Elixir.Counter"]}} = Kettlecorn.reload(vm, v2)
+    assert value(vm, "Counter.version()") == 2
+  end
+
+  test "moves a byte-identical module to another application", %{tmp_dir: tmp} do
+    {:ok, vm} = Kettlecorn.start_link(TestRuntime.opts(app: version(tmp, 1)))
+    replacement = version(tmp, 2)
+    assert {:ok, %{loaded: ["Elixir.Counter"]}} = Kettlecorn.reload(vm, replacement)
+
+    old_app = Path.join(replacement, "lib/counter")
+    new_ebin = Path.join(replacement, "lib/moved/ebin")
+    File.mkdir_p!(new_ebin)
+    File.write!(Path.join(new_ebin, "moved.app"), "{application,moved,[]}.")
+
+    File.rename!(
+      Path.join(old_app, "ebin/Elixir.Counter.beam"),
+      Path.join(new_ebin, "Elixir.Counter.beam")
+    )
+
+    assert {:ok, %{loaded: ["Elixir.Counter"], removed: []}} = Kettlecorn.reload(vm, replacement)
+
+    File.rm_rf!(old_app)
+    assert {:ok, %{loaded: [], unchanged: 1}} = Kettlecorn.reload(vm, replacement)
+    assert value(vm, "Counter.version()") == 2
+  end
+
+  test "reloads an attribute-only BEAM change", %{tmp_dir: tmp} do
+    build = fn vsn ->
+      compile(tmp, "vsn-#{vsn}", """
+      defmodule Counter do
+        @vsn #{vsn}
+        def value, do: :same
+      end
+      """)
+    end
+
+    {:ok, vm} = Kettlecorn.start_link(TestRuntime.opts(app: build.(1)))
+    assert {:ok, %{loaded: ["Elixir.Counter"]}} = Kettlecorn.reload(vm, build.(2))
+    assert {:ok, %{loaded: ["Elixir.Counter"], unchanged: 0}} = Kettlecorn.reload(vm, build.(3))
+    assert value(vm, "Counter.module_info(:attributes)[:vsn]") == [3]
+  end
+
+  test "launcher preflight preserves reload reasons and names", %{tmp_dir: tmp} do
+    {:ok, vm} = Kettlecorn.start_link(TestRuntime.opts())
+    bundle = version(tmp, 1)
+
+    protected = Path.join(bundle, "lib/stdlib/ebin")
+    File.mkdir_p!(protected)
+    File.write!(Path.join(protected, "stdlib.app"), "{application,stdlib,[]}.")
+
+    assert {:error, {:protected_application, ["stdlib"]}} = Kettlecorn.reload(vm, bundle)
+
+    File.rm_rf!(Path.dirname(protected))
+    File.write!(Path.join(bundle, "lib/counter/ebin/Elixir.String.beam"), "invalid BEAM")
+
+    assert {:error, {:module_conflict, ["Elixir.String"]}} = Kettlecorn.reload(vm, bundle)
   end
 
   test "refuses a bundle for another runtime", %{tmp_dir: tmp} do

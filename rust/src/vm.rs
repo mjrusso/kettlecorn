@@ -251,6 +251,7 @@ pub struct Stats {
 /// IDs run out, further requests return [`Error::RequestIdsExhausted`].
 /// Start a new VM to submit more requests.
 pub struct Vm {
+    pub(crate) runtime: Runtime,
     client: transport::Client,
     task: JoinHandle<Result<()>>,
     cancel: Cancellation,
@@ -419,6 +420,7 @@ impl Runtime {
             result.and_then(|()| Ok(cleanup??))
         });
         let mut vm = Vm {
+            runtime: self.clone(),
             client,
             task,
             cancel,

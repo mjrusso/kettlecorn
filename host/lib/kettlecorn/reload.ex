@@ -1,40 +1,59 @@
 defmodule Kettlecorn.Reload do
   @moduledoc false
 
-  def request(bundle, opts) do
-    with {:ok, dir} <- Kettlecorn.Dir.resolve(bundle),
-         {:ok, json} <- File.read(Path.join(dir, "kettlecorn.json")) do
-      lib = Path.join(dir, "lib")
+  alias Kettlecorn.{Protocol, Runtime, Timeout, VM}
+  alias Kettlecorn.Reload.Reply
 
-      applications =
-        for app <- ls(lib), File.dir?(Path.join(lib, app)), into: %{} do
-          {app, files(Path.join(lib, app))}
-        end
+  def run(vm, bundle, opts) do
+    runtime = GenServer.call(vm, :runtime)
+    timeout = Timeout.request(opts[:timeout])
 
-      {:ok,
-       {:reload,
-        %{
-          "kettlecorn" => json,
-          "applications" => applications,
-          "purge" => Atom.to_string(opts[:purge]),
-          "code_change" => Enum.map(opts[:code_change], &Atom.to_string/1)
-        }}}
-    else
-      _ -> {:error, "#{bundle} is not an application bundle"}
+    request = %{
+      bundle: Path.expand(bundle),
+      purge: opts[:purge],
+      code_change: Enum.map(opts[:code_change], &Atom.to_string/1),
+      timeout_ms: if(timeout.proxy == :infinity, do: nil, else: timeout.proxy)
+    }
+
+    with {:ok, frame} <- prepare(runtime, request) do
+      vm
+      |> VM.call_guest(frame, timeout.host)
+      |> Reply.decode()
+    end
+  catch
+    :exit, reason -> {:error, {:vm_down, reason}}
+  end
+
+  defp prepare(runtime, request) do
+    Runtime.with_request_dir(fn work ->
+      path = Path.join(work, "reload.etf")
+
+      with {:ok, {output, status}} <-
+             Runtime.request(runtime, "reload-request", request, work, ["--output", path]),
+           :ok <- Runtime.Report.decode(output, status, &Reply.report/1),
+           {:ok, payload} <- read_payload(path) do
+        proxy_frame(payload)
+      end
+    end)
+  end
+
+  defp proxy_frame(payload) do
+    case Protocol.proxy_call_frame(payload) do
+      {:error, :too_large} -> {:error, "reload request exceeds 64 MiB"}
+      result -> result
     end
   end
 
-  defp ls(dir) do
-    case File.ls(dir) do
-      {:ok, names} -> Enum.sort(names)
-      {:error, _} -> []
-    end
-  end
+  defp read_payload(path) do
+    case File.read(path) do
+      {:ok, <<131, _::binary>> = payload} ->
+        {:ok, payload}
 
-  defp files(dir) do
-    for path <- Path.wildcard(Path.join(dir, "**"), match_dot: true),
-        File.regular?(path),
-        into: %{},
-        do: {Path.relative_to(path, dir), File.read!(path)}
+      {:ok, _} ->
+        {:error, "invalid launcher reload payload"}
+
+      {:error, reason} ->
+        {:error, "cannot read launcher reload payload: #{:file.format_error(reason)}"}
+    end
   end
 end

@@ -425,9 +425,13 @@ defmodule Kettlecorn do
   with `preload: :strict`.
 
   Returns `{:ok, %{loaded: modules, removed: modules, unchanged: count,
-  migrated: names}}` with module and process names as strings. The guest can
-  return `{:error, reason}` with `:invalid_request`, `:incompatible_bundle`,
-  `{:module_conflict, modules}`,
+  migrated: names}}` with module and process names as strings.
+
+  The launcher rejects incompatible bundles with `{:error, :incompatible_bundle}`.
+  Other preparation failures, such as an unreadable bundle or a request that
+  exceeds 64 MiB, return `{:error, message}` with a string message. The launcher
+  or guest can also return `{:error, reason}` with `:invalid_request`,
+  `{:protected_application, apps}`, `{:module_conflict, modules}`,
   `{:no_process, names}`, `{:not_written, message}`, `{:invalid_modules, modules}`,
   `{:old_code_in_use, modules}`, `{:not_suspended, names}`, `{:not_loaded, modules}`,
   `{:code_change_failed, names}`, or `{:not_resumed, names}`. Errors from
@@ -463,15 +467,7 @@ defmodule Kettlecorn do
            }}
           | {:error, term()}
   def reload(vm, bundle, opts \\ []) do
-    opts = Options.validate!(opts, @reload_schema)
-
-    with {:ok, request} <- Reload.request(bundle, opts) do
-      timeouts = Timeout.request(opts[:timeout])
-      frame = Protocol.call_frame!("kettlecorn_reloader", request, timeouts.proxy)
-      vm |> VM.call_guest(frame, timeouts.host) |> Protocol.decode_reload()
-    end
-  catch
-    :exit, reason -> {:error, {:vm_down, reason}}
+    Reload.run(vm, bundle, Options.validate!(opts, @reload_schema))
   end
 
   @doc "Stops the VM and its launcher process."

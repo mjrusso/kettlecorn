@@ -16,7 +16,7 @@ pub use self::inspect::{
 use self::job::{Access, Job, Kind};
 pub use self::lock::LockOptions;
 pub use self::project::{ProjectOptions, ProjectRequest};
-pub use self::reload::{Purge, ReloadOptions, Reloaded};
+pub use self::reload::{Purge, ReloadFailure, ReloadOptions, ReloadReason, Reloaded};
 use crate::engine::runtime_applications::{RuntimeApplications, module_name};
 use crate::engine::{ArtifactKind, ArtifactStore};
 use crate::{Error, Runtime};

@@ -70,8 +70,9 @@ decoders listed in `host/.reach.exs` do no I/O. A new caller
 of one of these changes an invariant: update the rule and its comment with it.
 
 `host/test/property_test.exs` checks ETF and frame decoding and exercises
-launcher report parsers with StreamData. Extend those properties when changing
-the decoders. They must handle malformed input without raising or creating atoms.
+reload replies and launcher report parsers with StreamData. Extend those
+properties when changing the decoders. They must handle malformed input
+without raising or creating atoms.
 
 `just bench` runs the benchmarks (`host/bench/startup.exs`: VM start, cold
 and warm; `host/bench/workloads.exs`: round trips and programs, guest
@@ -145,8 +146,9 @@ runs `just lint typecheck docs`, `just test-rust-examples`, and
   through `Kettlecorn.Boot`.
 - The protocol in `PROTOCOL.md` is shared by `c/src/framing.c`, the bridge in
   `c/nif/kettlecorn_bridge.c`, the guest app and
-  `host/lib/kettlecorn/protocol.ex` (the host's frames and envelopes); change
-  them together and update `PROTOCOL.md`.
+  `host/lib/kettlecorn/protocol.ex` (Elixir's frames and envelopes), and
+  `rust/src/protocol/mod.rs` (Rust's frames and proxy call payloads). Update
+  the affected owners and `PROTOCOL.md` together.
 
 ## Releases
 

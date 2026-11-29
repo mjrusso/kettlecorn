@@ -60,10 +60,8 @@ defmodule Kettlecorn.Reloader do
   defp reply({:error, {reason, detail}}), do: failure(reason, detail)
   defp reply({:ok, _} = ok), do: ok
 
-  defp failure(:protected_application, names), do: failure(:module_conflict, names)
-
-  defp failure(reason, names),
-    do: {:error, %{"reason" => Atom.to_string(reason), "names" => names}}
+  defp failure(reason, details),
+    do: {:error, %{"reason" => Atom.to_string(reason), "details" => details}}
 
   defp compatible(json) do
     if Boot.compatible?(json), do: :ok, else: {:error, {:incompatible_bundle, []}}

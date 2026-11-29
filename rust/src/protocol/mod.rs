@@ -6,6 +6,8 @@ pub use etf::Value;
 pub(crate) const VERSION: u32 = 3;
 pub(crate) const EMBEDDED_API: u32 = 1;
 pub(crate) const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
+#[cfg(feature = "cli")]
+pub(crate) const MAX_HOST_FRAME_BYTES: usize = 64 * 1024 * 1024;
 
 pub(crate) fn evaluation_value_limits() -> Value {
     // The event map, proxy reply, evaluation reply, and field map add four levels.
@@ -170,21 +172,41 @@ impl Value {
     }
 }
 
+const PROXY: &[u8] = b"kettlecorn_proxy";
+
 pub(crate) fn call(id: u32, target: &str, request: Value, proxy_timeout: u32) -> Result<Vec<u8>> {
     send(
         id,
         2,
-        b"kettlecorn_proxy",
-        Value::map([
-            (Value::binary("kind"), Value::binary("call")),
-            (Value::binary("target"), Value::binary(target)),
-            (Value::binary("request"), request),
-            (
-                Value::binary("proxy_timeout_ms"),
-                Value::Integer(proxy_timeout.into()),
-            ),
-        ]),
+        PROXY,
+        call_payload(target, request, Value::Integer(proxy_timeout.into())),
     )
+}
+
+fn call_payload(target: &str, request: Value, timeout: Value) -> Value {
+    Value::map([
+        (Value::binary("kind"), Value::binary("call")),
+        (Value::binary("target"), Value::binary(target)),
+        (Value::binary("request"), request),
+        (Value::binary("proxy_timeout_ms"), timeout),
+    ])
+}
+
+#[cfg(feature = "cli")]
+pub(crate) fn host_call_payload(
+    target: &str,
+    request: Value,
+    timeout_ms: Option<u64>,
+) -> Result<Vec<u8>> {
+    let timeout =
+        timeout_ms.map_or_else(|| Value::atom("infinity"), |ms| Value::Integer(ms.into()));
+    let mut bytes = Vec::new();
+    etf::encode(
+        &call_payload(target, request, timeout),
+        &mut bytes,
+        MAX_HOST_FRAME_BYTES - 10 - PROXY.len(),
+    )?;
+    Ok(bytes)
 }
 
 pub(crate) fn cast(id: u32, target: &str, request: Value) -> Result<Vec<u8>> {
@@ -220,7 +242,7 @@ fn send(id: u32, target_kind: u8, target: &[u8], payload: Value) -> Result<Vec<u
     bytes.push(target_kind);
     bytes.extend(u32::try_from(target.len())?.to_be_bytes());
     bytes.extend(target);
-    etf::encode(&payload, &mut bytes)?;
+    etf::encode(&payload, &mut bytes, 4 + MAX_FRAME_BYTES)?;
     let len = u32::try_from(bytes.len() - 4).context("invalid frame length")?;
     bytes[..4].copy_from_slice(&len.to_be_bytes());
     Ok(bytes)
@@ -239,7 +261,7 @@ pub(crate) fn host_call_frame(name: &str, token: u8) -> Vec<u8> {
 #[cfg(test)]
 pub(crate) fn message_frame(fields: Vec<(Value, Value)>) -> Vec<u8> {
     let mut frame = vec![0, 0, 0, 0, 3];
-    etf::encode(&Value::map(fields), &mut frame).unwrap();
+    etf::encode(&Value::map(fields), &mut frame, 4 + MAX_FRAME_BYTES).unwrap();
     let len = (frame.len() - 4) as u32;
     frame[..4].copy_from_slice(&len.to_be_bytes());
     frame
