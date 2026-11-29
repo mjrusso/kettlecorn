@@ -1,12 +1,12 @@
-import os
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
+from support import assert_no_instances, instance_environment, prepared_launcher
+
 
 runtime = Path(sys.argv[1])
-launcher = runtime / "bin/kettlecorn-launch"
 
 script = """
 path = __ENV__.file
@@ -27,12 +27,10 @@ IO.puts("scratch_ok")
 
 with tempfile.TemporaryDirectory() as directory:
     work = Path(directory)
-    instances = work / "instances"
-    instances.mkdir()
+    instances, env = instance_environment(work)
     source = work / "input.exs"
     source.write_text(script)
     cli = [str(runtime / "bin/kettlecorn-run"), "--runtime", str(runtime)]
-    env = {**os.environ, "TMPDIR": str(instances)}
     result = subprocess.run(
         cli
         + ["--read-only", "--writable-dir", "/tmp", "--writable-dir", "/scratch/nested"]
@@ -41,7 +39,7 @@ with tempfile.TemporaryDirectory() as directory:
     )
     assert result.returncode == 0, result
     assert result.stdout.strip() == "scratch_ok", result
-    assert list(instances.iterdir()) == []
+    assert_no_instances(instances)
     assert source.read_text() == script
 
     result = subprocess.run(
@@ -58,11 +56,10 @@ with tempfile.TemporaryDirectory() as directory:
             cli + options + [str(source)], text=True, capture_output=True, timeout=30, env=env,
         )
         assert result.returncode != 0 and error in result.stderr, result
-        assert list(instances.iterdir()) == []
+        assert_no_instances(instances)
 
     root = work / "root"
-    base = [str(launcher), "--runtime", str(runtime), "--root", str(root)]
-    subprocess.run(base + ["--prepare-root"], check=True)
+    base = prepared_launcher(runtime, root)
     result = subprocess.run(
         base + ["--read-only", "--print-wasmtime-command"],
         text=True, capture_output=True, timeout=30,

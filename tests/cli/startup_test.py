@@ -3,9 +3,10 @@ import sys
 import tempfile
 from pathlib import Path
 
+from support import prepared_launcher
+
 
 runtime = Path(sys.argv[1])
-launcher = runtime / "bin/kettlecorn-launch"
 check = '''
 true = Enum.any?(Application.started_applications(), fn {app, _, _} -> app == :eex end)
 "configured" = System.get_env("STARTUP_TEST")
@@ -15,8 +16,7 @@ IO.puts("startup_ok")
 
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory) / "root"
-    base = [str(launcher), "--runtime", str(runtime), "--root", str(root)]
-    subprocess.run(base + ["--prepare-root"], check=True)
+    base = prepared_launcher(runtime, root)
     (root / "work/startup.exs").write_text(check)
     for mode in [["--", "-e", check], ["--", "/work/startup.exs"], ["--iex"]]:
         result = subprocess.run(

@@ -73,13 +73,13 @@ runCommand "kettlecorn-cli-tests"
     printf 'IO.puts(:iex_script)\n' > iex.exs
     printf ':ok\n' | kettlecorn-run --iex "$PWD/iex.exs" | grep -x iex_script
 
-    python3 ${../tests/cli/signal_test.py} kettlecorn-run
-    python3 ${../tests/cli/terminal_test.py} kettlecorn-run
-    python3 ${../tests/cli/terminal_test.py} kettlecorn-run --read-only
-    python3 ${../tests/cli/terminal_test.py} kettlecorn-run --read-only --writable-dir /tmp
-    python3 ${../tests/cli/quoting_test.py} ${runtime}
-    python3 ${../tests/cli/startup_test.py} ${runtime}
-    python3 ${../tests/cli/read_only_test.py} ${runtime}
-    python3 ${../tests/cli/output_deadline_test.py} ${runtime} kettlecorn-run
+    python3 ${../tests/cli}/signal_test.py kettlecorn-run
+    python3 ${../tests/cli}/terminal_test.py kettlecorn-run
+    python3 ${../tests/cli}/terminal_test.py kettlecorn-run --read-only
+    python3 ${../tests/cli}/terminal_test.py kettlecorn-run --read-only --writable-dir /tmp
+    python3 ${../tests/cli}/quoting_test.py ${runtime}
+    python3 ${../tests/cli}/startup_test.py ${runtime}
+    python3 ${../tests/cli}/read_only_test.py ${runtime}
+    python3 ${../tests/cli}/output_deadline_test.py ${runtime} kettlecorn-run
     touch $out
   ''

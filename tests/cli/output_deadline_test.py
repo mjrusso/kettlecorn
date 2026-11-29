@@ -8,10 +8,11 @@ import subprocess
 import sys
 import tempfile
 
+from support import assert_no_instances, instance_environment, prepared_launcher
+
 
 runtime = Path(sys.argv[1])
 runner = sys.argv[2]
-launcher = runtime / "bin/kettlecorn-launch"
 output = 'IO.binwrite(:binary.copy("x", 8192))'
 # The lifetime includes guest boot, which needs several seconds on busy CI workers.
 timeout_seconds = 30
@@ -52,12 +53,6 @@ def expect_failure(command, **options):
         os.close(reader)
 
 
-def prepared_launcher(root):
-    base = [str(launcher), "--runtime", str(runtime), "--root", str(root)]
-    subprocess.run(base + ["--prepare-root"], check=True)
-    return base
-
-
 def times_out(base, stderr, code):
     expect_failure(
         base + ["--stderr", str(stderr), "--timeout", f"{timeout_seconds}s", "--", "-e", code]
@@ -70,8 +65,8 @@ with tempfile.TemporaryDirectory() as directory:
     directory = Path(directory)
     root = directory / "root"
     running_root = directory / "running-root"
-    base = prepared_launcher(root)
-    running = prepared_launcher(running_root)
+    base = prepared_launcher(runtime, root)
+    running = prepared_launcher(runtime, running_root)
     subprocess.run(
         base + ["--timeout", f"{timeout_seconds}s", "--", "-e", ":ok"],
         check=True,
@@ -96,8 +91,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert (root / "finished").read_text() == "done"
     assert (running_root / "waiting").read_text() == "ready"
 
-    instances = directory / "instances"
-    instances.mkdir()
+    instances, env = instance_environment(directory)
     wrapper_stderr = expect_failure(
         [
             runner,
@@ -108,11 +102,11 @@ with tempfile.TemporaryDirectory() as directory:
             "-e",
             output + '; IO.puts(:stderr, "wrapper guest ready")',
         ],
-        env={**os.environ, "TMPDIR": str(instances)},
+        env=env,
     ).splitlines()
     assert b"wrapper guest ready" in wrapper_stderr, wrapper_stderr
     assert b"guest execution timed out" in wrapper_stderr, wrapper_stderr
-    assert not list(instances.iterdir()), "CLI left a private root after timeout"
+    assert_no_instances(instances)
 
     fuel = ["--fuel", "3000000000"]
     subprocess.run(

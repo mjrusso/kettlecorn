@@ -7,13 +7,14 @@ import sys
 import tempfile
 import time
 
+from support import assert_no_instances, instance_environment
+
 
 runner = sys.argv[1]
 
 with tempfile.TemporaryDirectory() as scratch:
     scratch = Path(scratch)
-    instances = scratch / "instances"
-    instances.mkdir()
+    instances, env = instance_environment(scratch)
     log_path = scratch / "output"
 
     for signum in [signal.SIGTERM, signal.SIGINT]:
@@ -23,7 +24,7 @@ with tempfile.TemporaryDirectory() as scratch:
                 stdin=subprocess.DEVNULL,
                 stdout=log,
                 stderr=subprocess.STDOUT,
-                env={**os.environ, "TMPDIR": str(instances)},
+                env=env,
                 start_new_session=True,
             )
         try:
@@ -35,7 +36,7 @@ with tempfile.TemporaryDirectory() as scratch:
             # Signal only the wrapper so its forwarding is exercised.
             wrapper.send_signal(signum)
             assert wrapper.wait(timeout=30) == 128 + signum, log_path.read_text()
-            assert not list(instances.iterdir()), "CLI left a private root after a signal"
+            assert_no_instances(instances)
             try:
                 os.killpg(wrapper.pid, 0)
             except ProcessLookupError:
