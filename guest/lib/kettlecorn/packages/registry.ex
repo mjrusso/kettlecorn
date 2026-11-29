@@ -35,21 +35,32 @@ defmodule Kettlecorn.Packages.Registry do
       {:ok,
        for dependency <- release.dependencies do
          if dependency.repository != "hexpm",
-           do:
-             throw(
-               {:invalid,
-                "#{package} #{version} needs #{dependency.package} from another repository"}
-             )
+           do: raise("#{package} #{version} needs #{dependency.package} from another repository")
 
-         %{
-           repo: "hexpm",
-           name: dependency.package,
-           constraint: HexSolver.parse_constraint!(dependency.requirement),
-           optional: dependency.optional,
-           label: dependency.app,
-           dependencies: []
-         }
+         dependency(
+           dependency.app,
+           dependency.package,
+           dependency.requirement,
+           dependency.optional
+         )
        end}
+    end
+  end
+
+  def dependency(app, package, requirement, optional) do
+    case HexSolver.parse_constraint(requirement) do
+      {:ok, constraint} ->
+        %{
+          repo: "hexpm",
+          name: package,
+          constraint: constraint,
+          optional: optional,
+          label: app,
+          dependencies: []
+        }
+
+      :error ->
+        raise("#{app} has an invalid requirement #{inspect(requirement)}")
     end
   end
 
@@ -59,12 +70,12 @@ defmodule Kettlecorn.Packages.Registry do
     Map.fetch!(releases, version)
   end
 
-  # Fetches run in tasks, so they return failures for this process to throw.
+  # Fetches run in tasks, so they return failures for this process to raise.
   defp releases(package) do
     if !Process.get({__MODULE__, package}), do: prefetch([{"hexpm", package}])
 
     case Process.get({__MODULE__, package}) do
-      {:error, message} -> throw({:invalid, message})
+      {:error, message} -> raise(message)
       found -> found
     end
   end

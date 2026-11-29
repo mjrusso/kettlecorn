@@ -8,25 +8,81 @@ defmodule Kettlecorn.Inspector do
   @output @workspace <> "/output"
   @flagged [:apply, :apply_last, :send, :loop_rec, :wait, :wait_timeout]
 
-  def run do
-    {:ok, _apps} = Application.ensure_all_started(:elixir)
+  def run, do: Kettlecorn.Job.run(@workspace, &inspect_beams/1)
 
+  defp inspect_beams(%{}) do
     results =
       for app <- @input |> File.ls!() |> Enum.sort() do
         File.mkdir_p!(Path.join(@output, app))
-        files = @input |> Path.join(app) |> File.ls!() |> Enum.sort()
-        {app, Enum.map(files, &inspect_file(app, &1))}
+        dir = Path.join(@input, app)
+        beams = dir |> File.ls!() |> Enum.reject(&(&1 == app <> ".app")) |> Enum.sort()
+        {app, resource(dir, app), Enum.map(beams, &inspect_file(app, &1))}
       end
 
-    report = %{
+    %{
       applications:
-        for({app, results} <- results, do: %{application: app, modules: oks(results)}),
-      errors: for({_app, results} <- results, {:error, error} <- results, do: error)
+        for {app, resource, results} <- results do
+          %{application: app, resource: resource, modules: oks(results)}
+        end,
+      errors: for({_app, _resource, results} <- results, {:error, error} <- results, do: error)
     }
-
-    File.write!(Path.join(@workspace, "report.json"), JSON.encode!(report))
-    :erlang.halt()
   end
+
+  defp resource(dir, app) do
+    case File.read(Path.join(dir, app <> ".app")) do
+      {:ok, bytes} ->
+        if ascii?(bytes), do: parse_resource(bytes, app), else: %{status: "non_ascii"}
+
+      {:error, _reason} ->
+        %{status: "invalid"}
+    end
+  end
+
+  defp ascii?(<<>>), do: true
+  defp ascii?(<<byte, rest::binary>>) when byte < 128, do: ascii?(rest)
+  defp ascii?(_bytes), do: false
+
+  defp parse_resource(bytes, app) do
+    with {:ok, tokens, _end} <- :erl_scan.string(:binary.bin_to_list(bytes)),
+         {:ok, {:application, name, entries} = term} when is_atom(name) and is_list(entries) <-
+           :erl_parse.parse_term(tokens),
+         true <- Kettlecorn.Data.bounded_plain?(term),
+         true <- Atom.to_string(name) == app,
+         true <- properties?(entries),
+         props = Map.new(entries),
+         true <- map_size(props) == length(entries) do
+      %{
+        status: "valid",
+        applications: app_names(props, :applications),
+        optional_applications: app_names(props, :optional_applications),
+        included_applications: Map.get(props, :included_applications, []) not in [[], :undefined],
+        start_phases: Map.get(props, :start_phases, []) not in [[], :undefined],
+        start_module: start_module(Map.get(props, :mod, []))
+      }
+    else
+      _ -> %{status: "invalid"}
+    end
+  end
+
+  defp properties?([]), do: true
+  defp properties?([{key, _value} | rest]) when is_atom(key), do: properties?(rest)
+  defp properties?(_entries), do: false
+
+  defp app_names(props, key) do
+    names = Map.get(props, key, [])
+    if atom_list?(names), do: Enum.map(names, &Atom.to_string/1)
+  end
+
+  defp atom_list?([]), do: true
+  defp atom_list?([name | rest]) when is_atom(name), do: atom_list?(rest)
+  defp atom_list?(_names), do: false
+
+  defp start_module([]), do: %{kind: "absent"}
+
+  defp start_module({module, _args}) when is_atom(module),
+    do: %{kind: "module", name: Atom.to_string(module)}
+
+  defp start_module(_mod), do: %{kind: "invalid"}
 
   defp oks(results), do: for({:ok, module} <- results, do: module)
 
