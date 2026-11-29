@@ -155,24 +155,27 @@
           inherit members;
         };
         exampleMembers = [ "curve-plugins" "escape-attempts" ];
-        dynamicExample = exampleBuilder pkgs
-          (exampleMembers ++ pkgs.lib.optional pkgs.stdenv.hostPlatform.isDarwin "device-monitor");
-        deviceExample =
-          if pkgs.stdenv.hostPlatform.isLinux
-          then exampleBuilder launcherPackages [ "device-monitor" ]
-          else dynamicExample;
+        exampleBuilders =
+          if pkgs.stdenv.hostPlatform.isLinux then
+            {
+              dynamic = exampleBuilder pkgs exampleMembers;
+              device = exampleBuilder launcherPackages [ "device-monitor" ];
+            }
+          else
+            let builder = exampleBuilder pkgs (exampleMembers ++ [ "device-monitor" ]);
+            in { dynamic = builder; device = builder; };
 
         rust-device-monitor = launcherPackages.callPackage ./nix/rust-device-monitor.nix {
           inherit release;
-          buildRustExample = deviceExample;
+          buildRustExample = exampleBuilders.device;
         };
         rust-curve-plugins = pkgs.callPackage ./nix/rust-curve-plugins.nix {
           inherit runtime hexTarball;
-          buildRustExample = dynamicExample;
+          buildRustExample = exampleBuilders.dynamic;
         };
         rust-escape-attempts = pkgs.callPackage ./nix/rust-escape-attempts.nix {
           inherit runtime;
-          buildRustExample = dynamicExample;
+          buildRustExample = exampleBuilders.dynamic;
         };
 
         versionsDoc = ./host/guides/development.md;

@@ -1,5 +1,6 @@
-{ lib, stdenv, rustPlatform, craneLib, buildPackages, pkg-config, cmake, perl, libiconv, darwin, runtime }:
+{ lib, craneLib, buildPackages, callPackage, runtime }:
 let
+  rustCommon = callPackage ./rust-common.nix { };
   cargo = builtins.fromTOML (builtins.readFile ../rust/Cargo.toml);
   cargo-auditable = buildPackages.cargo-auditable;
   auditable = !cargo-auditable.meta.broken;
@@ -12,15 +13,11 @@ let
     ../rust/examples
     ../rust/src
   ];
-  common = {
+  common = rustCommon.cargoArgs ../rust/Cargo.lock // {
     pname = "kettlecorn-launcher";
     version = cargo.package.version;
     src = lib.fileset.toSource { root = ../rust; fileset = launcherFiles; };
-    cargoVendorDir = rustPlatform.importCargoLock { lockFile = ../rust/Cargo.lock; };
     cargoExtraArgs = "--locked --features cli";
-    strictDeps = true;
-    nativeBuildInputs = [ pkg-config cmake perl ]
-      ++ lib.optionals stdenv.hostPlatform.isDarwin [ darwin.autoSignDarwinBinariesHook ];
   };
   cargoArtifacts = craneLib.buildDepsOnly (common // {
     doCheck = false;
@@ -46,10 +43,7 @@ assert lib.all (name: cargo.dependencies.${name}.version == cargo.dependencies.w
         find -L "$crate" -maxdepth 2 -type f \( -iname 'license*' -o -iname 'copying*' -o -iname 'notice*' -o -iname 'copyright*' \) -exec cp --backup=numbered '{}' "$dest/" \;
         [ -n "$(ls -A "$dest")" ] || cp "$crate/Cargo.toml" "$dest/"
       done
-    '' + lib.optionalString stdenv.hostPlatform.isDarwin ''
-      install_name_tool -change ${lib.getLib libiconv}/lib/libiconv.2.dylib \
-        /usr/lib/libiconv.2.dylib $out/bin/kettlecorn-launch
-    '';
+    '' + rustCommon.useSystemIconv "kettlecorn-launch";
     meta.mainProgram = "kettlecorn-launch";
   });
 

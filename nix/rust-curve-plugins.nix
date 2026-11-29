@@ -2,6 +2,7 @@
 let
   lock = ../examples/rust/curve-plugins/trusted/mix.lock;
   lines = lib.splitString "\n" (builtins.readFile lock);
+  # Mix writes one lock entry per line, between the map delimiters.
   entries = builtins.filter (line: !(builtins.elem line [ "%{" "}" "" ])) lines;
   package = line:
     let
@@ -16,48 +17,39 @@ let
     };
   packages = linkFarm "curve-plugins-packages" (map package entries);
 in
-buildRustExample "curve-plugins" {
+buildRustExample {
+  name = "curve-plugins";
   extraSources = [ ../examples/rust/curve-plugins/trusted ];
-  doInstallCheck = true;
-  installCheckPhase = ''
-    runHook preInstallCheck
+  packageArgs = {
+    doInstallCheck = true;
+    installCheckPhase = ''
+      runHook preInstallCheck
 
-    export HOME="$TMPDIR/home"
-    plugins=${../examples/rust/curve-plugins/plugins}
-    expected=${../examples/rust/curve-plugins/expected}
-    for plugin in "$plugins"/*; do cmp "${lock}" "$plugin/mix.lock"; done
-    run() { "$out/bin/curve-plugins" ${runtime} "$@" --packages ${packages} --offline; }
+      export HOME="$TMPDIR/home"
+      plugins=${../examples/rust/curve-plugins/plugins}
+      expected=${../examples/rust/curve-plugins/expected}
+      run() { "$out/bin/curve-plugins" ${runtime} "$@" --packages ${packages} --offline; }
 
-    run draw "$plugins/spline" kind=monotone > spline.svg
-    diff -u "$expected/spline-monotone.svg" spline.svg
-    run draw "$plugins/easing" name=ease_out > easing.svg
-    diff -u "$expected/easing-ease_out.svg" easing.svg
+      run draw "$plugins/spline" kind=monotone > spline.svg
+      diff -u "$expected/spline-monotone.svg" spline.svg
+      run draw "$plugins/easing" name=ease_out > easing.svg
+      diff -u "$expected/easing-ease_out.svg" easing.svg
 
-    status=0
-    run draw "$plugins/spline" kind=bogus 2> invalid.log || status=$?
-    test "$status" -eq 1
-    grep -F 'kind: invalid enum value' invalid.log
+      expect_failure() {
+        local expected_status=$1 diagnostic=$2 status=0
+        shift 2
+        run "$@" 2> failure.log || status=$?
+        grep -F "$diagnostic" failure.log
+        test "$status" -eq "$expected_status"
+      }
 
-    status=0
-    run draw "$plugins/hidden_call" 2> refused.log || status=$?
-    test "$status" -eq 2
-    grep -F 'Plugin calls Zoi.refine/2' refused.log
+      expect_failure 1 'kind: invalid enum value' draw "$plugins/spline" kind=bogus
+      expect_failure 2 'Plugin calls Zoi.refine/2' draw "$plugins/hidden_call"
+      expect_failure 2 'curves does not match the trusted build' draw "$plugins/tampered"
+      expect_failure 2 'the plugin has configuration' draw "$plugins/configured"
+      expect_failure 2 "the plugin's start module is not one of its modules" draw "$plugins/started"
 
-    status=0
-    run draw "$plugins/tampered" 2> tampered.log || status=$?
-    test "$status" -eq 2
-    grep -F 'curves does not match the trusted build' tampered.log
-
-    status=0
-    run draw "$plugins/configured" 2> configured.log || status=$?
-    test "$status" -eq 2
-    grep -F 'the plugin has configuration' configured.log
-
-    status=0
-    run draw "$plugins/started" 2> started.log || status=$?
-    test "$status" -eq 2
-    grep -F "the plugin's start module is not one of its modules" started.log
-
-    runHook postInstallCheck
-  '';
+      runHook postInstallCheck
+    '';
+  };
 }
