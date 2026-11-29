@@ -56,11 +56,19 @@ pub enum Filesystem {
 }
 
 impl Filesystem {
-    pub(crate) fn stage(&self, root: &Path) -> Result<(), Error> {
-        if let Self::ReadOnly { writable_dirs } = self {
-            writable_dirs.stage(root).map_err(Error::InvalidOptions)?;
-        }
-        Ok(())
+    pub(super) fn preopens(&self, root: &Path) -> Vec<(PathBuf, String, wasmtime_wasi::FsPerms)> {
+        use wasmtime_wasi::FsPerms;
+
+        let (permissions, scratch) = match self {
+            Self::ReadWrite => (FsPerms::ReadWrite, None),
+            Self::ReadOnly { writable_dirs } => (FsPerms::ReadOnly, Some(writable_dirs)),
+        };
+        std::iter::once((root.to_owned(), "/".into(), permissions))
+            .chain(scratch.into_iter().flat_map(|dirs| {
+                dirs.mounts(root)
+                    .map(|(host, guest)| (host, guest.to_owned(), FsPerms::ReadWrite))
+            }))
+            .collect()
     }
 }
 

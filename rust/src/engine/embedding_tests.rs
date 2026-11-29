@@ -115,6 +115,7 @@ async fn cancelling_busy_guest_leaves_another_guest_running() {
         "Kettlecorn.Host.send(:echo_ready); Process.flag(:priority, :max); Stream.repeatedly(fn -> 1 end) |> Stream.run()".into()] };
     echo_options(&mut other_options);
     let prepared = runtime.prepare(&busy_options).unwrap();
+    let other_prepared = runtime.prepare(&other_options).unwrap();
     let (busy_streams, mut busy_peer) = Streams::memory(NonZeroUsize::new(4096).unwrap());
     let (other_streams, mut other_peer) = Streams::memory(NonZeroUsize::new(4096).unwrap());
     let busy_cancel = Cancellation::default();
@@ -129,7 +130,7 @@ async fn cancelling_busy_guest_leaves_another_guest_running() {
     let (busy, other, ()) = tokio::time::timeout(std::time::Duration::from_secs(300), async {
         tokio::join!(
             prepared.run(busy_options, busy_streams, busy_cancel.clone()),
-            prepared.run(other_options, other_streams, other_cancel.clone()),
+            other_prepared.run(other_options, other_streams, other_cancel.clone()),
             host
         )
     })
@@ -239,7 +240,6 @@ async fn guest_boot_rejects_incompatible_copied_bundles() {
         "otp": manifest["otp"].as_str().unwrap().split('.').next().unwrap(),
         "elixir": manifest["elixir"],
     });
-    let prepared = runtime.prepare(&template).unwrap();
     for (key, value) in [
         ("protocol", serde_json::json!(0)),
         ("extra", serde_json::json!(true)),
@@ -261,6 +261,7 @@ async fn guest_boot_rejects_incompatible_copied_bundles() {
             serde_json::to_vec(&metadata).unwrap(),
         )
         .unwrap();
+        let prepared = runtime.prepare(&options).unwrap();
         let (streams, mut peer) = Streams::memory(NonZeroUsize::new(4096).unwrap());
         let host = async {
             let mut output = Vec::new();

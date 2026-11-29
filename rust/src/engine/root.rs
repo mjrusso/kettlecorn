@@ -100,10 +100,15 @@ impl WritableDirs {
         Ok(Self(directories))
     }
 
-    pub(crate) fn stage(&self, root: &Path) -> Result<()> {
+    pub(super) fn check(&self, root: &Path) -> Result<()> {
         for (relative, guest) in &self.0 {
             check_scratch(root, relative).with_context(|| format!("writable directory {guest}"))?;
         }
+        Ok(())
+    }
+
+    pub(super) fn stage(&self, root: &Path) -> Result<()> {
+        self.check(root)?;
         for (host, guest) in self.mounts(root) {
             fs::create_dir_all(host)
                 .with_context(|| format!("create writable directory {guest}"))?;

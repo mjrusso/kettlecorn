@@ -326,9 +326,19 @@ impl Runtime {
         let metered = options.max_fuel.is_some();
         let guest_usage = usage.clone();
         let (root, guest, prepared) = tokio::task::spawn_blocking(move || {
-            let root = tempfile::tempdir()
-                .context("create private VM directory")
-                .map_err(Error::Boot)?;
+            let (root, directory) = (|| {
+                let root = tempfile::tempdir().context("create private VM directory")?;
+                let directory = root.path().join("root");
+                runtime.populate_root(
+                    &directory,
+                    &RootOptions {
+                        app: options.app_dir,
+                        ..RootOptions::default()
+                    },
+                )?;
+                Ok((root, directory))
+            })()
+            .map_err(Error::Boot)?;
             let guest = GuestOptions {
                 max_memory: options.max_memory,
                 max_fuel: options.max_fuel,
@@ -343,17 +353,8 @@ impl Runtime {
                 .into(),
                 usage: guest_usage,
                 preload: options.preload,
-                ..GuestOptions::new(root.path().join("root"))
+                ..GuestOptions::new(directory)
             };
-            runtime
-                .populate_root(
-                    &guest.root,
-                    &RootOptions {
-                        app: options.app_dir,
-                        ..RootOptions::default()
-                    },
-                )
-                .map_err(Error::Boot)?;
             let prepared = runtime.prepare(&guest)?;
             Ok::<_, Error>((root, guest, prepared))
         })

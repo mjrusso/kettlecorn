@@ -32,14 +32,14 @@ pub(crate) use usage::Usage;
 
 use anyhow::Result;
 use epoch::EpochClock;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 use usage::{Limits, Metered};
 use wasmtime::component::{Component, Linker, ResourceTable};
 use wasmtime::{CallHook, Config, Engine, Store, StoreLimitsBuilder, Trap, UpdateDeadline};
 use wasmtime_wasi::p3::bindings::Command;
-use wasmtime_wasi::{FsPerms, I32Exit, WasiCtx, WasiCtxView, WasiView};
+use wasmtime_wasi::{I32Exit, WasiCtx, WasiCtxView, WasiView};
 
 pub(crate) const WASMTIME_VERSION: &str = env!("KETTLECORN_WASMTIME_VERSION");
 
@@ -64,7 +64,7 @@ struct EngineState {
     clock: EpochClock,
 }
 
-struct Compiled {
+pub(crate) struct Compiled {
     engine: Arc<EngineState>,
     component: Component,
     http: bool,
@@ -80,6 +80,7 @@ pub(crate) struct Preparation {
 pub(crate) struct PreparedRuntime {
     runtime: Runtime,
     compiled: Arc<Compiled>,
+    preopens: Vec<(PathBuf, String, wasmtime_wasi::FsPerms)>,
 }
 
 struct State {
@@ -131,14 +132,24 @@ impl Runtime {
     pub(crate) fn prepare(&self, options: &GuestOptions) -> Result<PreparedRuntime, crate::Error> {
         self.validate(options)
             .map_err(crate::Error::InvalidOptions)?;
-        options.filesystem.stage(&options.root)?;
-        self.prepare_variant(
-            options.http.granted(),
-            options.max_fuel.is_some(),
-            &options.cache,
-            Some(&options.root),
-        )
-        .map_err(crate::Error::Preparation)
+        if let Filesystem::ReadOnly { writable_dirs } = &options.filesystem {
+            writable_dirs
+                .stage(&options.root)
+                .map_err(crate::Error::InvalidOptions)?;
+        }
+        let compiled = self
+            .prepare_variant(
+                options.http.granted(),
+                options.max_fuel.is_some(),
+                &options.cache,
+                Some(&options.root),
+            )
+            .map_err(crate::Error::Preparation)?;
+        Ok(PreparedRuntime {
+            runtime: self.clone(),
+            compiled,
+            preopens: options.filesystem.preopens(&options.root),
+        })
     }
 
     pub(crate) fn prepare_variant(
@@ -147,7 +158,7 @@ impl Runtime {
         fuel: bool,
         cache: &CompilationCache,
         guest_root: Option<&Path>,
-    ) -> Result<PreparedRuntime> {
+    ) -> Result<Arc<Compiled>> {
         #[cfg(not(feature = "http"))]
         if http {
             anyhow::bail!("this launcher was built without HTTP support");
@@ -176,17 +187,13 @@ impl Runtime {
                 http,
             }));
         }
-        Ok(PreparedRuntime {
-            runtime: self.clone(),
-            compiled: preparation.components[index].as_ref().unwrap().clone(),
-        })
+        Ok(preparation.components[index].as_ref().unwrap().clone())
     }
 }
 
 impl PreparedRuntime {
     /// Returns a failed outcome if HTTP or fuel enablement differs from preparation.
-    /// For writable scratch paths, use the root and filesystem options
-    /// passed to `Runtime::prepare`, which creates those directories.
+    /// Uses the filesystem mounts staged during preparation.
     pub(crate) async fn run(
         &self,
         options: GuestOptions,
@@ -207,7 +214,6 @@ impl PreparedRuntime {
         if cancel.is_cancelled() {
             return Ok(ExecutionOutcome::Cancelled);
         }
-        self.runtime.validate(&options)?;
         anyhow::ensure!(
             options.http.granted() == self.compiled.http
                 && options.max_fuel.is_some() == self.compiled.engine.fuel,
@@ -253,16 +259,8 @@ impl PreparedRuntime {
             .envs(&self.runtime.environment(&options))
             .args(&self.runtime.arguments(&options))
             .allow_blocking_current_thread(options.blocking_filesystem);
-        match &options.filesystem {
-            Filesystem::ReadWrite => {
-                builder.preopened_dir(&options.root, "/", FsPerms::ReadWrite)?;
-            }
-            Filesystem::ReadOnly { writable_dirs } => {
-                builder.preopened_dir(&options.root, "/", FsPerms::ReadOnly)?;
-                for (host_path, guest_path) in writable_dirs.mounts(&options.root) {
-                    builder.preopened_dir(host_path, guest_path, FsPerms::ReadWrite)?;
-                }
-            }
+        for (host, guest, permissions) in &self.preopens {
+            builder.preopened_dir(host, guest, *permissions)?;
         }
         if options.network.granted() {
             builder
