@@ -3,12 +3,37 @@ defmodule Kettlecorn.Migration do
 
   @sys_timeout 5_000
 
-  def around(processes, load) do
+  def prepare(failed, names, changed) do
+    failed = Map.filter(failed, fn {name, {pid, _}} -> pid == registered_pid(name) end)
+
+    result =
+      with :ok <- check_previous(names, failed),
+           do: processes(names, changed)
+
+    {result, failed}
+  end
+
+  def around(failed, processes, load) do
+    case migrate(processes, load) do
+      {{:installed, result}, not_resumed} ->
+        {result, failed} = finish(result, not_resumed, failed, processes)
+        {{:installed, result}, failed}
+
+      {{:error, _} = error, not_resumed} ->
+        finish(error, not_resumed, failed, processes)
+    end
+  end
+
+  defp finish(result, not_resumed, failed, processes) do
+    {resume_result(result, not_resumed), record_failures(failed, processes, result, not_resumed)}
+  end
+
+  defp migrate(processes, load) do
     case suspend(processes) do
       {:ok, suspended} ->
         result =
           try do
-            with :ok <- load.(), do: {:loaded, change_code(suspended)}
+            with :ok <- load.(), do: {:installed, change_code(suspended)}
           catch
             kind, reason -> {:raised, kind, reason, __STACKTRACE__}
           end
@@ -16,21 +41,21 @@ defmodule Kettlecorn.Migration do
         settle(result, resume(suspended))
 
       {:error, name, not_resumed} ->
-        {:not_loaded, {:error, {:not_suspended, [name]}}, not_resumed}
+        {{:error, {:not_suspended, [name]}}, not_resumed}
     end
   end
 
   defp settle({:raised, kind, reason, stacktrace}, _names),
     do: :erlang.raise(kind, reason, stacktrace)
 
-  defp settle({:loaded, changes}, names), do: {:loaded, migrated(changes), names}
-  defp settle({:error, _} = error, names), do: {:not_loaded, error, names}
+  defp settle({:installed, changes}, names), do: {{:installed, migrated(changes)}, names}
+  defp settle({:error, _} = error, names), do: {error, names}
 
   # Migrate every named process when any module changes. Its state can depend
   # on other modules. Read the callback module's vsn before loading the new code.
-  def processes(_names, []), do: {:ok, []}
+  defp processes(_names, []), do: {:ok, []}
 
-  def processes(names, _changed) do
+  defp processes(names, _changed) do
     found = for name <- Enum.uniq(names), do: {name, registered_pid(name)}
 
     case for({name, nil} <- found, do: name) do
@@ -47,7 +72,40 @@ defmodule Kettlecorn.Migration do
     end
   end
 
-  def registered_pid(name) do
+  defp check_previous(names, failed) do
+    blocked =
+      for name <- Enum.uniq(names),
+          {pid, reason} <- [failed[name]],
+          is_pid(pid),
+          do: {reason, name}
+
+    case Enum.group_by(blocked, &elem(&1, 0), &elem(&1, 1)) do
+      %{not_resumed: names} -> {:error, {:not_resumed, names}}
+      %{code_change_failed: names} -> {:error, {:code_change_failed, names}}
+      _ -> :ok
+    end
+  end
+
+  defp record_failures(failed, migrating, result, not_resumed) do
+    not_converted =
+      case result do
+        {:error, {:code_change_failed, names}} -> names
+        _ -> []
+      end
+
+    Enum.reduce(migrating, failed, fn {name, pid, _module, _vsn}, failures ->
+      cond do
+        name in not_resumed -> Map.put(failures, name, {pid, :not_resumed})
+        name in not_converted -> Map.put(failures, name, {pid, :code_change_failed})
+        true -> failures
+      end
+    end)
+  end
+
+  defp resume_result(result, []), do: result
+  defp resume_result(_result, names), do: {:error, {:not_resumed, names}}
+
+  defp registered_pid(name) do
     Process.whereis(String.to_existing_atom(name))
   rescue
     ArgumentError -> nil
@@ -71,9 +129,8 @@ defmodule Kettlecorn.Migration do
       result ->
         # The suspend request stays queued after a timeout. Send the resume
         # from the same process so it follows the suspend.
-        if result == :timeout, do: send(pid, {:system, {self(), make_ref()}, :resume})
-
-        {:error, name, resume(suspended)}
+        pending = if result == :timeout, do: [entry | suspended], else: suspended
+        {:error, name, resume(pending)}
     end
   end
 

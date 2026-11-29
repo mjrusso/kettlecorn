@@ -14,7 +14,10 @@ defmodule Kettlecorn.Reloader do
   @impl true
   def init(nil) do
     remove_orphans()
-    {:ok, :persistent_term.get(@state_key, %{fingerprints: %{}, failed: %{}})}
+
+    libraries = File.read!("/runtime-libraries") |> String.split()
+    protected = MapSet.difference(MapSet.new(File.ls!("/lib")), MapSet.new(libraries))
+    {:ok, protected}
   end
 
   @impl true
@@ -27,29 +30,37 @@ defmodule Kettlecorn.Reloader do
            "code_change" => names
          }},
         _from,
-        state
+        protected
       )
       when is_binary(json) and is_map(apps) and purge in ["soft", "hard"] and is_list(names) do
-    with :ok <- compatible(json),
-         {:ok, apps} <- parse(apps),
-         :ok <- names(names) do
-      reload(apps, purge, names, state)
-    else
-      error -> {:reply, reply(error), state}
-    end
+    state = :persistent_term.get(@state_key, %{fingerprints: %{}, failed: %{}})
+
+    result =
+      with :ok <- compatible(json),
+           {:ok, apps} <- parse(apps),
+           :ok <- names(names),
+           {:ok, plan} <- plan(snapshot(apps), protected, state.fingerprints),
+           {:ok, staged} <- stage(apps) do
+        guarded(fn -> commit(plan, staged, names, purge, state) end)
+      end
+
+    {:reply, reply(result), protected}
   end
 
-  def handle_call(_request, _from, state), do: {:reply, failure(:invalid_request, []), state}
+  def handle_call(_request, _from, protected),
+    do: {:reply, failure(:invalid_request, []), protected}
 
-  # Replies to the resume requests sent after suspend requests that timed out.
+  # A late system reply can arrive after a migration times out.
   @impl true
-  def handle_info(_message, state), do: {:noreply, state}
+  def handle_info(_message, protected), do: {:noreply, protected}
+
+  defp reply({:error, {:not_written, message}}),
+    do: {:error, %{"reason" => "not_written", "message" => message}}
 
   defp reply({:error, {reason, detail}}), do: failure(reason, detail)
   defp reply({:ok, _} = ok), do: ok
 
-  defp failure(:not_written, message),
-    do: {:error, %{"reason" => "not_written", "message" => message}}
+  defp failure(:protected_application, names), do: failure(:module_conflict, names)
 
   defp failure(reason, names),
     do: {:error, %{"reason" => Atom.to_string(reason), "names" => names}}
@@ -58,11 +69,14 @@ defmodule Kettlecorn.Reloader do
     if Boot.compatible?(json), do: :ok, else: {:error, {:incompatible_bundle, []}}
   end
 
+  defp parse(apps) when map_size(apps) == 0, do: {:error, {:invalid_request, []}}
+
   defp parse(apps) do
     parsed =
       for {app, files} <- apps do
         valid =
-          valid_name?(app) and is_map(files) and
+          is_binary(app) and Regex.match?(~r/\A[A-Za-z0-9_-]{1,128}\z/, app) and is_map(files) and
+            is_binary(files["ebin/#{app}.app"]) and
             Enum.all?(files, fn {path, bytes} -> valid_path?(path) and is_binary(bytes) end)
 
         if valid, do: {app, files}, else: :error
@@ -77,25 +91,54 @@ defmodule Kettlecorn.Reloader do
 
   defp valid_name?(name),
     do:
-      is_binary(name) and name != "" and not String.contains?(name, ["/", "\0"]) and
+      is_binary(name) and String.valid?(name) and name != "" and
+        not String.contains?(name, ["/", "\\", "\0"]) and
         name not in [".", ".."]
 
   defp valid_path?(path) do
-    is_binary(path) and not String.starts_with?(path, "/") and
-      Enum.all?(String.split(path, "/"), &valid_name?/1)
+    is_binary(path) and byte_size(path) <= 1024 and safe_components?(String.split(path, "/"))
   end
 
-  defp reload(apps, purge, names, state) do
+  defp safe_components?(parts),
+    do: Enum.count_until(parts, 33) <= 32 and Enum.all?(parts, &valid_name?/1)
+
+  defp snapshot(apps) do
     replacing = MapSet.new(apps, &elem(&1, 0))
     previous = Map.take(active_directories(), MapSet.to_list(replacing))
     entries = module_entries(apps)
+    loaded = Map.new(:code.all_loaded())
 
-    with :ok <- owned(entries, replacing),
-         :ok <- valid_modules(entries) do
-      removed = removed_modules(entries, replacing, previous)
-      load_bundle(apps, entries, {previous, removed}, purge, names, state)
-    else
-      error -> {:reply, reply(error), state}
+    on_disk =
+      for {app, dirs} <- previous, dir <- dirs, module <- modules_on_disk(dir), do: {module, app}
+
+    %{
+      replacing: replacing,
+      previous: previous,
+      entries: entries,
+      loaded: loaded,
+      on_disk: on_disk
+    }
+  end
+
+  defp plan(code, protected, fingerprints) do
+    with :ok <- replaceable(code.replacing, protected),
+         :ok <- owned(code.entries, code.replacing, code.loaded) do
+      changed = Enum.reject(code.entries, &unchanged?(&1, code.loaded, fingerprints))
+
+      {:ok,
+       %{
+         changed: changed,
+         unchanged: length(code.entries) - length(changed),
+         removed: removed_modules(code),
+         previous: code.previous |> Map.values() |> List.flatten()
+       }}
+    end
+  end
+
+  defp replaceable(replacing, protected) do
+    case MapSet.intersection(replacing, protected) |> Enum.sort() do
+      [] -> :ok
+      apps -> {:error, {:protected_application, apps}}
     end
   end
 
@@ -104,64 +147,47 @@ defmodule Kettlecorn.Reloader do
         {path, bytes} <- files,
         module = module(path),
         module != nil do
-      {module, app, path, bytes, file_md5(module, bytes)}
-    end
-  end
-
-  defp valid_modules(entries) do
-    case for({module, _app, _path, _bytes, nil} <- entries, do: Atom.to_string(module)) do
-      [] -> :ok
-      names -> {:error, {:invalid_modules, names}}
-    end
-  end
-
-  defp load_bundle(apps, entries, {previous, removed}, purge, names, state) do
-    changed = Enum.filter(entries, &changed?(&1, state.fingerprints))
-    changed_modules = Enum.map(changed, &elem(&1, 0))
-    root = Path.join(@reloads, Integer.to_string(System.unique_integer([:positive])))
-    staged = Map.new(apps, fn {app, _files} -> {app, Path.join(root, app)} end)
-
-    with :ok <- previous_migration(names, state.failed),
-         {:ok, migrating} <- Migration.processes(names, changed_modules),
-         :ok <- write(apps, staged, root) do
-      summary = %{
-        "loaded" => Enum.map(changed_modules, &Atom.to_string/1),
-        "removed" => Enum.map(removed, &Atom.to_string/1),
-        "unchanged" => length(entries) - length(changed)
+      %{
+        module: module,
+        app: app,
+        path: path,
+        bytes: bytes,
+        fingerprint: :crypto.hash(:sha256, bytes)
       }
-
-      guarded(fn ->
-        outcome = load(changed, removed, staged, purge, migrating)
-        files = {root, previous, entries, removed}
-        finish_reload(outcome, files, summary, migrating, state)
-      end)
-    else
-      error -> {:reply, reply(error), state}
     end
   end
 
-  defp finish_reload(
-         {status, migration, not_resumed},
-         {root, previous, entries, removed},
-         summary,
-         migrating,
-         state
-       ) do
-    {fingerprints, result} =
-      case status do
-        :loaded ->
-          retire(previous |> Map.values() |> List.flatten())
-          {remember(entries, removed, state.fingerprints), summary_reply(migration, summary)}
+  defp stage(apps) do
+    root = Path.join(@reloads, Integer.to_string(System.unique_integer([:positive])))
+    dirs = Map.new(apps, fn {app, _files} -> {app, Path.join(root, app)} end)
+    with :ok <- write(apps, dirs, root), do: {:ok, %{root: root, dirs: dirs}}
+  end
 
-        :not_loaded ->
-          File.rm_rf(root)
-          {state.fingerprints, migration}
+  defp commit(plan, staged, names, purge, state) do
+    {migration, failed} = Migration.prepare(state.failed, names, plan.changed)
+
+    {installation, failed} =
+      with {:ok, processes} <- migration,
+           {:ok, prepared} <- prepare(plan.changed, staged.dirs),
+           :ok <- purge_old(Enum.map(plan.changed, & &1.module) ++ plan.removed, purge) do
+        Migration.around(failed, processes, fn -> activate(prepared, staged.dirs, plan) end)
+      else
+        error -> {error, failed}
       end
 
-    failed = migration_failures(state.failed, migrating, migration, not_resumed)
-    state = %{fingerprints: fingerprints, failed: failed}
-    :persistent_term.put(@state_key, state)
-    {:reply, migration_reply(result, not_resumed), state}
+    {result, fingerprints} =
+      case installation do
+        {:installed, migration} ->
+          retire(plan.previous)
+          {summary_reply(migration, plan), remember(plan, staged.dirs, state.fingerprints)}
+
+        {:error, _} = error ->
+          File.rm_rf(staged.root)
+          {error, state.fingerprints}
+      end
+
+    :persistent_term.put(@state_key, %{fingerprints: fingerprints, failed: failed})
+    result
   end
 
   defp guarded(reload) do
@@ -184,69 +210,41 @@ defmodule Kettlecorn.Reloader do
     result
   end
 
-  defp previous_migration(names, failed) do
-    blocked =
-      for name <- Enum.uniq(names),
-          {pid, reason} <- [failed[name]],
-          pid == Migration.registered_pid(name),
-          do: {reason, name}
-
-    case Enum.group_by(blocked, &elem(&1, 0), &elem(&1, 1)) do
-      %{not_resumed: names} -> {:error, {:not_resumed, names}}
-      %{code_change_failed: names} -> {:error, {:code_change_failed, names}}
-      _ -> :ok
-    end
-  end
-
-  defp migration_failures(failed, migrating, result, not_resumed) do
-    not_converted =
-      case result do
-        {:error, {:code_change_failed, names}} -> names
-        _ -> []
-      end
-
-    failed = Map.filter(failed, fn {name, {pid, _}} -> pid == Migration.registered_pid(name) end)
-
-    Enum.reduce(migrating, failed, fn {name, pid, _module, _vsn}, failures ->
-      cond do
-        name in not_resumed -> Map.put(failures, name, {pid, :not_resumed})
-        name in not_converted -> Map.put(failures, name, {pid, :code_change_failed})
-        true -> failures
-      end
+  defp remember(plan, dirs, fingerprints) do
+    Enum.reduce(plan.changed, Map.drop(fingerprints, plan.removed), fn entry, acc ->
+      Map.put(acc, entry.module, {beam_origin(entry, dirs), entry.fingerprint})
     end)
   end
 
-  defp remember(entries, removed, state) do
-    Enum.reduce(entries, Map.drop(state, removed), fn {module, app, _path, _bytes, md5}, acc ->
-      Map.put(acc, module, {app, md5})
-    end)
-  end
-
-  defp removed_modules(entries, replacing, previous) do
-    requested = MapSet.new(entries, &elem(&1, 0))
+  defp removed_modules(code) do
+    requested = MapSet.new(code.entries, & &1.module)
 
     on_disk =
-      for {app, dirs} <- previous,
-          dir <- dirs,
-          module <- modules_on_disk(dir),
-          not MapSet.member?(requested, module),
-          owner(module) in [app, :none],
+      for {module, app} <- code.on_disk,
+          loaded_owner(code.loaded, module) in [app, :none],
           do: module
 
     loaded =
-      for {module, path} <- :code.all_loaded(),
-          not MapSet.member?(requested, module),
-          MapSet.member?(replacing, loaded_app(path)),
+      for {module, path} <- code.loaded,
+          MapSet.member?(code.replacing, loaded_app(path)),
           do: module
 
-    Enum.uniq(on_disk ++ loaded)
+    (on_disk ++ loaded)
+    |> Enum.uniq()
+    |> Enum.reject(&MapSet.member?(requested, &1))
   end
 
-  defp summary_reply({:ok, names}, summary), do: {:ok, Map.put(summary, "migrated", names)}
-  defp summary_reply({:error, _} = error, _summary), do: error
+  defp summary_reply({:ok, names}, plan) do
+    {:ok,
+     %{
+       "loaded" => Enum.map(plan.changed, &Atom.to_string(&1.module)),
+       "removed" => Enum.map(plan.removed, &Atom.to_string/1),
+       "unchanged" => plan.unchanged,
+       "migrated" => names
+     }}
+  end
 
-  defp migration_reply(result, []), do: reply(result)
-  defp migration_reply(_result, names), do: failure(:not_resumed, names)
+  defp summary_reply({:error, _} = error, _plan), do: error
 
   defp active_directories do
     Enum.reduce(Enum.reverse(:code.get_path()), %{}, fn path, dirs ->
@@ -281,35 +279,32 @@ defmodule Kettlecorn.Reloader do
 
   defp retire(dirs) do
     for dir <- dirs do
-      :code.del_path(String.to_charlist(Path.join(dir, "ebin")))
       File.rm_rf(dir)
       generation = Path.dirname(dir)
       if Path.dirname(generation) == @reloads, do: File.rmdir(generation)
     end
   end
 
-  defp load(changed, removed, staged, purge, migrating) do
-    with {:ok, prepared} <- prepare(changed, staged),
-         :ok <- purge_old(Enum.map(changed, &elem(&1, 0)) ++ removed, purge) do
-      Migration.around(migrating, fn -> activate(prepared, staged, removed) end)
-    else
-      error -> {:not_loaded, error, []}
-    end
-  end
-
-  defp activate(prepared, staged, removed) do
+  defp activate(prepared, staged, plan) do
     with :ok <- finish(prepared) do
-      for {_app, dir} <- staged, do: :code.add_patha(String.to_charlist(Path.join(dir, "ebin")))
-      delete(removed)
+      old_paths = Enum.map(plan.previous, &ebin/1)
+      new_paths = Enum.map(Map.values(staged), &ebin/1) ++ (:code.get_path() -- old_paths)
+
+      # The VM cannot recover the previous module group after finish_loading.
+      if :code.set_path(new_paths) != true, do: :erlang.halt(1)
+
+      delete(plan.removed)
     end
   end
 
-  defp owned(new, apps) do
-    counts = Enum.frequencies_by(new, &elem(&1, 0))
+  defp ebin(dir), do: String.to_charlist(Path.join(dir, "ebin"))
+
+  defp owned(new, apps, loaded) do
+    counts = Enum.frequencies_by(new, & &1.module)
 
     conflicts =
-      for {module, _app, _path, _bytes, _md5} <- new,
-          counts[module] > 1 or not allowed?(owner(module), apps),
+      for %{module: module} <- new,
+          counts[module] > 1 or not allowed?(loaded_owner(loaded, module), apps),
           uniq: true,
           do: Atom.to_string(module)
 
@@ -318,6 +313,13 @@ defmodule Kettlecorn.Reloader do
 
   defp allowed?(:none, _apps), do: true
   defp allowed?(app, apps), do: MapSet.member?(apps, app)
+
+  defp loaded_owner(loaded, module) do
+    case Map.fetch(loaded, module) do
+      {:ok, path} -> loaded_app(path)
+      :error -> owner(module)
+    end
+  end
 
   defp owner(module) do
     case :code.which(module) do
@@ -358,23 +360,10 @@ defmodule Kettlecorn.Reloader do
     end
   end
 
-  # The VM returns :undefined for module_info(:md5), and the file on
-  # disk can change independently of the loaded code.
-  defp changed?({module, app, _path, _bytes, md5}, fingerprints) do
-    case {:code.is_loaded(module), fingerprints[module]} do
-      {{:file, loaded_path}, {^app, ^md5}} ->
-        loaded_app(loaded_path) != app
-
-      _ ->
-        true
-    end
-  end
-
-  defp file_md5(module, path) do
-    case :beam_lib.md5(path) do
-      {:ok, {^module, md5}} -> md5
-      _ -> nil
-    end
+  # :beam_lib.md5 omits attributes such as vsn. Hash the full BEAM instead.
+  defp unchanged?(%{module: module, app: app, fingerprint: fingerprint}, loaded, fingerprints) do
+    origin = loaded[module]
+    fingerprints[module] == {origin, fingerprint} and loaded_app(origin) == app
   end
 
   defp modules_on_disk(dir) do
@@ -403,8 +392,7 @@ defmodule Kettlecorn.Reloader do
 
   defp prepare(changed, staged) do
     entries =
-      for {module, app, path, bytes, _md5} <- changed,
-          do: {module, String.to_charlist(Path.join(staged[app], path)), bytes}
+      for entry <- changed, do: {entry.module, beam_origin(entry, staged), entry.bytes}
 
     case :code.prepare_loading(entries) do
       {:ok, prepared} ->
@@ -414,6 +402,8 @@ defmodule Kettlecorn.Reloader do
         {:error, {:invalid_modules, for({m, _} <- errors, do: Atom.to_string(m))}}
     end
   end
+
+  defp beam_origin(entry, dirs), do: String.to_charlist(Path.join(dirs[entry.app], entry.path))
 
   defp finish(prepared) do
     case :code.finish_loading(prepared) do
