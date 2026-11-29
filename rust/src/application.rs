@@ -1,3 +1,5 @@
+use crate::engine::runtime_applications::{RuntimeApplications, module_name};
+use std::sync::Arc;
 mod artifact;
 mod bundle;
 mod inspect;
@@ -6,7 +8,7 @@ mod project;
 mod reload;
 
 use self::artifact::{Built, CacheEntry};
-use self::bundle::{Bundles, Files, Installed};
+use self::bundle::{Bundles, Files};
 pub use self::inspect::{Call, CallReport, Instruction, ModuleCalls};
 use self::job::{Access, Job};
 pub use self::project::{LockOutcome, ProjectOptions, ProjectRequest};
@@ -256,7 +258,7 @@ impl Runtime {
         limits.check()?;
         let runtime = self.clone();
         let beams = blocking(move || {
-            let installed = Installed::read(runtime.directory()).map_err(Error::InvalidRuntime)?;
+            let installed = runtime.runtime_applications()?;
             let bundles = Bundles::load(&[bundle], &installed).map_err(Error::InvalidRequest)?;
             Ok::<_, Error>(bundles.beams())
         })
@@ -288,7 +290,7 @@ impl Runtime {
 }
 
 fn compose(runtime: &Runtime, directories: &[PathBuf]) -> Result<ApplicationBundle, Error> {
-    let installed = Installed::read(runtime.directory()).map_err(Error::InvalidRuntime)?;
+    let installed = runtime.runtime_applications()?;
     Bundles::load(directories, &installed)
         .and_then(Bundles::compose)
         .map_err(Error::InvalidRequest)?
@@ -303,7 +305,7 @@ struct CompileWork {
 }
 
 impl CompileWork {
-    fn new(request: CompileRequest, installed: &Installed) -> Result<Self> {
+    fn new(request: CompileRequest, installed: &RuntimeApplications) -> Result<Self> {
         let CompileRequest {
             application,
             sources,
@@ -331,12 +333,12 @@ impl CompileWork {
     fn build(
         self,
         compiled: Compiled,
-        installed: &Installed,
+        installed: &RuntimeApplications,
     ) -> Result<Result<Built, CompileOutcome>> {
         let modules: Vec<&str> = compiled
             .output
             .keys()
-            .filter_map(|name| bundle::module_name(name))
+            .filter_map(|name| module_name(name))
             .collect();
         let owners = bundle::module_owners(&self.dependencies.applications)?;
         let conflicts: Vec<_> = modules
@@ -472,7 +474,7 @@ impl Compiled {
         for name in self.output.keys() {
             ensure!(
                 bundle::relative_path(name)
-                    && bundle::module_name(name)
+                    && module_name(name)
                         .is_some_and(|module| (1..=255).contains(&module.chars().count())),
                 "unexpected compiler output {name:?}"
             );
@@ -488,7 +490,7 @@ enum Plan {
 
 struct Staged {
     work: CompileWork,
-    installed: Installed,
+    installed: Arc<RuntimeApplications>,
     cache: Option<CacheEntry>,
     job: Job,
 }
@@ -498,7 +500,7 @@ fn plan(
     request: CompileRequest,
     options: CompileOptions,
 ) -> Result<Plan, Error> {
-    let installed = Installed::read(runtime.directory()).map_err(Error::InvalidRuntime)?;
+    let installed = runtime.runtime_applications()?;
     let work = CompileWork::new(request, &installed).map_err(Error::InvalidRequest)?;
     let cache = match CompilationCache::from(options.cache) {
         CompilationCache::Disabled => None,

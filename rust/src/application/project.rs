@@ -1,10 +1,11 @@
 use super::artifact::{Built, CacheEntry};
-use super::bundle::{self, BundleImage, Files, Installed};
+use super::bundle::{self, BundleImage, Files};
 use super::job::{Access, Job};
 use super::{
     ApplicationCache, CompileDiagnostic, CompileOutcome, DiagnosticSeverity, GuestLimits, Report,
     blocking,
 };
+use crate::engine::runtime_applications::RuntimeApplications;
 use crate::engine::{NetworkAccess, NetworkRules, read_artifact, write_artifact};
 use crate::{Error, Runtime};
 use anyhow::{Context, Result, anyhow, ensure};
@@ -13,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// A Mix project: `mix.exs`, `mix.lock`, and the files they use, by relative path.
@@ -599,7 +601,7 @@ enum Prepare {
 }
 
 struct Prepared {
-    installed: Installed,
+    installed: Arc<RuntimeApplications>,
     cache: Option<CacheEntry>,
     builds: Option<BuildsEntry>,
     files: Files,
@@ -612,7 +614,7 @@ fn prepare(
 ) -> Result<Prepare, Error> {
     let files = request.files;
     check_files(&files).map_err(Error::InvalidRequest)?;
-    let installed = Installed::read(runtime.directory()).map_err(Error::InvalidRuntime)?;
+    let installed = runtime.runtime_applications()?;
     let Some(directory) = options.cache.clone().directory("applications") else {
         return Ok(Prepare::Run(Prepared {
             installed,

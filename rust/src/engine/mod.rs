@@ -8,6 +8,7 @@ mod network;
 mod outgoing;
 mod root;
 mod runtime;
+pub(crate) mod runtime_applications;
 pub(crate) mod streams;
 mod usage;
 

@@ -1,13 +1,15 @@
-use super::bundle::{self, BundleImage, Files, Installed};
+use super::bundle::{self, BundleImage, Files};
 use super::{
     CallReport, CompileDiagnostic, CompileOutcome, DiagnosticSeverity, GuestLimits, blocking,
     inspect,
 };
+use crate::engine::runtime_applications::RuntimeApplications;
 use crate::engine::{read_artifact, write_artifact};
 use crate::{Error, Runtime};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// A compiler's bundle and diagnostics, before [`Runtime::finish`] checks, reads,
 /// caches, and publishes it.
@@ -32,7 +34,7 @@ struct Artifact {
 
 impl CacheEntry {
     /// Revalidate a cached bundle against the current runtime before publishing it.
-    pub(super) fn read(&self, installed: &Installed) -> Option<CompileOutcome> {
+    pub(super) fn read(&self, installed: &RuntimeApplications) -> Option<CompileOutcome> {
         let artifact: Artifact =
             serde_json::from_slice(&read_artifact(&self.directory, &self.key)?).ok()?;
         let image = BundleImage::from_files(artifact.files).ok()?;
@@ -52,7 +54,7 @@ impl Runtime {
     pub(super) async fn finish(
         &self,
         built: Built,
-        installed: Installed,
+        installed: Arc<RuntimeApplications>,
         calls: bool,
         limits: &GuestLimits,
         cache: Option<CacheEntry>,
@@ -111,7 +113,7 @@ impl Runtime {
 
 /// The runtime applications and modules a bundle may not replace, and modules
 /// defined by more than one application.
-fn check(image: &BundleImage, installed: &Installed) -> Result<()> {
+fn check(image: &BundleImage, installed: &RuntimeApplications) -> Result<()> {
     installed.check_bundle(image.applications())?;
     bundle::module_owners(image.applications())?;
     Ok(())

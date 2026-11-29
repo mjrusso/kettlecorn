@@ -1,3 +1,4 @@
+use super::runtime_applications::{Compatibility, RuntimeApplications};
 use super::{
     CompilationCache, NetworkAccess, Preparation, RootOptions, Usage, WASMTIME_VERSION,
     WritableDirs, root,
@@ -6,11 +7,11 @@ use crate::Error;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::env;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use std::{fs, io};
 
@@ -130,6 +131,7 @@ pub struct Runtime {
     pub(super) preparation: Arc<Mutex<Preparation>>,
     application_digest: Arc<Mutex<Option<[u8; 32]>>>,
     launch: Launch,
+    applications: Arc<OnceLock<Arc<RuntimeApplications>>>,
 }
 
 #[derive(Clone)]
@@ -254,6 +256,7 @@ impl Runtime {
             launch,
             preparation: Arc::default(),
             application_digest: Arc::default(),
+            applications: Arc::default(),
         })
     }
 
@@ -267,6 +270,28 @@ impl Runtime {
 
     pub(crate) fn directory(&self) -> &Path {
         &self.directory
+    }
+
+    pub(crate) fn runtime_applications(&self) -> Result<Arc<RuntimeApplications>, Error> {
+        if let Some(installed) = self.applications.get() {
+            return Ok(Arc::clone(installed));
+        }
+
+        let read = || -> Result<_> {
+            let libraries: BTreeSet<String> =
+                fs::read_to_string(self.directory.join("launch/libraries"))
+                    .context("read launch/libraries")?
+                    .lines()
+                    .map(str::to_owned)
+                    .collect();
+            let tools = self.directory.join("tools");
+            let directories = std::iter::once(self.directory.join("root/lib"))
+                .chain(tools.is_dir().then_some(tools));
+            let compatibility = Compatibility::read_runtime(&self.directory)?;
+            RuntimeApplications::read(directories, &libraries, compatibility)
+        };
+        let installed = Arc::new(read().map_err(Error::InvalidRuntime)?);
+        Ok(Arc::clone(self.applications.get_or_init(|| installed)))
     }
 
     pub(crate) fn application_digest(&self) -> Result<[u8; 32]> {

@@ -1,9 +1,9 @@
 use super::{ApplicationBundle, ApplicationSpec};
+use crate::engine::runtime_applications::{Compatibility, RuntimeApplications, module_name};
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet, HashSet, btree_map::Entry};
-use std::fs::{self, File, OpenOptions};
+use std::collections::{BTreeMap, HashSet, btree_map::Entry};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -20,97 +20,18 @@ pub(super) fn private_tempdir() -> io::Result<tempfile::TempDir> {
         .tempdir()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct Compatibility {
-    protocol: u32,
-    elixir: String,
-    otp: String,
-}
-
-impl Compatibility {
-    fn read_runtime(runtime: &Path) -> Result<Self> {
-        let mut metadata: Self =
-            serde_json::from_reader(File::open(runtime.join("manifest.json"))?)?;
-        metadata
-            .otp
-            .truncate(metadata.otp.find('.').unwrap_or(metadata.otp.len()));
-        Ok(metadata)
-    }
-}
-
-/// The runtime's applications in `root/lib` and `tools/` and their modules. Bundles may
-/// replace the libraries that `launch/libraries` lists; the other applications are core.
-pub(super) struct Installed {
-    pub compatibility: Compatibility,
-    applications: BTreeSet<String>,
-    core: BTreeSet<String>,
-    modules: BTreeMap<String, String>,
-}
-
-impl Installed {
-    pub(super) fn read(runtime: &Path) -> Result<Self> {
-        let libraries = fs::read_to_string(runtime.join("launch/libraries"))
-            .context("read launch/libraries")?;
-        let libraries: BTreeSet<&str> = libraries.lines().collect();
-        let mut applications = BTreeSet::new();
-        let mut modules = BTreeMap::new();
-        let tools = runtime.join("tools");
-        let directories = [
-            Some(runtime.join("root/lib")),
-            tools.is_dir().then_some(tools),
-        ];
-        for directory in directories.into_iter().flatten() {
-            let entries = fs::read_dir(&directory)
-                .with_context(|| format!("read {}", directory.display()))?;
-            for entry in entries {
-                let entry = entry?;
-                let Ok(app) = entry.file_name().into_string() else {
-                    continue;
-                };
-                let ebin = entry.path().join("ebin");
-                if ebin.is_dir() {
-                    for file in fs::read_dir(ebin)? {
-                        if let Some(module) = file?.file_name().to_str().and_then(module_name) {
-                            modules.insert(module.to_owned(), app.clone());
-                        }
-                    }
-                }
-                applications.insert(app);
-            }
-        }
-        let core = applications
-            .iter()
-            .filter(|app| !libraries.contains(app.as_str()))
-            .cloned()
-            .collect();
-        Ok(Self {
-            compatibility: Compatibility::read_runtime(runtime)?,
-            applications,
-            core,
-            modules,
-        })
-    }
-
-    pub(super) fn has_application(&self, app: &str) -> bool {
-        self.applications.contains(app)
-    }
-
-    pub(super) fn module_owner(&self, module: &str) -> Option<&str> {
-        self.modules.get(module).map(String::as_str)
-    }
-
+impl RuntimeApplications {
     pub(super) fn check_bundle(&self, apps: &Applications) -> Result<()> {
         for (app, files) in apps {
             ensure!(
-                !self.core.contains(app),
+                !self.protects_application(app),
                 "bundle replaces runtime application {app}"
             );
             for name in files.keys() {
                 if let Some(module) = name.strip_prefix("ebin/").and_then(module_name)
-                    && let Some(owner) = self.module_owner(module)
+                    && let Some(owner) = self.protected_module_owner(module)
                 {
-                    ensure!(
-                        !self.core.contains(owner),
+                    anyhow::bail!(
                         "module {module} in {app} belongs to runtime application {owner}"
                     );
                 }
@@ -412,7 +333,7 @@ pub(super) struct Bundles {
 }
 
 impl Bundles {
-    pub(super) fn load(paths: &[PathBuf], installed: &Installed) -> Result<Self> {
+    pub(super) fn load(paths: &[PathBuf], installed: &RuntimeApplications) -> Result<Self> {
         let mut bundles = Self {
             applications: Applications::new(),
             config: Vec::new(),
@@ -511,11 +432,6 @@ pub(super) fn beams(applications: &Applications) -> Applications {
             (app.clone(), beams)
         })
         .collect()
-}
-
-pub(super) fn module_name(file: &str) -> Option<&str> {
-    file.strip_suffix(".beam")
-        .filter(|module| !module.contains('/'))
 }
 
 pub(super) fn module_owners(apps: &Applications) -> Result<BTreeMap<&str, &str>> {
