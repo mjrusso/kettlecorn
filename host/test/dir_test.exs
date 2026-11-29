@@ -4,13 +4,13 @@ defmodule Kettlecorn.DirTest do
 
   @moduletag :tmp_dir
 
-  defp build(content) do
-    fn staging ->
-      out = Path.join(staging, "out")
-      File.mkdir_p!(out)
-      File.write!(Path.join(out, "file"), content)
-      {:ok, out}
-    end
+  defp build(content), do: fn staging -> {:ok, write_build(staging, content), :ok} end
+
+  defp write_build(staging, content) do
+    out = Path.join(staging, "out")
+    File.mkdir_p!(out)
+    File.write!(Path.join(out, "file"), content)
+    out
   end
 
   defp stage_publications(dir, contents) do
@@ -33,11 +33,11 @@ defmodule Kettlecorn.DirTest do
 
   defp staged_build(content, parent) do
     fn staging ->
-      built = build(content).(staging)
+      built = write_build(staging, content)
       send(parent, {:staged, self()})
 
       receive do
-        :publish -> built
+        :publish -> {:ok, built, :ok}
       end
     end
   end
@@ -55,6 +55,23 @@ defmodule Kettlecorn.DirTest do
     assert :ok = Dir.replace(dir, build("two"))
     assert File.read!(Path.join(original, "file")) == "one"
     assert File.read!(Path.join(dir, "file")) == "two"
+  end
+
+  test "stages new builds in the existing generation directory", %{tmp_dir: tmp} do
+    dir = Path.join(tmp, "dest")
+    generations = Path.join(tmp, "elsewhere")
+    File.mkdir!(generations)
+    File.ln_s!(generations, dir <> ".versions")
+
+    assert :ok =
+             Dir.replace(dir, fn staging ->
+               assert {:ok, physical} = Dir.resolve(staging)
+               assert {:ok, generations} = Dir.resolve(generations)
+               assert Path.dirname(physical) == generations
+               build("value").(staging)
+             end)
+
+    assert File.read!(Path.join(dir, "file")) == "value"
   end
 
   test "a failed build keeps the previous directory", %{tmp_dir: tmp} do
@@ -85,7 +102,7 @@ defmodule Kettlecorn.DirTest do
              Dir.replace(dir, fn staging ->
                out = Path.join(staging, "out")
                :ok = Dir.replace(Path.join(out, "wasmtime"), build("engine"))
-               {:ok, out}
+               {:ok, out, :ok}
              end)
 
     moved = Path.join(tmp, "moved")
@@ -151,9 +168,9 @@ defmodule Kettlecorn.DirTest do
     dir = Path.join(tmp, "runtime")
 
     late_build = fn staging ->
-      built = build("late").(staging)
+      built = write_build(staging, "late")
       assert :ok = Dir.create(dir, build("winner"))
-      built
+      {:ok, built, :ok}
     end
 
     assert :occupied = Dir.create(dir, late_build)
@@ -196,9 +213,9 @@ defmodule Kettlecorn.DirTest do
 
     assert :occupied =
              Dir.create(dir, fn staging ->
-               staged = build("runtime").(staging)
+               staged = write_build(staging, "runtime")
                File.write!(dir, "original")
-               staged
+               {:ok, staged, :ok}
              end)
 
     assert {:ok, %{type: :regular}} = File.lstat(dir)

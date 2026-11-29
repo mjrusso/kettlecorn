@@ -58,18 +58,7 @@ defmodule Kettlecorn.RuntimeTest do
   end
 
   test "install verifies the digest and the staged release before publishing", %{tmp_dir: dir} do
-    runtime = TestRuntime.fixture(Path.join(dir, "source"), %{"kettlecorn" => "0.0.0"})
-
-    for name <- ["kettlecorn-launch", "kettlecorn-run"] do
-      path = Path.join([runtime, "bin", name])
-      File.rm!(path)
-      File.write!(path, "")
-      File.chmod!(path, 0o755)
-    end
-
-    archive = Path.join(dir, "runtime.tar.gz")
-    assert :ok = :erl_tar.create(~c"#{archive}", [{~c"runtime", ~c"#{runtime}"}], [:compressed])
-
+    archive = runtime_archive(dir, "0.0.0")
     destination = Path.join(dir, "installed")
     checksum = :sha256 |> :crypto.hash(File.read!(archive)) |> Base.encode16(case: :lower)
     install = &Kettlecorn.Install.runtime([dir: destination, archive: &1], fn _ -> {:ok, &2} end)
@@ -84,7 +73,7 @@ defmodule Kettlecorn.RuntimeTest do
 
     assert message =~ "expected Kettlecorn runtime version"
     assert {:error, :enoent} = File.lstat(destination)
-    assert File.ls!(destination <> ".versions") == []
+    assert {:error, :enoent} = File.lstat(destination <> ".versions")
   end
 
   test "the installer chooses the proxy for each URL it follows", %{tmp_dir: dir} do
@@ -261,9 +250,8 @@ defmodule Kettlecorn.RuntimeTest do
     destination = Path.join(dir, "runtime")
     generations = destination <> ".versions"
     File.write!(generations, "occupied")
-    archive = Path.join(dir, "runtime.tar.gz")
-    File.write!(archive, "fixture")
-    checksum = :sha256 |> :crypto.hash("fixture") |> Base.encode16(case: :lower)
+    archive = runtime_archive(dir, Runtime.version())
+    checksum = :sha256 |> :crypto.hash(File.read!(archive)) |> Base.encode16(case: :lower)
 
     assert {:error, "cannot create generation directory " <> detail} =
              Kettlecorn.Install.runtime([dir: destination, archive: archive], fn _ ->
@@ -273,5 +261,21 @@ defmodule Kettlecorn.RuntimeTest do
     assert detail =~ generations
     assert File.read!(generations) == "occupied"
     assert {:error, :enoent} = File.lstat(destination)
+  end
+
+  defp runtime_archive(dir, version) do
+    runtime = TestRuntime.fixture(Path.join(dir, "source"), %{"kettlecorn" => version})
+
+    for name <- ["kettlecorn-launch", "kettlecorn-run"] do
+      path = Path.join([runtime, "bin", name])
+      File.rm!(path)
+      File.write!(path, "")
+      File.chmod!(path, 0o755)
+    end
+
+    archive = Path.join(dir, "runtime.tar.gz")
+    assert :ok = :erl_tar.create(~c"#{archive}", [{~c"runtime", ~c"#{runtime}"}], [:compressed])
+
+    archive
   end
 end

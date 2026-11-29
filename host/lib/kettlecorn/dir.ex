@@ -69,23 +69,40 @@ defmodule Kettlecorn.Dir do
   end
 
   def create(dir, build) do
-    stage(dir, build, fn target, destination ->
-      case File.ln_s(target, destination) do
-        {:error, :eexist} -> :occupied
-        result -> filesystem(result, "create publication link", destination)
-      end
-    end)
+    stage(dir, build, &create_link/2)
+  end
+
+  defp create_link(target, destination) do
+    case File.ln_s(target, destination) do
+      {:error, :eexist} -> :occupied
+      result -> filesystem(result, "create publication link", destination)
+    end
   end
 
   defp stage(dir, build, link) do
     dir = Path.expand(dir)
     generations = dir <> ".versions"
-    staging = Path.join(generations, unique("tmp"))
+    # The final rename requires staging and the generations directory to share a filesystem.
+    parent = if File.dir?(generations), do: generations, else: Path.dirname(dir)
 
-    with :ok <- filesystem(File.mkdir_p(generations), "create generation directory", generations),
-         :ok <- filesystem(File.mkdir(staging), "create staging directory", staging) do
+    with :ok <- filesystem(File.mkdir_p(parent), "create parent directory", parent) do
+      with_temp(parent, &publish_build(build.(&1), dir, generations, link))
+    end
+  end
+
+  defp publish_build({:ok, path, result}, dir, generations, link) do
+    with :ok <- publish(path, dir, generations, link), do: result
+  end
+
+  defp publish_build({:error, _} = error, _dir, _generations, _link), do: error
+
+  def with_temp(parent, run) do
+    staging = Path.join(parent, unique(".kettlecorn-stage"))
+
+    with :ok <- filesystem(File.mkdir(staging), "create staging directory", staging) do
       try do
-        with {:ok, built} <- build.(staging), do: publish(built, dir, generations, link)
+        with :ok <- filesystem(File.chmod(staging, 0o700), "protect staging directory", staging),
+             do: run.(staging)
       after
         cleanup(staging)
       end
@@ -96,7 +113,8 @@ defmodule Kettlecorn.Dir do
     generation = Path.join(generations, unique("generation"))
     target = Path.relative_to(generation, Path.dirname(dir))
 
-    with :ok <- filesystem(File.rename(built, generation), "move staged build to", generation) do
+    with :ok <- filesystem(File.mkdir_p(generations), "create generation directory", generations),
+         :ok <- filesystem(File.rename(built, generation), "move staged build to", generation) do
       case link.(target, dir) do
         :ok ->
           :ok

@@ -484,7 +484,7 @@ defmodule Kettlecorn.Source do
     destination = Path.join(staging, "out")
 
     case File.rename(bundle, destination) do
-      :ok -> {:ok, destination}
+      :ok -> {:ok, destination, :ok}
       {:error, reason} -> {:error, "cannot move #{bundle}: #{:file.format_error(reason)}"}
     end
   end

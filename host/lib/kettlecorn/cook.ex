@@ -72,7 +72,10 @@ defmodule Kettlecorn.Cook do
          :ok <- check_roots(roots, built),
          {:ok, apps} <- closure(roots, built, runtime_apps(runtime)),
          config = sys_config(opts[:config], Keyword.get(opts, :env, :prod)),
-         :ok <- Kettlecorn.Dir.replace(out, &write_out(&1, build, app, apps, config)) do
+         :ok <-
+           Kettlecorn.Dir.replace(out, fn staging ->
+             {:ok, write_out(staging, build, app, apps, config), :ok}
+           end) do
       warn_native(out)
       {:ok, %{app: app, apps: apps}}
     end
@@ -85,7 +88,7 @@ defmodule Kettlecorn.Cook do
     File.write!(Path.join(out, "kettlecorn.json"), JSON.encode!(Kettlecorn.Bundle.compiler()))
     File.write!(Path.join(out, "app"), Atom.to_string(app))
     File.write!(Path.join(out, "sys.config"), config)
-    {:ok, out}
+    out
   end
 
   defp built_apps(build) do

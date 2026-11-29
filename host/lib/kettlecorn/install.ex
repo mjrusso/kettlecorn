@@ -88,7 +88,7 @@ defmodule Kettlecorn.Install do
       with :ok <- extract(archive, staging),
            {:ok, [top]} <- File.ls(staging),
            {:ok, _runtime} <- Runtime.load_release(Path.join(staging, top)) do
-        {:ok, Path.join(staging, top)}
+        {:ok, Path.join(staging, top), :ok}
       else
         {:ok, _entries} -> {:error, "runtime archive doesn't hold one runtime directory"}
         {:error, message} -> {:error, message}
