@@ -42,30 +42,32 @@ impl fmt::Display for Error {
                 "no runtime installed at {}. Install it or set KETTLECORN_RUNTIME",
                 path.display()
             ),
-            Self::InvalidRuntime(error) => write!(formatter, "invalid runtime: {error:#}"),
+            Self::InvalidRuntime(error) => contextual(formatter, "invalid runtime: ", error),
             Self::IncompatibleEngine { required, embedded } => write!(
                 formatter,
                 "runtime requires Wasmtime {required}, this build embeds {embedded}"
             ),
             Self::InstallRuntime(error) => {
-                write!(formatter, "runtime installation failed: {error:#}")
+                contextual(formatter, "runtime installation failed: ", error)
             }
-            Self::InvalidOptions(error) => write!(formatter, "invalid VM options: {error:#}"),
-            Self::Preparation(error) => write!(formatter, "runtime preparation failed: {error:#}"),
-            Self::Boot(error) => write!(formatter, "guest boot failed: {error:#}"),
+            Self::InvalidOptions(error) => contextual(formatter, "invalid VM options: ", error),
+            Self::Preparation(error) => {
+                contextual(formatter, "runtime preparation failed: ", error)
+            }
+            Self::Boot(error) => contextual(formatter, "guest boot failed: ", error),
             Self::BootDeadline => formatter.write_str("guest boot deadline exceeded"),
-            Self::InvalidRequest(error) => write!(formatter, "invalid request: {error:#}"),
+            Self::InvalidRequest(error) => contextual(formatter, "invalid request: ", error),
             Self::Backpressure => formatter.write_str("guest request capacity deadline exceeded"),
             Self::RequestIdsExhausted => {
                 formatter.write_str("guest request IDs exhausted; start a new VM")
             }
             Self::Deadline => formatter.write_str("guest reply deadline exceeded"),
             Self::Stopped => formatter.write_str("guest is stopped"),
-            Self::Execution(error) => write!(formatter, "guest execution failed: {error:#}"),
+            Self::Execution(error) => contextual(formatter, "guest execution failed: ", error),
             Self::Application(error) => {
-                write!(formatter, "guest application operation failed: {error:#}")
+                contextual(formatter, "guest application operation failed: ", error)
             }
-            Self::Protocol(error) => write!(formatter, "guest protocol error: {error:#}"),
+            Self::Protocol(error) => contextual(formatter, "guest protocol error: ", error),
             Self::Reload {
                 reason,
                 message: Some(message),
@@ -88,6 +90,18 @@ impl fmt::Display for Error {
     }
 }
 
+fn contextual(
+    formatter: &mut fmt::Formatter<'_>,
+    prefix: &str,
+    error: &anyhow::Error,
+) -> fmt::Result {
+    if formatter.alternate() {
+        write!(formatter, "{prefix}{error:#}")
+    } else {
+        write!(formatter, "{prefix}{error}")
+    }
+}
+
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
@@ -99,7 +113,7 @@ impl std::error::Error for Error {
             | Self::InvalidRequest(error)
             | Self::Execution(error)
             | Self::Application(error)
-            | Self::Protocol(error) => Some(error.as_ref()),
+            | Self::Protocol(error) => error.source(),
             _ => None,
         }
     }

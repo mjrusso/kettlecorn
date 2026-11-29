@@ -393,7 +393,7 @@ mod tests {
         fs::create_dir(&directory)?;
         fs::write(directory.join("manifest.json"), "not JSON")?;
         let error = find_cached(&directory).err().unwrap();
-        assert!(error.to_string().contains("parse manifest.json"));
+        assert!(format!("{error:#}").contains("parse manifest.json"));
 
         let loop_path = cache.path().join("loop");
         symlink("loop", &loop_path)?;

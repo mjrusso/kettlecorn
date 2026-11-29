@@ -430,7 +430,7 @@ mod tests {
         });
         fs::write(directory.path().join("manifest.json"), manifest.to_string()).unwrap();
         let error = Runtime::load(directory.path()).err().unwrap();
-        assert!(error.to_string().contains("runtime protocol"));
+        assert!(format!("{error:#}").contains("runtime protocol"));
     }
 
     #[tokio::test]

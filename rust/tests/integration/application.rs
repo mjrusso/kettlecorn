@@ -161,7 +161,10 @@ async fn compiles_mixed_sources_with_dependency_macros_and_boots_selected_apps()
         .await
         .unwrap_err();
     assert!(matches!(error, Error::InvalidRequest(_)), "{error}");
-    assert!(error.to_string().contains("Elixir.ScriptHelper"), "{error}");
+    assert!(
+        format!("{error:#}").contains("Elixir.ScriptHelper"),
+        "{error}"
+    );
 
     let mut shadow = request("shadow_helper", "defmodule ScriptHelper do end");
     shadow.dependencies.push(helper.path().into());
@@ -216,7 +219,7 @@ async fn compiles_mixed_sources_with_dependency_macros_and_boots_selected_apps()
         .await
         .unwrap_err();
     assert!(matches!(error, Error::InvalidRequest(_)), "{error}");
-    assert!(error.to_string().contains("stdlib"), "{error}");
+    assert!(format!("{error:#}").contains("stdlib"), "{error}");
 }
 
 #[tokio::test]
@@ -298,7 +301,7 @@ async fn returns_compiler_diagnostics_and_bounds_compile_time_code() {
     );
     let error = runtime.compile(forged, options.clone()).await.unwrap_err();
     assert!(matches!(error, Error::Application(_)), "{error}");
-    assert!(error.to_string().contains("forged.app"), "{error}");
+    assert!(format!("{error:#}").contains("forged.app"), "{error}");
 
     let runaway = request(
         "runaway",
@@ -313,7 +316,7 @@ async fn returns_compiler_diagnostics_and_bounds_compile_time_code() {
     };
     let error = runtime.compile(runaway.clone(), fuel).await.unwrap_err();
     assert!(matches!(error, Error::Execution(_)), "{error}");
-    assert!(error.to_string().contains("fuel"), "{error}");
+    assert!(format!("{error:#}").contains("fuel"), "{error}");
 
     let options = CompileOptions {
         limits: GuestLimits {
@@ -324,7 +327,7 @@ async fn returns_compiler_diagnostics_and_bounds_compile_time_code() {
     };
     let error = runtime.compile(runaway, options).await.unwrap_err();
     assert!(matches!(error, Error::Execution(_)), "{error}");
-    assert!(error.to_string().contains("lifetime"), "{error}");
+    assert!(format!("{error:#}").contains("lifetime"), "{error}");
 }
 
 #[tokio::test]

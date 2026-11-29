@@ -10,6 +10,8 @@
 * If you match `Error::Boot` from `Runtime::start`, also handle
   `Error::InvalidOptions` for invalid options such as scratch paths and
   `Error::Preparation` for failures such as component compilation.
+* `Error::to_string()` shows the top-level error. Use `format!("{error:#}")`
+  to include its cause chain.
 
 ### New capabilities
 
