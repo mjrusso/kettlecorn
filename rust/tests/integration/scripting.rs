@@ -1,4 +1,3 @@
-use crate::support::runtime;
 use kettlecorn::{EvalOptions, Filesystem, Language, Preload, Value, VmOptions, WritableDirs};
 use std::num::NonZeroU64;
 use std::sync::Arc;
@@ -7,9 +6,7 @@ use tokio::sync::Notify;
 
 #[tokio::test]
 async fn read_only_vm_can_write_to_explicit_scratch_space() {
-    let Some(runtime) = runtime() else {
-        return;
-    };
+    let runtime = crate::support::require_runtime!();
     let mut options = VmOptions::default();
     options.filesystem = Filesystem::ReadOnly {
         writable_dirs: WritableDirs::new(["/home".into()]).unwrap(),
@@ -36,9 +33,7 @@ async fn read_only_vm_can_write_to_explicit_scratch_space() {
 
 #[tokio::test]
 async fn oversized_eval_results_keep_inspected_output_and_leave_the_vm_running() {
-    let Some(runtime) = runtime() else {
-        return;
-    };
+    let runtime = crate::support::require_runtime!();
     let vm = runtime.start(VmOptions::default()).await.unwrap();
 
     for source in [
@@ -69,9 +64,7 @@ async fn oversized_eval_results_keep_inspected_output_and_leave_the_vm_running()
 
 #[tokio::test]
 async fn evaluates_scripts_and_dispatches_host_calls_in_one_vm() {
-    let Some(runtime) = runtime() else {
-        return;
-    };
+    let runtime = crate::support::require_runtime!();
     let mut options = VmOptions::default();
     options.register("lookup", |args| async move {
         if args
@@ -181,9 +174,7 @@ async fn evaluates_scripts_and_dispatches_host_calls_in_one_vm() {
 
 #[tokio::test]
 async fn a_waiting_host_callback_leaves_other_requests_available() {
-    let Some(runtime) = runtime() else {
-        return;
-    };
+    let runtime = crate::support::require_runtime!();
     let mut options = VmOptions::default();
     let entered = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
@@ -233,9 +224,7 @@ async fn named_operations_deliver_events_and_report_oversized_host_calls() {
     use tokio::sync::{broadcast, mpsc};
     use tokio::time::timeout;
 
-    let Some(runtime) = runtime() else {
-        return;
-    };
+    let runtime = crate::support::require_runtime!();
     let (stderr, mut diagnostics) = mpsc::channel(16);
     let (event_sender, mut early_events) = broadcast::channel(4);
     let mut options = VmOptions::default();
@@ -353,9 +342,7 @@ async fn named_operations_deliver_events_and_report_oversized_host_calls() {
 
 #[tokio::test]
 async fn oversized_guest_frames_leave_the_vm_running() {
-    let Some(runtime) = runtime() else {
-        return;
-    };
+    let runtime = crate::support::require_runtime!();
     let vm = runtime.start(VmOptions::default()).await.unwrap();
     let transferred = vm
         .eval(
@@ -418,9 +405,7 @@ async fn oversized_guest_frames_leave_the_vm_running() {
 
 #[tokio::test]
 async fn stats_report_fuel_consumed_and_linear_memory() {
-    let Some(runtime) = runtime() else {
-        return;
-    };
+    let runtime = crate::support::require_runtime!();
     let unmetered = runtime.start(VmOptions::default()).await.unwrap();
     let stats = unmetered.stats();
     assert_eq!(stats.fuel_consumed, None);
@@ -461,9 +446,7 @@ File.write!("/tmp/late/kettlecorn_late.beam", beam)
 
 #[tokio::test]
 async fn preload_reports_modules_loaded_on_demand() {
-    let Some(runtime) = runtime() else {
-        return;
-    };
+    let runtime = crate::support::require_runtime!();
     let (late_loads, mut received) = tokio::sync::mpsc::channel(4);
     let mut options = VmOptions::default();
     options.preload = Preload::On;
@@ -478,9 +461,7 @@ async fn preload_reports_modules_loaded_on_demand() {
 
 #[tokio::test]
 async fn strict_preload_reports_the_late_load_and_stops_the_guest() {
-    let Some(runtime) = runtime() else {
-        return;
-    };
+    let runtime = crate::support::require_runtime!();
     let (late_loads, mut received) = tokio::sync::mpsc::channel(4);
     let mut options = VmOptions::default();
     options.preload = Preload::Strict;
@@ -503,9 +484,7 @@ async fn strict_preload_reports_the_late_load_and_stops_the_guest() {
 
 #[tokio::test]
 async fn a_fatal_halt_reports_its_reason() {
-    let Some(runtime) = runtime() else {
-        return;
-    };
+    let runtime = crate::support::require_runtime!();
     let vm = runtime.start(VmOptions::default()).await.unwrap();
     let source = r#":erlang.halt(~c"kettlecorn-fatal-test")"#;
     assert!(vm.eval(source, EvalOptions::default()).await.is_err());
@@ -524,35 +503,45 @@ async fn a_host_callback_is_dropped_when_its_caller_exits() {
             self.0.notify_one();
         }
     }
-    let Some(runtime) = runtime() else {
-        return;
-    };
+    let runtime = crate::support::require_runtime!();
     let mut options = VmOptions::default();
     options.host_call_timeout = Duration::from_secs(120);
+    let started = Arc::new(Notify::new());
     let dropped = Arc::new(Notify::new());
+    let entered = started.clone();
     let guard = dropped.clone();
     options.register("hold", move |_| {
         let guard = Dropped(guard.clone());
+        entered.notify_one();
         async move {
             let _guard = guard;
             std::future::pending().await
         }
     });
     let vm = runtime.start(options).await.unwrap();
-    // The evaluation times out while its host call waits, so the guest
-    // cancels the call.
-    let short = EvalOptions {
-        timeout: Duration::from_millis(500),
-        ..Default::default()
-    };
-    let result = vm
-        .eval(
-            r#"Kettlecorn.Host.call("hold", %{}, timeout: 60_000)"#,
-            short,
-        )
+    vm.eval(
+        r#"
+        pid = spawn(fn -> Kettlecorn.Host.call("hold", %{}, timeout: 60_000) end)
+        Process.register(pid, :waiting_caller)
+        "#,
+        EvalOptions::default(),
+    )
+    .await
+    .unwrap()
+    .result
+    .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(30), started.notified())
         .await
-        .unwrap();
-    assert_eq!(result.result.unwrap_err().kind, "timeout");
+        .expect("the callback did not start");
+    vm.eval(
+        "Process.exit(Process.whereis(:waiting_caller), :kill)",
+        EvalOptions::default(),
+    )
+    .await
+    .unwrap()
+    .result
+    .unwrap();
     tokio::time::timeout(Duration::from_secs(30), dropped.notified())
         .await
         .expect("the callback was not dropped");

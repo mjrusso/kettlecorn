@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use kettlecorn::{
-    ApplicationCache, CallReport, CompileOutcome, EvalOptions, GuestLimits, ProjectOptions,
+    ApplicationCache, CallReport, Compilation, Error, EvalOptions, GuestLimits, ProjectOptions,
     ProjectRequest, Runtime, VmOptions,
 };
 use std::path::{Path, PathBuf};
@@ -103,12 +103,12 @@ async fn attempt(runtime: &Runtime, directory: &Path, phase: Phase) -> Result<Ou
     };
     let project = ProjectRequest::from_directory(directory)?;
     let (bundle, calls) = match runtime.compile_project(project, options).await {
-        Err(error) => return Ok(outcome("stopped", format!("{error:#}"))),
-        Ok(CompileOutcome::Failed { diagnostics }) => {
+        Err(Error::Compile { diagnostics }) => {
             let messages: Vec<_> = diagnostics.into_iter().map(|d| d.message).collect();
             return Ok(outcome("failed", messages.join("; ")));
         }
-        Ok(CompileOutcome::Compiled { bundle, calls, .. }) => (bundle, calls.unwrap_or_default()),
+        Err(error) => return Ok(outcome("stopped", format!("{error:#}"))),
+        Ok(Compilation { bundle, calls, .. }) => (bundle, calls.unwrap_or_default()),
     };
     if let Phase::Check = phase {
         let refused = refusals(&calls);

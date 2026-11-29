@@ -1,7 +1,7 @@
 use crate::support::runtime;
 use kettlecorn::{
-    ApplicationBundle, ApplicationCache, ApplicationSpec, CompileOptions, CompileOutcome,
-    CompileRequest, Error, EvalOptions, Purge, ReloadOptions, Runtime, Value, VmOptions,
+    ApplicationBundle, ApplicationCache, ApplicationSpec, CompileOptions, CompileRequest, Error,
+    EvalOptions, Purge, ReloadOptions, Runtime, Value, VmOptions,
 };
 
 async fn version(runtime: &Runtime, n: u32) -> ApplicationBundle {
@@ -26,10 +26,7 @@ async fn compile(runtime: &Runtime, app: &str, source: String) -> ApplicationBun
         cache: ApplicationCache::Disabled,
         ..CompileOptions::default()
     };
-    match runtime.compile(request, options).await.unwrap() {
-        CompileOutcome::Compiled { bundle, .. } => bundle,
-        CompileOutcome::Failed { diagnostics } => panic!("{diagnostics:?}"),
-    }
+    runtime.compile(request, options).await.unwrap().bundle
 }
 
 async fn value(vm: &kettlecorn::Vm, code: &str) -> Option<Value> {

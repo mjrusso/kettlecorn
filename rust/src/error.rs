@@ -1,4 +1,4 @@
-use crate::Value;
+use crate::{CompileDiagnostic, Value};
 use std::fmt;
 
 #[derive(Debug)]
@@ -22,6 +22,11 @@ pub enum Error {
     Stopped,
     Execution(anyhow::Error),
     Application(anyhow::Error),
+    /// A guest job produced more files or bytes than the launcher can collect.
+    ApplicationOutputLimit(anyhow::Error),
+    Compile {
+        diagnostics: Vec<CompileDiagnostic>,
+    },
     Protocol(anyhow::Error),
     GuestCall(Value),
     /// The guest reported a reload error. See the
@@ -32,6 +37,12 @@ pub enum Error {
         names: Vec<String>,
         message: Option<String>,
     },
+}
+
+impl Error {
+    pub(crate) fn compile(diagnostics: Vec<CompileDiagnostic>) -> Self {
+        Self::Compile { diagnostics }
+    }
 }
 
 impl fmt::Display for Error {
@@ -64,8 +75,16 @@ impl fmt::Display for Error {
             Self::Deadline => formatter.write_str("guest reply deadline exceeded"),
             Self::Stopped => formatter.write_str("guest is stopped"),
             Self::Execution(error) => contextual(formatter, "guest execution failed: ", error),
+            Self::ApplicationOutputLimit(error) => contextual(formatter, "", error),
             Self::Application(error) => {
                 contextual(formatter, "guest application operation failed: ", error)
+            }
+            Self::Compile { diagnostics } => {
+                formatter.write_str("compilation failed")?;
+                for diagnostic in diagnostics {
+                    write!(formatter, "\n{diagnostic}")?;
+                }
+                Ok(())
             }
             Self::Protocol(error) => contextual(formatter, "guest protocol error: ", error),
             Self::Reload {
@@ -113,6 +132,7 @@ impl std::error::Error for Error {
             | Self::InvalidRequest(error)
             | Self::Execution(error)
             | Self::Application(error)
+            | Self::ApplicationOutputLimit(error)
             | Self::Protocol(error) => error.source(),
             _ => None,
         }

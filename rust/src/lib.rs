@@ -27,9 +27,10 @@ mod unix;
 mod vm;
 
 pub use application::{
-    ApplicationBundle, ApplicationCache, ApplicationSpec, Call, CallReport, CompileDiagnostic,
-    CompileOptions, CompileOutcome, CompileRequest, DiagnosticSeverity, GuestLimits, Instruction,
-    LockOutcome, ModuleCalls, ProjectOptions, ProjectRequest, Purge, ReloadOptions, Reloaded,
+    ApplicationBundle, ApplicationCache, ApplicationResource, ApplicationSpec, Call, CallReport,
+    Compilation, CompileDiagnostic, CompileOptions, CompileRequest, DiagnosticSeverity,
+    GuestLimits, Instruction, LockOptions, ModuleCalls, ProjectOptions, ProjectRequest, Purge,
+    ReloadOptions, Reloaded, StartModule, display_module_name,
 };
 #[cfg(feature = "cli")]
 #[doc(hidden)]

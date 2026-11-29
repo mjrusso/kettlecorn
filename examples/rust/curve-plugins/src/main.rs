@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail};
 use kettlecorn::{
-    ApplicationBundle, CallReport, CompileDiagnostic, CompileOutcome, EvalOptions, LockOutcome,
+    ApplicationBundle, CallReport, Compilation, CompileDiagnostic, Error, EvalOptions, LockOptions,
     ModuleCalls, ProjectOptions, ProjectRequest, Runtime, Value, VmOptions,
 };
 use std::collections::BTreeMap;
@@ -298,14 +298,23 @@ async fn main() -> Result<ExitCode> {
 
     if args.command == "lock" {
         eprintln!("resolving {name}");
-        return match runtime.lock_project(project, args.options).await? {
-            LockOutcome::Locked { lock } => {
+        anyhow::ensure!(
+            args.options.download,
+            "the lock command requires network access"
+        );
+        let options = LockOptions {
+            limits: args.options.limits,
+            packages: args.options.packages,
+        };
+        return match runtime.lock_project(project, options).await {
+            Ok(lock) => {
                 let path = args.plugin.join("mix.lock");
                 std::fs::write(&path, lock)?;
                 eprintln!("wrote {}", path.display());
                 Ok(ExitCode::SUCCESS)
             }
-            LockOutcome::Failed { diagnostics } => Ok(report(diagnostics)),
+            Err(Error::Compile { diagnostics }) => Ok(report(diagnostics)),
+            Err(error) => Err(error.into()),
         };
     }
 
@@ -386,14 +395,13 @@ async fn compile(
     project: ProjectRequest,
     options: &ProjectOptions,
 ) -> Result<Result<(ApplicationBundle, Vec<CallReport>), Vec<CompileDiagnostic>>> {
-    Ok(
-        match runtime.compile_project(project, options.clone()).await? {
-            CompileOutcome::Compiled { bundle, calls, .. } => {
-                Ok((bundle, calls.context("no call reports")?))
-            }
-            CompileOutcome::Failed { diagnostics } => Err(diagnostics),
-        },
-    )
+    match runtime.compile_project(project, options.clone()).await {
+        Ok(Compilation { bundle, calls, .. }) => {
+            Ok(Ok((bundle, calls.context("no call reports")?)))
+        }
+        Err(Error::Compile { diagnostics }) => Ok(Err(diagnostics)),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn applications(bundle: &Path) -> Result<Applications> {
@@ -488,6 +496,7 @@ mod tests {
         CallReport {
             application: application.into(),
             modules: Vec::new(),
+            resource: kettlecorn::ApplicationResource::Invalid,
         }
     }
 

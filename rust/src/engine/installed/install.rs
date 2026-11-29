@@ -201,7 +201,6 @@ mod tests {
             "protocol": crate::protocol::VERSION,
             "otp": "29",
             "elixir": "1.20.5",
-            "imports": { "beam.wasm": [], "beam-http.wasm": [] },
             "tested_with": { "wasmtime": crate::engine::WASMTIME_VERSION },
         });
         manifest
@@ -215,6 +214,11 @@ mod tests {
             ("launch/module", module),
             ("launch/http-module", "beam-http.wasm"),
             ("launch/env", ""),
+            ("launch/libraries", ""),
+            (
+                "launch/application-digest",
+                "0000000000000000000000000000000000000000000000000000000000000000",
+            ),
             ("launch/emulator-args", ""),
             ("launch/init-args", ""),
             ("bin/kettlecorn-launch", ""),

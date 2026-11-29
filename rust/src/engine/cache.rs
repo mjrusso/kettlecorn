@@ -85,21 +85,6 @@ impl CompilationCache {
     }
 }
 
-pub(crate) fn read_artifact(path: &Path, key: &str) -> Option<Vec<u8>> {
-    let directory = trusted_directory(path, None).ok()?;
-    let mut file = artifact(&directory, key, &pointer(&directory, key).ok()?).ok()?;
-    file.rewind().ok()?;
-    read(&mut file).ok()
-}
-
-pub(crate) fn write_artifact(path: &Path, key: &str, bytes: &[u8]) {
-    if let Ok(directory) = trusted_directory(path, None)
-        && save(&directory, key, bytes).is_ok()
-    {
-        evict(&directory);
-    }
-}
-
 fn read(file: &mut File) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;

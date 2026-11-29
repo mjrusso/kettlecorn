@@ -1,47 +1,32 @@
-use crate::support::{runtime, runtime_path};
+use crate::support::{
+    cache_hit_limits, compile, request, runtime_path, start_bundle, uncached_compile, value,
+};
 use kettlecorn::{
-    ApplicationBundle, ApplicationCache, ApplicationSpec, CompileOptions, CompileOutcome,
-    CompileRequest, DiagnosticSeverity, Error, EvalOptions, GuestLimits, Runtime, Value, VmOptions,
+    ApplicationCache, ApplicationResource, Compilation, CompileOptions, CompileRequest,
+    DiagnosticSeverity, Error, GuestLimits, Runtime, StartModule, Value, VmOptions,
 };
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-fn request(name: &str, source: &str) -> CompileRequest {
-    CompileRequest {
-        application: ApplicationSpec {
-            name: name.into(),
-            version: "1.0.0".into(),
-            applications: ["kernel", "stdlib", "elixir"].map(String::from).into(),
-            start_module: None,
-        },
-        sources: [("lib/application.ex".into(), source.as_bytes().to_vec())].into(),
-        dependencies: Vec::new(),
-    }
-}
-
-async fn compile(runtime: &Runtime, request: CompileRequest) -> ApplicationBundle {
-    match runtime
-        .compile(
-            request,
-            CompileOptions {
-                cache: ApplicationCache::Disabled,
-                ..CompileOptions::default()
-            },
-        )
-        .await
-        .unwrap()
-    {
-        CompileOutcome::Compiled { bundle, .. } => bundle,
-        CompileOutcome::Failed { diagnostics } => panic!("{diagnostics:?}"),
-    }
+#[tokio::test]
+async fn persist_rejects_symlinks_before_publishing() {
+    let runtime = crate::support::require_runtime!();
+    let bundle = compile(
+        &runtime,
+        request("publish_test", "defmodule PublishTest do end"),
+    )
+    .await;
+    std::os::unix::fs::symlink("app", bundle.path().join("link")).unwrap();
+    let destination = tempfile::tempdir().unwrap();
+    let publish = bundle.persist(destination.path().join("bundle"));
+    assert!(matches!(publish, Err(Error::Application(_))), "{publish:?}");
+    assert!(fs::read_dir(destination.path()).unwrap().next().is_none());
 }
 
 #[tokio::test]
 async fn compiles_mixed_sources_with_dependency_macros_and_boots_selected_apps() {
-    let Some(runtime) = runtime() else {
-        return;
-    };
+    let runtime = crate::support::require_runtime!();
     let helper = compile(
         &runtime,
         request(
@@ -168,16 +153,7 @@ async fn compiles_mixed_sources_with_dependency_macros_and_boots_selected_apps()
 
     let mut shadow = request("shadow_helper", "defmodule ScriptHelper do end");
     shadow.dependencies.push(helper.path().into());
-    let CompileOutcome::Failed { diagnostics } = runtime
-        .compile(
-            shadow,
-            CompileOptions {
-                cache: ApplicationCache::Disabled,
-                ..CompileOptions::default()
-            },
-        )
-        .await
-        .unwrap()
+    let Err(Error::Compile { diagnostics }) = runtime.compile(shadow, uncached_compile()).await
     else {
         panic!("a module defined by a dependency produced a bundle");
     };
@@ -190,13 +166,9 @@ async fn compiles_mixed_sources_with_dependency_macros_and_boots_selected_apps()
         "{diagnostics:?}"
     );
 
-    let disabled = CompileOptions {
-        cache: ApplicationCache::Disabled,
-        ..CompileOptions::default()
-    };
+    let disabled = uncached_compile();
     let library = request("shadow_library", "defmodule Jason do end");
-    let CompileOutcome::Failed { diagnostics } =
-        runtime.compile(library, disabled.clone()).await.unwrap()
+    let Err(Error::Compile { diagnostics }) = runtime.compile(library, disabled.clone()).await
     else {
         panic!("a module defined by a runtime library produced a bundle");
     };
@@ -224,13 +196,8 @@ async fn compiles_mixed_sources_with_dependency_macros_and_boots_selected_apps()
 
 #[tokio::test]
 async fn returns_compiler_diagnostics_and_bounds_compile_time_code() {
-    let Some(runtime) = runtime() else {
-        return;
-    };
-    let options = CompileOptions {
-        cache: ApplicationCache::Disabled,
-        ..CompileOptions::default()
-    };
+    let runtime = crate::support::require_runtime!();
+    let options = uncached_compile();
     let zero_limits = [
         GuestLimits {
             max_memory: 0,
@@ -261,8 +228,7 @@ async fn returns_compiler_diagnostics_and_bounds_compile_time_code() {
         "broken",
         "defmodule Broken do\n  def broken(, do: :ok\nend\n",
     );
-    let CompileOutcome::Failed { diagnostics } =
-        runtime.compile(invalid, options.clone()).await.unwrap()
+    let Err(Error::Compile { diagnostics }) = runtime.compile(invalid, options.clone()).await
     else {
         panic!("invalid source produced a bundle");
     };
@@ -279,11 +245,7 @@ async fn returns_compiler_diagnostics_and_bounds_compile_time_code() {
         "warning_probe",
         "defmodule WarningProbe do\n  def add(x) when is_binary(x), do: x + 1\nend",
     );
-    let CompileOutcome::Compiled { diagnostics, .. } =
-        runtime.compile(warning, options.clone()).await.unwrap()
-    else {
-        panic!("warning prevented compilation");
-    };
+    let Compilation { diagnostics, .. } = runtime.compile(warning, options.clone()).await.unwrap();
     assert!(
         diagnostics
             .iter()
@@ -332,9 +294,7 @@ async fn returns_compiler_diagnostics_and_bounds_compile_time_code() {
 
 #[tokio::test]
 async fn application_cache_bypasses_the_guest_and_rebuilds_invalid_entries() {
-    let Some(runtime) = runtime() else {
-        return;
-    };
+    let runtime = crate::support::require_runtime!();
     let directory = tempfile::tempdir().unwrap();
     let cache = directory.path().join("applications");
     let options = CompileOptions {
@@ -342,10 +302,7 @@ async fn application_cache_bypasses_the_guest_and_rebuilds_invalid_entries() {
         ..CompileOptions::default()
     };
     let short = CompileOptions {
-        limits: GuestLimits {
-            max_lifetime: Duration::from_nanos(1),
-            ..GuestLimits::default()
-        },
+        limits: cache_hit_limits(&options.limits),
         ..options.clone()
     };
     let request = request(
@@ -358,21 +315,15 @@ async fn application_cache_bypasses_the_guest_and_rebuilds_invalid_entries() {
             .await
             .is_err()
     );
-    let CompileOutcome::Compiled { bundle, .. } = runtime
+    let Compilation { bundle, .. } = runtime
         .compile(request.clone(), options.clone())
         .await
-        .unwrap()
-    else {
-        panic!("compilation failed");
-    };
-    let CompileOutcome::Compiled { bundle: hit, .. } = runtime
+        .unwrap();
+    let Compilation { bundle: hit, .. } = runtime
         .clone()
         .compile(request.clone(), short.clone())
         .await
-        .unwrap()
-    else {
-        panic!("cache hit failed");
-    };
+        .unwrap();
     assert_eq!(hit.digest(), bundle.digest());
     let mut other_version = request.clone();
     other_version.application.version = "0.2.0".into();
@@ -381,27 +332,27 @@ async fn application_cache_bypasses_the_guest_and_rebuilds_invalid_entries() {
     let kept = directory.path().join("kept");
     bundle.persist(&kept).unwrap();
     assert!(kept.join("lib/cached_app/ebin/cached_app.app").is_file());
-    assert!(matches!(hit.persist(&kept), Err(Error::Application(_))));
+    let empty = directory.path().join("empty");
+    fs::create_dir(&empty).unwrap();
+    assert!(matches!(hit.persist(&empty), Err(Error::Application(_))));
+    assert!(fs::read_dir(empty).unwrap().next().is_none());
 
-    let pointer = fs::read_dir(cache)
+    let artifact = fs::read_dir(cache)
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .find(|path| {
             path.extension()
-                .is_some_and(|extension| extension == "entry")
+                .is_some_and(|extension| extension == "bundle")
         })
         .unwrap();
-    fs::write(pointer, "corrupt").unwrap();
+    fs::write(artifact, "corrupt").unwrap();
     assert!(
         runtime
             .compile(request.clone(), short.clone())
             .await
             .is_err()
     );
-    assert!(matches!(
-        runtime.compile(request.clone(), options).await.unwrap(),
-        CompileOutcome::Compiled { .. }
-    ));
+    assert!(runtime.compile(request.clone(), options).await.is_ok());
 
     let alternate = runtime_copy(&runtime_path().unwrap());
     let mut manifest: serde_json::Value =
@@ -444,37 +395,48 @@ defmodule Checked do
 end
 "#;
 
-#[tokio::test]
-async fn compilation_reports_the_calls_of_stripped_modules() {
-    let Some(runtime) = runtime() else {
-        return;
-    };
-    let directory = tempfile::tempdir().unwrap();
-    let options = CompileOptions {
-        calls: true,
-        cache: ApplicationCache::Directory(directory.path().join("applications")),
-        ..CompileOptions::default()
-    };
+fn checked_request() -> CompileRequest {
     let mut checked = request("checked", CHECKED);
     checked.sources.insert(
         "src/checked_erl.erl".into(),
         b"-module(checked_erl).\n-export([ping/1]).\nping(Pid) ->\n    Pid ! ping.\n".to_vec(),
     );
-    let CompileOutcome::Compiled {
-        bundle,
-        calls: Some(reports),
-        ..
-    } = runtime
-        .compile(checked.clone(), options.clone())
+    checked
+}
+
+async fn checked_compilation(runtime: &Runtime) -> kettlecorn::Compilation {
+    runtime
+        .compile(
+            checked_request(),
+            CompileOptions {
+                calls: true,
+                ..uncached_compile()
+            },
+        )
         .await
         .unwrap()
-    else {
-        panic!("compilation with calls failed");
-    };
+}
+
+#[tokio::test]
+async fn compilation_reports_calls_and_boots_stripped_modules() {
+    let runtime = crate::support::require_runtime!();
+    let compiled = checked_compilation(&runtime).await;
+    let bundle = compiled.bundle;
+    let reports = compiled.calls.unwrap();
     let [report] = reports.as_slice() else {
         panic!("{reports:?}");
     };
     assert_eq!(report.application, "checked");
+    assert_eq!(
+        report.resource,
+        ApplicationResource::Valid {
+            applications: Some(["kernel", "stdlib", "elixir"].map(str::to_owned).into()),
+            optional_applications: Some(Vec::new()),
+            included_applications: false,
+            start_phases: false,
+            start_module: StartModule::Absent,
+        }
+    );
     let module = |name: &str| {
         report
             .modules
@@ -511,24 +473,33 @@ async fn compilation_reports_the_calls_of_stripped_modules() {
             .any(|i| i.name == "send" && i.lines == [4])
     );
 
-    let mut options_vm = VmOptions::default();
-    options_vm.app_dir = Some(bundle.path().into());
-    let vm = runtime.start(options_vm).await.unwrap();
-    let evaluation = vm
-        .eval("Checked.module_info(:attributes)", EvalOptions::default())
+    let vm = start_bundle(&runtime, &bundle).await;
+    assert_eq!(
+        value(&vm, "Checked.module_info(:attributes)").await,
+        Some(Value::List(vec![]))
+    );
+    vm.shutdown().await.result.unwrap();
+}
+
+#[tokio::test]
+async fn compilation_caches_calls_with_the_bundle() {
+    let runtime = crate::support::require_runtime!();
+    let directory = tempfile::tempdir().unwrap();
+    let options = CompileOptions {
+        calls: true,
+        cache: ApplicationCache::Directory(directory.path().join("applications")),
+        ..CompileOptions::default()
+    };
+    let checked = checked_request();
+    let result = runtime
+        .compile(checked.clone(), options.clone())
         .await
         .unwrap();
-    assert_eq!(evaluation.result.unwrap().value, Some(Value::List(vec![])));
-    vm.shutdown().await.result.unwrap();
-
     let short = CompileOptions {
-        limits: GuestLimits {
-            max_lifetime: Duration::from_nanos(1),
-            ..GuestLimits::default()
-        },
+        limits: cache_hit_limits(&options.limits),
         ..options.clone()
     };
-    let CompileOutcome::Compiled {
+    let Compilation {
         bundle: hit,
         calls: Some(cached),
         ..
@@ -536,24 +507,31 @@ async fn compilation_reports_the_calls_of_stripped_modules() {
     else {
         panic!("cache hit failed");
     };
-    assert_eq!((hit.digest(), &cached), (bundle.digest(), &reports));
+    assert_eq!(
+        (hit.digest(), &cached),
+        (result.bundle.digest(), result.calls.as_ref().unwrap())
+    );
+}
 
+#[tokio::test]
+async fn compilation_rejects_unreadable_beams_during_inspection() {
+    let runtime = crate::support::require_runtime!();
     let crafted = request(
         "crafted",
         r#"defmodule Crafted do
           File.write!("/compile/output/Elixir.Crafted.Other.beam", "not a beam")
         end"#,
     );
-    let CompileOutcome::Failed { diagnostics } = runtime
+    let Err(Error::Compile { diagnostics }) = runtime
         .compile(
             crafted,
             CompileOptions {
                 cache: ApplicationCache::Disabled,
-                ..options.clone()
+                calls: true,
+                ..CompileOptions::default()
             },
         )
         .await
-        .unwrap()
     else {
         panic!("a crafted .beam file was published");
     };
@@ -563,13 +541,36 @@ async fn compilation_reports_the_calls_of_stripped_modules() {
             .any(|entry| entry.file.as_deref() == Some("Elixir.Crafted.Other.beam")),
         "{diagnostics:?}"
     );
+}
 
+#[tokio::test]
+async fn inspects_calls_and_reports_invalid_application_resources() {
+    let runtime = crate::support::require_runtime!();
+    let compiled = checked_compilation(&runtime).await;
+    let bundle = compiled.bundle;
+    let reports = compiled.calls.unwrap();
     let inspected = runtime
         .calls(bundle.path().into(), GuestLimits::default())
         .await
         .unwrap();
     assert_eq!(inspected, reports);
 
+    for resource in [
+        "{application, checked, [{applications, []}, {applications, [ssl]}]}.",
+        "{application, checked, [{env, [{sample, fun erlang:abs/1}]}]}.",
+    ] {
+        fs::write(bundle.path().join("lib/checked/ebin/checked.app"), resource).unwrap();
+        let inspected = runtime
+            .calls(bundle.path().into(), GuestLimits::default())
+            .await
+            .unwrap();
+        assert_eq!(inspected[0].resource, ApplicationResource::Invalid);
+    }
+}
+
+#[tokio::test]
+async fn compilation_inspects_and_strips_dependency_modules() {
+    let runtime = crate::support::require_runtime!();
     // The reports cover the dependencies too, and the bundle holds their
     // stripped modules.
     let dependency = compile(&runtime, request("checked", CHECKED)).await;
@@ -578,7 +579,7 @@ async fn compilation_reports_the_calls_of_stripped_modules() {
         "defmodule User do\n  def run, do: Checked.now()\nend\n",
     );
     user.dependencies = vec![dependency.path().into()];
-    let CompileOutcome::Compiled {
+    let Compilation {
         bundle,
         calls: Some(reports),
         ..
@@ -587,7 +588,8 @@ async fn compilation_reports_the_calls_of_stripped_modules() {
             user,
             CompileOptions {
                 cache: ApplicationCache::Disabled,
-                ..options
+                calls: true,
+                ..CompileOptions::default()
             },
         )
         .await
@@ -597,13 +599,10 @@ async fn compilation_reports_the_calls_of_stripped_modules() {
     };
     let applications: Vec<_> = reports.iter().map(|report| &report.application).collect();
     assert_eq!(applications, ["checked", "user"]);
-    let mut options_vm = VmOptions::default();
-    options_vm.app_dir = Some(bundle.path().into());
-    let vm = runtime.start(options_vm).await.unwrap();
-    let evaluation = vm
-        .eval("Checked.module_info(:attributes)", EvalOptions::default())
-        .await
-        .unwrap();
-    assert_eq!(evaluation.result.unwrap().value, Some(Value::List(vec![])));
+    let vm = start_bundle(&runtime, &bundle).await;
+    assert_eq!(
+        value(&vm, "Checked.module_info(:attributes)").await,
+        Some(Value::List(vec![]))
+    );
     vm.shutdown().await.result.unwrap();
 }

@@ -20,25 +20,93 @@ pub(super) fn private_tempdir() -> io::Result<tempfile::TempDir> {
         .tempdir()
 }
 
-impl RuntimeApplications {
-    pub(super) fn check_bundle(&self, apps: &Applications) -> Result<()> {
-        for (app, files) in apps {
-            ensure!(
-                !self.protects_application(app),
-                "bundle replaces runtime application {app}"
-            );
-            for name in files.keys() {
-                if let Some(module) = name.strip_prefix("ebin/").and_then(module_name)
-                    && let Some(owner) = self.protected_module_owner(module)
-                {
-                    anyhow::bail!(
-                        "module {module} in {app} belongs to runtime application {owner}"
-                    );
-                }
+#[derive(Clone, Copy)]
+pub(super) enum Policy {
+    Source,
+    Bundle,
+}
+
+pub(super) enum Conflict<'a> {
+    ProtectedApplication(&'a str),
+    RuntimeModule {
+        module: &'a str,
+        owner: &'a str,
+    },
+    DuplicateModule {
+        module: &'a str,
+        first: &'a str,
+        second: &'a str,
+    },
+}
+
+impl std::fmt::Display for Conflict<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ProtectedApplication(app) => {
+                write!(f, "bundle replaces runtime application {app}")
+            }
+            Self::RuntimeModule { module, owner } => write!(
+                f,
+                "module {module} is already defined by runtime application {owner}"
+            ),
+            Self::DuplicateModule {
+                module,
+                first,
+                second,
+            } => write!(f, "module {module} is defined by {first} and {second}"),
+        }
+    }
+}
+
+pub(super) fn conflicts<'a>(
+    apps: &'a Applications,
+    installed: &'a RuntimeApplications,
+    source: Option<&str>,
+) -> Vec<Conflict<'a>> {
+    let mut conflicts = Vec::new();
+    let mut owners = BTreeMap::new();
+    for (app, files) in apps {
+        if installed.protects_application(app) {
+            conflicts.push(Conflict::ProtectedApplication(app));
+        }
+        for module in beam_modules(files) {
+            let owner = if source == Some(app) {
+                installed.module_owner(module)
+            } else {
+                installed.protected_module_owner(module)
+            };
+            if let Some(owner) = owner {
+                conflicts.push(Conflict::RuntimeModule { module, owner });
+            }
+            if let Some(first) = owners.insert(module, app.as_str()) {
+                conflicts.push(Conflict::DuplicateModule {
+                    module,
+                    first,
+                    second: app,
+                });
             }
         }
-        Ok(())
     }
+    conflicts
+}
+
+fn check_conflicts(conflicts: Vec<Conflict<'_>>) -> Result<()> {
+    if conflicts.is_empty() {
+        return Ok(());
+    }
+    let messages: Vec<_> = conflicts.iter().map(ToString::to_string).collect();
+    anyhow::bail!("{}", messages.join("\n"));
+}
+
+fn beam_file(path: &str) -> Option<(&str, &str)> {
+    let file = path.strip_prefix("ebin/")?;
+    Some((file, module_name(file)?))
+}
+
+pub(super) fn beam_modules(files: &Files) -> impl Iterator<Item = &str> {
+    files
+        .keys()
+        .filter_map(|name| beam_file(name).map(|(_, module)| module))
 }
 
 pub(super) fn application_name(name: &str) -> Result<()> {
@@ -62,34 +130,73 @@ pub(super) fn relative_path(path: &str) -> bool {
 
 pub(super) fn bounded(files: &Files) -> Result<()> {
     let mut budget = BundleBudget::new();
-    for bytes in files.values() {
+    let mut directories = HashSet::new();
+    budget.add(&[])?;
+    for (path, bytes) in files {
+        ensure!(relative_path(path), "invalid application path {path:?}");
         budget.add(bytes)?;
+        let mut child = path.as_str();
+        while let Some((parent, _)) = child.rsplit_once('/') {
+            ensure!(
+                !files.contains_key(parent),
+                "{parent} is both a file and a directory"
+            );
+            if !directories.insert(parent) {
+                break;
+            }
+            budget.add(&[])?;
+            child = parent;
+        }
     }
     Ok(())
 }
 
-struct BundleBudget {
+pub(super) struct BundleBudget {
     files: usize,
     bytes: u64,
 }
 
+#[derive(Debug)]
+pub(super) struct OutputLimit(pub(super) String);
+
+impl std::fmt::Display for OutputLimit {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for OutputLimit {}
+
 impl BundleBudget {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::within(MAX_BYTES)
     }
 
-    fn within(bytes: u64) -> Self {
+    pub(super) fn within(bytes: u64) -> Self {
         Self {
             files: MAX_FILES,
             bytes,
         }
     }
 
+    pub(super) fn read_file(&mut self, path: &Path, limit: u64) -> Result<Vec<u8>> {
+        self.require_path()?;
+        let bytes = read_regular(path, limit.min(self.bytes))?;
+        self.add(&bytes)?;
+        Ok(bytes)
+    }
+
+    fn require_path(&self) -> Result<()> {
+        if self.files == 0 {
+            return Err(OutputLimit("too many application paths".into()).into());
+        }
+        Ok(())
+    }
+
     fn add(&mut self, bytes: &[u8]) -> Result<()> {
-        ensure!(
-            self.files > 0 && bytes.len() as u64 <= self.bytes,
-            "application files exceed the size limit"
-        );
+        if self.files == 0 || bytes.len() as u64 > self.bytes {
+            return Err(OutputLimit("application files exceed the size limit".into()).into());
+        }
         self.files -= 1;
         self.bytes -= bytes.len() as u64;
         Ok(())
@@ -108,18 +215,15 @@ pub(super) fn read_regular(path: &Path, limit: u64) -> Result<Vec<u8>> {
         "expected a regular file at {}",
         path.display()
     );
-    ensure!(
-        metadata.len() <= limit,
-        "file is too large: {}",
-        path.display()
-    );
+    let too_large = || OutputLimit(format!("file is too large: {}", path.display()));
+    if metadata.len() > limit {
+        return Err(too_large().into());
+    }
     let mut bytes = Vec::new();
     file.take(limit + 1).read_to_end(&mut bytes)?;
-    ensure!(
-        bytes.len() as u64 <= limit,
-        "file is too large: {}",
-        path.display()
-    );
+    if bytes.len() as u64 > limit {
+        return Err(too_large().into());
+    }
     Ok(bytes)
 }
 
@@ -133,18 +237,13 @@ pub(super) fn require_directory(path: &Path) -> Result<()> {
 }
 
 pub(super) fn read_tree(directory: &Path) -> Result<Files> {
-    read_tree_within(directory, MAX_BYTES)
-}
-
-/// Reads the tree, failing once its files hold more than `bytes`.
-pub(super) fn read_tree_within(directory: &Path, bytes: u64) -> Result<Files> {
     require_directory(directory)?;
     let mut files = Files::new();
-    read_tree_into(directory, "", &mut BundleBudget::within(bytes), &mut files)?;
+    read_tree_into(directory, "", &mut BundleBudget::new(), &mut files)?;
     Ok(files)
 }
 
-fn read_tree_into(
+pub(super) fn read_tree_into(
     path: &Path,
     name: &str,
     budget: &mut BundleBudget,
@@ -153,8 +252,7 @@ fn read_tree_into(
     let metadata =
         fs::symlink_metadata(path).with_context(|| format!("read {}", path.display()))?;
     if metadata.is_file() {
-        let bytes = read_regular(path, budget.bytes)?;
-        budget.add(&bytes)?;
+        let bytes = budget.read_file(path, MAX_BYTES)?;
         files.insert(name.to_owned(), bytes);
         return Ok(());
     }
@@ -163,7 +261,7 @@ fn read_tree_into(
         "expected a directory or regular file at {}",
         path.display()
     );
-    ensure!(budget.files > 0, "too many application paths");
+    budget.require_path()?;
     budget.files -= 1;
     for entry in fs::read_dir(path)? {
         let entry = entry?;
@@ -182,13 +280,59 @@ fn read_tree_into(
     Ok(())
 }
 
+pub(super) fn read_applications(dir: &Path, budget: &mut BundleBudget) -> Result<Applications> {
+    let lib = dir.join("lib");
+    require_directory(&lib)?;
+    let mut applications = Applications::new();
+    for entry in fs::read_dir(&lib)? {
+        let entry = entry?;
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| anyhow::anyhow!("non-UTF-8 application name"))?;
+        application_name(&name)?;
+        let path = entry.path();
+        require_directory(&path)?;
+        let prefix = format!("lib/{name}");
+        let mut paths = Files::new();
+        read_tree_into(&path, &prefix, budget, &mut paths)?;
+        let files = paths
+            .into_iter()
+            .map(|(path, bytes)| {
+                let relative = path
+                    .strip_prefix(&prefix)
+                    .and_then(|path| path.strip_prefix('/'))
+                    .context("expected an application directory")?;
+                Ok((relative.to_owned(), bytes))
+            })
+            .collect::<Result<Files>>()?;
+        require_resource(&name, &files)?;
+        applications.insert(name, files);
+    }
+    ensure!(!applications.is_empty(), "bundle contains no applications");
+    Ok(applications)
+}
+
+fn require_resource(name: &str, files: &Files) -> Result<()> {
+    ensure!(
+        files.contains_key(&format!("ebin/{name}.app")),
+        "missing {name}.app"
+    );
+    Ok(())
+}
+
 pub(super) fn hash_bytes(digest: &mut Sha256, bytes: &[u8]) {
     digest.update((bytes.len() as u64).to_be_bytes());
     digest.update(bytes);
 }
 
-pub(super) fn hash_files(digest: &mut Sha256, files: &Files) {
-    digest.update((files.len() as u64).to_be_bytes());
+pub(super) fn hash_files<'a, I>(digest: &mut Sha256, files: I)
+where
+    I: IntoIterator<Item = (&'a String, &'a Vec<u8>)>,
+    I::IntoIter: Clone,
+{
+    let files = files.into_iter();
+    digest.update((files.clone().count() as u64).to_be_bytes());
     for (name, bytes) in files {
         hash_bytes(digest, name.as_bytes());
         hash_bytes(digest, bytes);
@@ -198,13 +342,23 @@ pub(super) fn hash_files(digest: &mut Sha256, files: &Files) {
 pub(super) fn write_files(directory: &Path, files: &Files) -> Result<()> {
     bounded(files)?;
     for (name, bytes) in files {
-        ensure!(relative_path(name), "invalid application path {name:?}");
         let path = directory.join(name);
         fs::create_dir_all(path.parent().unwrap())
             .and_then(|()| fs::write(&path, bytes))
             .with_context(|| format!("write {}", path.display()))?;
     }
     Ok(())
+}
+
+pub(super) fn compatible_directory(
+    dir: &Path,
+    expected: &Compatibility,
+) -> Result<Option<PathBuf>> {
+    let dir = dir
+        .canonicalize()
+        .with_context(|| format!("{} is not an application bundle", dir.display()))?;
+    let actual = serde_json::from_slice(&read_regular(&dir.join("kettlecorn.json"), 4096)?).ok();
+    Ok((actual.as_ref() == Some(expected)).then_some(dir))
 }
 
 #[derive(Clone)]
@@ -216,38 +370,25 @@ pub(super) struct BundleImage {
 
 impl BundleImage {
     fn load(dir: &Path, compatibility: &Compatibility) -> Result<Self> {
-        let dir = dir.canonicalize()?;
-        let actual: Compatibility =
-            serde_json::from_slice(&read_regular(&dir.join("kettlecorn.json"), 4096)?)?;
-        ensure!(
-            &actual == compatibility,
-            "incompatible bundle {}",
-            dir.display()
-        );
+        let verified = compatible_directory(dir, compatibility)?
+            .with_context(|| format!("incompatible bundle {}", dir.display()))?;
+        Self::read_image(&verified)
+    }
 
-        let mut files: Files = read_tree(&dir.join("lib"))?
-            .into_iter()
-            .map(|(name, bytes)| (format!("lib/{name}"), bytes))
-            .collect();
-        files.insert("app".into(), read_regular(&dir.join("app"), 1024)?);
-        files.insert(
-            "sys.config".into(),
-            read_regular(&dir.join("sys.config"), MAX_BYTES)?,
-        );
-        Self::from_files(files)
+    pub(super) fn read_image(dir: &Path) -> Result<Self> {
+        let mut budget = BundleBudget::new();
+        let entry = budget.read_file(&dir.join("app"), 1024)?;
+        let config = budget.read_file(&dir.join("sys.config"), MAX_BYTES)?;
+        Self::new(entry, config, read_applications(dir, &mut budget)?)
     }
 
     /// A bundle from its `app`, `sys.config`, and `lib/<app>/...` files, without
     /// `kettlecorn.json`.
     pub(super) fn from_files(mut files: Files) -> Result<Self> {
         let entry = files.remove("app").context("bundle has no app file")?;
-        ensure!(entry.len() <= 1024, "bundle app file is too large");
-        let entry = String::from_utf8(entry)?.trim().to_owned();
-        application_name(&entry)?;
         let config = files
             .remove("sys.config")
             .context("bundle has no sys.config")?;
-        std::str::from_utf8(&config).context("sys.config must be UTF-8")?;
         let mut applications = Applications::new();
         for (name, bytes) in files {
             let (app, path) = name
@@ -260,21 +401,39 @@ impl BundleImage {
                 .or_default()
                 .insert(path.to_owned(), bytes);
         }
+        for (name, files) in &applications {
+            require_resource(name, files)?;
+        }
+        Self::new(entry, config, applications)
+    }
+
+    fn new(entry: Vec<u8>, config: Vec<u8>, applications: Applications) -> Result<Self> {
+        ensure!(entry.len() <= 1024, "bundle app file is too large");
+        let entry = String::from_utf8(entry)?.trim().to_owned();
+        application_name(&entry)?;
+        std::str::from_utf8(&config).context("sys.config must be UTF-8")?;
         ensure!(
             applications.contains_key(&entry),
             "bundle entry application {entry} is missing"
         );
-        for (name, files) in &applications {
-            ensure!(
-                files.contains_key(&format!("ebin/{name}.app")),
-                "missing {name}.app"
-            );
-        }
         Ok(Self {
             entry,
             applications,
             config,
         })
+    }
+
+    pub(super) fn into_applications(self) -> Applications {
+        self.applications
+    }
+
+    pub(super) fn conflicts<'a>(
+        &'a self,
+        installed: &'a RuntimeApplications,
+        policy: Policy,
+    ) -> Vec<Conflict<'a>> {
+        let source = matches!(policy, Policy::Source).then_some(self.entry.as_str());
+        conflicts(&self.applications, installed, source)
     }
 
     pub(super) fn applications(&self) -> &Applications {
@@ -284,7 +443,7 @@ impl BundleImage {
     /// Replaces the `.beam` files in each application's `ebin/` with `beams`, by file name.
     pub(super) fn replace_beams(&mut self, beams: Applications) {
         for (app, files) in &mut self.applications {
-            files.retain(|name, _| name.strip_prefix("ebin/").and_then(module_name).is_none());
+            files.retain(|name, _| beam_file(name).is_none());
             if let Some(replacement) = beams.get(app) {
                 files.extend(
                     replacement
@@ -326,6 +485,7 @@ impl BundleImage {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Bundles {
     pub applications: Applications,
     config: Vec<Vec<u8>>,
@@ -342,7 +502,6 @@ impl Bundles {
         let mut budget = BundleBudget::new();
         for path in paths {
             let image = BundleImage::load(path, &installed.compatibility)
-                .and_then(|image| installed.check_bundle(&image.applications).map(|()| image))
                 .with_context(|| format!("read application bundle {}", path.display()))?;
             for (name, files) in image.applications {
                 match bundles.applications.entry(name) {
@@ -365,11 +524,12 @@ impl Bundles {
             bundles.config.push(image.config);
             bundles.entries.push(image.entry);
         }
+        check_conflicts(conflicts(&bundles.applications, installed, None))?;
         Ok(bundles)
     }
 
-    pub(super) fn beams(&self) -> Applications {
-        beams(&self.applications)
+    pub(super) fn inspection_files(&self) -> Applications {
+        inspection_files(&self.applications)
     }
 
     /// Hashes the dependency files and ordered configuration terms used in a source build.
@@ -385,7 +545,7 @@ impl Bundles {
         }
     }
 
-    pub(super) fn compose(self) -> Result<BundleImage> {
+    pub(super) fn compose(self, installed: &RuntimeApplications) -> Result<BundleImage> {
         ensure!(
             !self.entries.is_empty(),
             "provide at least one application bundle"
@@ -398,7 +558,9 @@ impl Bundles {
             );
         }
         let (entry, files) = entry_application(&self.entries);
-        self.with_entry(entry, files)
+        let image = self.with_entry(entry, files)?;
+        check_conflicts(image.conflicts(installed, Policy::Bundle))?;
+        Ok(image)
     }
 
     pub(super) fn with_entry(mut self, entry: String, files: Files) -> Result<BundleImage> {
@@ -407,7 +569,6 @@ impl Bundles {
             "entry application {entry} already exists"
         );
         self.applications.insert(entry.clone(), files);
-        module_owners(&self.applications)?;
         Ok(BundleImage {
             entry,
             applications: self.applications,
@@ -416,36 +577,24 @@ impl Bundles {
     }
 }
 
-/// The `.beam` files in each application's `ebin/`, by file name.
-pub(super) fn beams(applications: &Applications) -> Applications {
+pub(super) fn inspection_files(applications: &Applications) -> Applications {
     applications
         .iter()
         .map(|(app, files)| {
-            let beams = files
+            let resource = format!("{app}.app");
+            let mut inputs: Files = files
                 .iter()
-                .filter_map(|(name, bytes)| {
-                    let file = name.strip_prefix("ebin/")?;
-                    module_name(file)?;
+                .filter_map(|(path, bytes)| {
+                    let (file, _) = beam_file(path)?;
                     Some((file.to_owned(), bytes.clone()))
                 })
                 .collect();
-            (app.clone(), beams)
+            if let Some(bytes) = files.get(&format!("ebin/{resource}")) {
+                inputs.insert(resource, bytes.clone());
+            }
+            (app.clone(), inputs)
         })
         .collect()
-}
-
-pub(super) fn module_owners(apps: &Applications) -> Result<BTreeMap<&str, &str>> {
-    let mut owners = BTreeMap::new();
-    for (app, files) in apps {
-        for name in files.keys() {
-            if let Some(module) = name.strip_prefix("ebin/").and_then(module_name)
-                && let Some(previous) = owners.insert(module, app.as_str())
-            {
-                anyhow::bail!("module {module} is defined by {previous} and {app}");
-            }
-        }
-    }
-    Ok(owners)
 }
 
 pub(super) fn app_resource<'a>(
@@ -516,6 +665,14 @@ fn entry_application(entries: &[String]) -> (String, Files) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundle_budget_counts_directories_before_publication() {
+        let files = (0..MAX_FILES / 2)
+            .map(|index| (format!("lib/app/priv/{index}/file"), Vec::new()))
+            .collect();
+        assert!(bounded(&files).unwrap_err().is::<OutputLimit>());
+    }
 
     #[test]
     fn app_resource_quotes_atoms_and_strings() {

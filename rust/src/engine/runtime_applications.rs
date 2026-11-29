@@ -1,8 +1,8 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
-use std::path::{Path, PathBuf};
+use std::fs;
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Compatibility {
@@ -12,13 +12,13 @@ pub(crate) struct Compatibility {
 }
 
 impl Compatibility {
-    pub(super) fn read_runtime(runtime: &Path) -> Result<Self> {
-        let mut metadata: Self =
-            serde_json::from_reader(File::open(runtime.join("manifest.json"))?)?;
-        metadata
-            .otp
-            .truncate(metadata.otp.find('.').unwrap_or(metadata.otp.len()));
-        Ok(metadata)
+    pub(crate) fn new(protocol: u32, elixir: String, mut otp: String) -> Self {
+        otp.truncate(otp.find('.').unwrap_or(otp.len()));
+        Self {
+            protocol,
+            elixir,
+            otp,
+        }
     }
 }
 

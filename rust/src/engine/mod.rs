@@ -12,7 +12,9 @@ pub(crate) mod runtime_applications;
 pub(crate) mod streams;
 mod usage;
 
-pub(crate) use cache::{CompilationCache, read_artifact, write_artifact};
+pub(crate) use cache::CompilationCache;
+pub(crate) use store::{ArtifactKind, ArtifactStore, per_user_directory};
+mod store;
 
 /// Whether the environment names a proxy for the HTTP grant.
 #[cfg(feature = "cli")]
@@ -395,13 +397,14 @@ mod tests {
             .to_string(),
         )
         .unwrap();
-        for name in ["env", "emulator-args", "init-args"] {
+        for name in ["env", "emulator-args", "init-args", "libraries"] {
             fs::write(launch.join(name), "").unwrap();
         }
         for (name, module) in [("module", "beam.wasm"), ("http-module", "beam-http.wasm")] {
             fs::write(launch.join(name), module).unwrap();
             fs::write(directory.join(module), b"\0asm\x0d\0\x01\0").unwrap();
         }
+        fs::write(launch.join("application-digest"), "0".repeat(64)).unwrap();
         let root = base.path().join("root");
         fs::create_dir(&root).unwrap();
         let mut options = GuestOptions::new(root);
@@ -427,11 +430,40 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let manifest = serde_json::json!({
             "protocol": 0,
+            "otp": "29",
+            "elixir": "1.20.5",
             "tested_with": {"wasmtime": WASMTIME_VERSION},
         });
         fs::write(directory.path().join("manifest.json"), manifest.to_string()).unwrap();
         let error = Runtime::load(directory.path()).err().unwrap();
         assert!(format!("{error:#}").contains("runtime protocol"));
+    }
+
+    #[test]
+    fn runtime_retries_loading_its_installed_applications() {
+        use crate::Error;
+
+        let (base, runtime, _) = fixture();
+        let modules = base.path().join("runtime/root/lib/kernel/ebin");
+        let Err(Error::InvalidRuntime(error)) = runtime.runtime_applications() else {
+            panic!("expected the missing library directory to fail");
+        };
+        assert!(error.downcast_ref::<std::io::Error>().is_some());
+        fs::create_dir_all(&modules).unwrap();
+        fs::write(modules.join("kernel.beam"), b"").unwrap();
+
+        let cloned = runtime.clone();
+        assert_eq!(
+            cloned
+                .runtime_applications()
+                .unwrap()
+                .module_owner("kernel"),
+            Some("kernel")
+        );
+        assert!(std::ptr::eq(
+            runtime.runtime_applications().unwrap(),
+            cloned.runtime_applications().unwrap()
+        ));
     }
 
     #[tokio::test]

@@ -1,7 +1,6 @@
 use crate::{
-    ApplicationCache, ApplicationSpec, CallReport, CompileDiagnostic, CompileOptions,
-    CompileOutcome, CompileRequest, GuestLimits, LockOutcome, ProjectOptions, ProjectRequest,
-    Runtime,
+    ApplicationCache, ApplicationSpec, CallReport, Compilation, CompileDiagnostic, CompileOptions,
+    CompileRequest, Error, GuestLimits, LockOptions, ProjectOptions, ProjectRequest, Runtime,
 };
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -166,6 +165,26 @@ pub fn main(arguments: Vec<OsString>) -> i32 {
     }
 }
 
+fn publish(result: Result<Compilation, Error>, output: PathBuf) -> Result<Report> {
+    match result {
+        Ok(Compilation {
+            bundle,
+            diagnostics,
+            calls,
+        }) => {
+            let digest = bundle.digest().to_owned();
+            bundle.persist(output)?;
+            Ok(Report::Compiled {
+                digest,
+                diagnostics,
+                calls,
+            })
+        }
+        Err(Error::Compile { diagnostics }) => Ok(Report::Failed { diagnostics }),
+        Err(error) => Err(error.into()),
+    }
+}
+
 async fn run(command: Command) -> Result<Report> {
     match command {
         Command::Compile {
@@ -195,23 +214,9 @@ async fn run(command: Command) -> Result<Report> {
                     .collect(),
                 dependencies: request.dependencies,
             };
-            Ok(
-                match Runtime::load(runtime)?.compile(request, options).await? {
-                    CompileOutcome::Compiled {
-                        bundle,
-                        diagnostics,
-                        calls,
-                    } => {
-                        let digest = bundle.digest().to_owned();
-                        bundle.persist(output)?;
-                        Report::Compiled {
-                            digest,
-                            diagnostics,
-                            calls,
-                        }
-                    }
-                    CompileOutcome::Failed { diagnostics } => Report::Failed { diagnostics },
-                },
+            publish(
+                Runtime::load(runtime)?.compile(request, options).await,
+                output,
             )
         }
         Command::CompileProject {
@@ -237,26 +242,11 @@ async fn run(command: Command) -> Result<Report> {
                 download: request.download,
             };
             let project = ProjectRequest::from_directory(&request.project)?;
-            Ok(
-                match Runtime::load(runtime)?
+            publish(
+                Runtime::load(runtime)?
                     .compile_project(project, options)
-                    .await?
-                {
-                    CompileOutcome::Compiled {
-                        bundle,
-                        diagnostics,
-                        calls,
-                    } => {
-                        let digest = bundle.digest().to_owned();
-                        bundle.persist(output)?;
-                        Report::Compiled {
-                            digest,
-                            diagnostics,
-                            calls,
-                        }
-                    }
-                    CompileOutcome::Failed { diagnostics } => Report::Failed { diagnostics },
-                },
+                    .await,
+                output,
             )
         }
         Command::LockProject { runtime, request } => {
@@ -264,27 +254,22 @@ async fn run(command: Command) -> Result<Report> {
                 &std::fs::read(&request).with_context(|| format!("read {}", request.display()))?,
             )
             .context("parse lock request")?;
-            let options = ProjectOptions {
+            let options = LockOptions {
                 limits: GuestLimits {
                     max_memory: request.max_memory,
                     max_lifetime: Duration::from_millis(request.max_lifetime_ms),
                     max_fuel: request.max_fuel,
                 },
                 packages: request.packages,
-                ..ProjectOptions::default()
             };
             let project = ProjectRequest::from_directory(&request.project)?;
-            Ok(
-                match Runtime::load(runtime)?
-                    .lock_project(project, options)
-                    .await?
-                {
-                    LockOutcome::Locked { lock } => Report::Locked {
-                        lock: String::from_utf8(lock).context("mix.lock is not UTF-8")?,
-                    },
-                    LockOutcome::Failed { diagnostics } => Report::Failed { diagnostics },
-                },
-            )
+            match Runtime::load(runtime)?.lock_project(project, options).await {
+                Ok(lock) => Ok(Report::Locked {
+                    lock: String::from_utf8(lock).context("mix.lock is not UTF-8")?,
+                }),
+                Err(Error::Compile { diagnostics }) => Ok(Report::Failed { diagnostics }),
+                Err(error) => Err(error.into()),
+            }
         }
         Command::Compose {
             runtime,

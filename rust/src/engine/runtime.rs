@@ -7,13 +7,13 @@ use crate::Error;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
+use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
-use std::{fs, io};
 
 pub(super) const RELEASE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -129,9 +129,10 @@ impl GuestOptions {
 pub struct Runtime {
     directory: PathBuf,
     pub(super) preparation: Arc<Mutex<Preparation>>,
-    application_digest: Arc<Mutex<Option<[u8; 32]>>>,
+    applications: Arc<OnceLock<RuntimeApplications>>,
+    compatibility: Compatibility,
+    pub(crate) application_digest: [u8; 32],
     launch: Launch,
-    applications: Arc<OnceLock<Arc<RuntimeApplications>>>,
 }
 
 #[derive(Clone)]
@@ -141,11 +142,15 @@ struct Launch {
     env: BTreeMap<String, String>,
     module: String,
     http_module: String,
+    libraries: BTreeSet<String>,
+    application_digest: String,
 }
 
 #[derive(Deserialize)]
 struct Manifest {
     protocol: u32,
+    elixir: String,
+    otp: String,
     tested_with: Tested,
 }
 
@@ -169,12 +174,12 @@ impl Manifest {
         Ok(())
     }
 
-    fn check_engine(self) -> Result<(), Error> {
+    fn check_engine(&self) -> Result<(), Error> {
         if self.tested_with.wasmtime == WASMTIME_VERSION {
             Ok(())
         } else {
             Err(Error::IncompatibleEngine {
-                required: self.tested_with.wasmtime,
+                required: self.tested_with.wasmtime.clone(),
                 embedded: WASMTIME_VERSION,
             })
         }
@@ -210,7 +215,8 @@ impl Runtime {
     /// Loads a bundled or locally built runtime, resolving its directory's symlinks.
     /// Checks the protocol and exact Wasmtime version, then reads the launch configuration.
     /// This is synchronous and does not download, copy, compile, or boot the runtime.
-    /// Keep the runtime assets and their symlink targets unchanged while using this handle.
+    /// Keep the runtime directory intact. Editing its assets can leave stale
+    /// application cache entries because the digest is fixed at build time.
     ///
     /// Unlike [`Runtime::find`]'s cache lookup, explicit loading does not require the
     /// runtime's release version or platform metadata to match this crate. A Wasmtime
@@ -239,9 +245,10 @@ impl Runtime {
                     .map(|ReleaseManifest { manifest, identity }| (manifest, Some(identity))),
             }
             .context("parse manifest.json")?;
-            Ok((root, manifest, release))
+            Ok((root, manifest, release, Sha256::digest(json).into()))
         };
-        let (root, manifest, release) = read().map_err(invalid)?;
+        let (root, manifest, release, manifest_digest): (_, _, _, [u8; 32]) =
+            read().map_err(invalid)?;
         manifest.check_protocol().map_err(invalid)?;
         if let Some(identity) = &release {
             identity.check().map_err(invalid)?;
@@ -251,12 +258,18 @@ impl Runtime {
         if release.is_some() {
             check_release_layout(&root, &launch).map_err(invalid)?;
         }
+        let application_digest = Sha256::new()
+            .chain_update(manifest_digest)
+            .chain_update(launch.application_digest.as_bytes())
+            .finalize()
+            .into();
         Ok(Self {
             directory: root,
             launch,
             preparation: Arc::default(),
-            application_digest: Arc::default(),
             applications: Arc::default(),
+            compatibility: Compatibility::new(manifest.protocol, manifest.elixir, manifest.otp),
+            application_digest,
         })
     }
 
@@ -268,57 +281,24 @@ impl Runtime {
         })
     }
 
-    pub(crate) fn directory(&self) -> &Path {
-        &self.directory
+    pub(crate) fn tool(&self, name: &str) -> PathBuf {
+        self.directory.join("tools").join(name)
     }
 
-    pub(crate) fn runtime_applications(&self) -> Result<Arc<RuntimeApplications>, Error> {
+    pub(crate) fn runtime_applications(&self) -> Result<&RuntimeApplications, Error> {
         if let Some(installed) = self.applications.get() {
-            return Ok(Arc::clone(installed));
-        }
-
-        let read = || -> Result<_> {
-            let libraries: BTreeSet<String> =
-                fs::read_to_string(self.directory.join("launch/libraries"))
-                    .context("read launch/libraries")?
-                    .lines()
-                    .map(str::to_owned)
-                    .collect();
-            let tools = self.directory.join("tools");
-            let directories = std::iter::once(self.directory.join("root/lib"))
-                .chain(tools.is_dir().then_some(tools));
-            let compatibility = Compatibility::read_runtime(&self.directory)?;
-            RuntimeApplications::read(directories, &libraries, compatibility)
-        };
-        let installed = Arc::new(read().map_err(Error::InvalidRuntime)?);
-        Ok(Arc::clone(self.applications.get_or_init(|| installed)))
-    }
-
-    pub(crate) fn application_digest(&self) -> Result<[u8; 32]> {
-        let mut cached = self
-            .application_digest
-            .lock()
-            .map_err(|_| anyhow::anyhow!("runtime digest lock poisoned"))?;
-        if let Some(digest) = *cached {
-            return Ok(digest);
-        }
-
-        let mut digest = Sha256::new();
-        for asset in [
-            self.directory.join("manifest.json"),
-            self.directory.join("launch"),
-            self.directory.join("root"),
-            self.component(false),
-        ] {
-            digest.update(asset_digest(&asset)?);
+            return Ok(installed);
         }
         let tools = self.directory.join("tools");
-        if tools.is_dir() {
-            digest.update(asset_digest(&tools)?);
-        }
-        let digest = digest.finalize().into();
-        *cached = Some(digest);
-        Ok(digest)
+        let directories =
+            std::iter::once(self.directory.join("root/lib")).chain(tools.is_dir().then_some(tools));
+        let installed = RuntimeApplications::read(
+            directories,
+            &self.launch.libraries,
+            self.compatibility.clone(),
+        )
+        .map_err(Error::InvalidRuntime)?;
+        Ok(self.applications.get_or_init(|| installed))
     }
 
     pub(crate) fn validate(&self, options: &GuestOptions) -> Result<()> {
@@ -454,44 +434,6 @@ impl Runtime {
     }
 }
 
-fn asset_digest(path: &Path) -> Result<[u8; 32]> {
-    digest_asset(path, &mut HashSet::new())
-        .with_context(|| format!("hash runtime asset {}", path.display()))
-}
-
-fn digest_asset(path: &Path, ancestors: &mut HashSet<PathBuf>) -> Result<[u8; 32]> {
-    let metadata = fs::metadata(path)?;
-    let mut digest = Sha256::new();
-    if metadata.is_file() {
-        digest.update(b"file");
-        io::copy(&mut fs::File::open(path)?, &mut digest)?;
-    } else {
-        ensure!(
-            metadata.is_dir(),
-            "not a directory or regular file: {}",
-            path.display()
-        );
-        digest.update(b"directory");
-        let canonical = path.canonicalize()?;
-        ensure!(
-            ancestors.insert(canonical.clone()),
-            "directory symlink cycle: {}",
-            path.display()
-        );
-        let mut entries = fs::read_dir(&canonical)?.collect::<io::Result<Vec<_>>>()?;
-        entries.sort_by_key(|entry| entry.file_name());
-        for entry in entries {
-            let name = entry.file_name();
-            let bytes = name.as_encoded_bytes();
-            digest.update((bytes.len() as u64).to_be_bytes());
-            digest.update(bytes);
-            digest.update(digest_asset(&entry.path(), ancestors)?);
-        }
-        ancestors.remove(&canonical);
-    }
-    Ok(digest.finalize().into())
-}
-
 #[derive(Deserialize)]
 struct ReleaseManifest {
     #[serde(flatten)]
@@ -504,12 +446,6 @@ struct ReleaseManifest {
 struct ReleaseIdentity {
     kettlecorn: String,
     platform: String,
-    #[serde(rename = "otp")]
-    _otp: String,
-    #[serde(rename = "elixir")]
-    _elixir: String,
-    #[serde(rename = "imports")]
-    _imports: serde_json::Map<String, serde_json::Value>,
 }
 
 impl ReleaseIdentity {
@@ -597,12 +533,24 @@ impl Launch {
         let init = lines(&launch.join("init-args"))?;
         let module_name = module("module")?;
         let http_module = module("http-module")?;
+        let libraries = lines(&launch.join("libraries"))
+            .context("read launch/libraries")?
+            .into_iter()
+            .collect();
+        let application_digest = module("application-digest")?;
+        ensure!(
+            super::store::sha256_hex(&application_digest),
+            "invalid launch/application-digest"
+        );
+
         Ok(Self {
             emulator,
             init,
             env,
             module: module_name,
             http_module,
+            libraries,
+            application_digest,
         })
     }
 }

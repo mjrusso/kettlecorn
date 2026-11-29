@@ -1,0 +1,70 @@
+use super::packages::Requirement;
+use super::project::{Mode, ProjectRequest, check_files};
+use super::{ApplicationCache, GuestLimits};
+use crate::{Error, Runtime};
+use anyhow::anyhow;
+use serde::Deserialize;
+
+/// Limits and package cache used by [`Runtime::lock_project`].
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LockOptions {
+    #[serde(deserialize_with = "GuestLimits::deserialize_project")]
+    pub limits: GuestLimits,
+    pub packages: ApplicationCache,
+}
+
+impl Default for LockOptions {
+    fn default() -> Self {
+        Self {
+            limits: GuestLimits::project(),
+            packages: ApplicationCache::default(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Requirements {
+    requirements: Vec<Requirement>,
+}
+
+impl Runtime {
+    /// Resolves a Mix project's production dependencies against the signed Hex registry.
+    ///
+    /// One guest reads `mix.exs` with no grants. A separate guest with HTTP access
+    /// limited to repo.hex.pm resolves the requirements and downloads the packages
+    /// for caching. It runs no project or package code.
+    ///
+    /// Returns the contents of `mix.lock` for the caller to write. To build offline,
+    /// use [`Runtime::compile_project`] with a lockfile and downloads disabled.
+    pub async fn lock_project(
+        &self,
+        request: ProjectRequest,
+        options: LockOptions,
+    ) -> Result<Vec<u8>, Error> {
+        options.limits.check()?;
+        let files = request.files;
+        check_files(&files).map_err(Error::InvalidRequest)?;
+        let lock = files.get("mix.lock").cloned();
+        let requirements = self
+            .project_job(
+                Mode::Requirements,
+                files,
+                &options.limits,
+                |_, report: Requirements| {
+                    if report.requirements.len() > 1024 {
+                        return Err(Error::InvalidRequest(anyhow!("too many dependencies")));
+                    }
+                    report
+                        .requirements
+                        .iter()
+                        .try_for_each(Requirement::validate)
+                        .map_err(Error::InvalidRequest)?;
+                    Ok(report.requirements)
+                },
+            )
+            .await?;
+        self.resolve_packages(&options.limits, options.packages, requirements, lock)
+            .await
+    }
+}

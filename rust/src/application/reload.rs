@@ -113,7 +113,13 @@ fn request(bundle: &Path, options: &ReloadOptions) -> anyhow::Result<Value> {
         .with_context(|| format!("{} is not an application bundle", bundle.display()))?;
     let json = bundle::read_regular(&bundle.join("kettlecorn.json"), 4096)?;
     // The encoder enforces the frame limit on the whole request.
-    let files = bundle::read_tree_within(&bundle.join("lib"), protocol::MAX_FRAME_BYTES as u64)?;
+    let mut files = bundle::Files::new();
+    bundle::read_tree_into(
+        &bundle.join("lib"),
+        "",
+        &mut bundle::BundleBudget::within(protocol::MAX_FRAME_BYTES as u64),
+        &mut files,
+    )?;
     let mut applications = BTreeMap::<String, Vec<(Value, Value)>>::new();
     for (name, bytes) in files {
         let (app, path) = name.split_once('/').context("expected lib/<app>/...")?;

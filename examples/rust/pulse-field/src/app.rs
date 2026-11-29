@@ -267,7 +267,7 @@ impl App {
                 let modules: Vec<_> = reloaded
                     .loaded
                     .iter()
-                    .map(|module| module.strip_prefix("Elixir.").unwrap_or(module))
+                    .map(|module| kettlecorn::display_module_name(module))
                     .collect();
                 self.notice = Some(Notice::Reloaded(if modules.is_empty() {
                     "No changes to reload".into()

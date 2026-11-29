@@ -1,10 +1,26 @@
-use crate::support::runtime;
+use crate::support::{cache_hit_limits, runtime, start_bundle, value};
 use kettlecorn::{
-    ApplicationCache, CompileOutcome, EvalOptions, GuestLimits, LockOutcome, ProjectOptions,
-    ProjectRequest, Runtime, Value, VmOptions,
+    ApplicationCache, Compilation, Error, EvalOptions, LockOptions, ProjectOptions, ProjectRequest,
+    Runtime, Value, VmOptions,
 };
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+
+#[test]
+fn project_directory_reads_share_the_input_budget() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    std::fs::write(root.join("mix.exs"), b"").unwrap();
+    for subdirectory in ["lib", "priv"] {
+        let path = root.join(subdirectory);
+        std::fs::create_dir(&path).unwrap();
+        std::fs::File::create(path.join("large"))
+            .unwrap()
+            .set_len(33 * 1024 * 1024)
+            .unwrap();
+    }
+    let error = ProjectRequest::from_directory(root).unwrap_err();
+    assert!(format!("{error:#}").contains("file is too large"));
+}
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
@@ -25,29 +41,25 @@ fn project() -> ProjectRequest {
     ProjectRequest::from_directory(fixtures().join("project")).unwrap()
 }
 
-fn lock_error(outcome: CompileOutcome) -> String {
+fn lock_error(outcome: Error) -> String {
     match outcome {
-        CompileOutcome::Failed { mut diagnostics } => {
+        Error::Compile { mut diagnostics } => {
             let diagnostic = diagnostics.remove(0);
             assert_eq!(diagnostic.file.as_deref(), Some("mix.lock"));
             diagnostic.message
         }
-        CompileOutcome::Compiled { .. } => panic!("expected a lock diagnostic"),
+        other => panic!("expected a lock diagnostic, got {other:?}"),
     }
 }
 
 #[tokio::test]
 async fn compiles_a_project_with_its_locked_package_and_reports_each_application() {
-    let Some(runtime) = runtime() else {
-        return;
-    };
+    let runtime = crate::support::require_runtime!();
     let outcome = runtime
         .compile_project(project(), offline(&fixtures().join("packages")))
         .await
         .unwrap();
-    let CompileOutcome::Compiled { bundle, calls, .. } = outcome else {
-        panic!("{outcome:?}");
-    };
+    let Compilation { bundle, calls, .. } = outcome;
     let applications: Vec<_> = calls
         .unwrap()
         .into_iter()
@@ -70,16 +82,66 @@ async fn compiles_a_project_with_its_locked_package_and_reports_each_application
 }
 
 #[tokio::test]
-async fn refuses_packages_that_are_missing_or_do_not_match_the_lock() {
-    let Some(runtime) = runtime() else {
-        return;
+async fn rejects_a_lock_for_a_previous_hex_alias() {
+    let runtime = crate::support::require_runtime!();
+    let mut request = project();
+    let mix = request.files.get_mut("mix.exs").unwrap();
+    let original = std::str::from_utf8(mix).unwrap();
+    let changed = original.replace(
+        r#"{:greeting, "~> 0.1"}"#,
+        r#"{:greeting, "~> 0.1", hex: :replacement}"#,
+    );
+    assert_ne!(original, changed);
+    *mix = changed.into_bytes();
+    let Err(Error::Compile { diagnostics }) = runtime
+        .compile_project(request, offline(&fixtures().join("packages")))
+        .await
+    else {
+        panic!("expected a stale lock diagnostic");
     };
+    assert!(
+        diagnostics
+            .iter()
+            .any(|d| d.message.contains("replacement")),
+        "{diagnostics:?}"
+    );
+}
+
+#[tokio::test]
+async fn rejects_path_dependencies_even_when_the_package_is_staged() {
+    let runtime = crate::support::require_runtime!();
+    let mut request = project();
+    let mix = request.files.get_mut("mix.exs").unwrap();
+    let original = std::str::from_utf8(mix).unwrap();
+    let changed = original.replace(
+        r#"{:greeting, "~> 0.1"}"#,
+        r#"{:greeting, path: "../deps/greeting"}"#,
+    );
+    assert_ne!(original, changed);
+    *mix = changed.into_bytes();
+    let Err(Error::Compile { diagnostics }) = runtime
+        .compile_project(request, offline(&fixtures().join("packages")))
+        .await
+    else {
+        panic!("expected the path dependency to be rejected");
+    };
+    assert!(
+        diagnostics
+            .iter()
+            .any(|d| d.message.contains("only Hex packages are supported")),
+        "{diagnostics:?}"
+    );
+}
+
+#[tokio::test]
+async fn refuses_packages_that_are_missing_or_do_not_match_the_lock() {
+    let runtime = crate::support::require_runtime!();
     let empty = tempfile::tempdir().unwrap();
     let message = lock_error(
         runtime
             .compile_project(project(), offline(empty.path()))
             .await
-            .unwrap(),
+            .unwrap_err(),
     );
     assert!(message.contains("greeting 0.1.0"), "{message}");
 
@@ -91,16 +153,14 @@ async fn refuses_packages_that_are_missing_or_do_not_match_the_lock() {
         runtime
             .compile_project(project(), offline(tampered.path()))
             .await
-            .unwrap(),
+            .unwrap_err(),
     );
     assert!(message.contains("greeting 0.1.0"), "{message}");
 }
 
 #[tokio::test]
 async fn reads_the_lock_without_evaluating_it() {
-    let Some(runtime) = runtime() else {
-        return;
-    };
+    let runtime = crate::support::require_runtime!();
     let mut request = project();
     request.files.insert(
         "mix.lock".into(),
@@ -110,22 +170,17 @@ async fn reads_the_lock_without_evaluating_it() {
         runtime
             .compile_project(request, offline(&fixtures().join("packages")))
             .await
-            .unwrap(),
+            .unwrap_err(),
     );
     assert!(message.contains("literal"), "{message}");
 }
 
 /// Starts a VM on the compiled project and evaluates `code`.
-async fn eval(runtime: &Runtime, outcome: CompileOutcome, code: &str) -> Value {
-    let CompileOutcome::Compiled { bundle, .. } = outcome else {
-        panic!("{outcome:?}");
-    };
-    let mut options = VmOptions::default();
-    options.app_dir = Some(bundle.path().into());
-    let vm = runtime.start(options).await.unwrap();
-    let evaluation = vm.eval(code, EvalOptions::default()).await.unwrap();
+async fn eval(runtime: &Runtime, outcome: Compilation, code: &str) -> Value {
+    let vm = start_bundle(runtime, &outcome.bundle).await;
+    let result = value(&vm, code).await.unwrap();
     vm.shutdown().await.result.unwrap();
-    evaluation.result.unwrap().value.unwrap()
+    result
 }
 
 /// The fixture project with `mix.exs` replaced.
@@ -139,9 +194,7 @@ fn project_with_mix(mix: &str) -> ProjectRequest {
 
 #[tokio::test]
 async fn reuses_package_builds_when_only_the_project_code_changes() {
-    let Some(runtime) = runtime() else {
-        return;
-    };
+    let runtime = crate::support::require_runtime!();
     let shared = project_with_mix(
         "defmodule Greeter.MixProject do\n  use Mix.Project\n  \
          def project, do: [app: :greeter, version: \"0.1.0\", build_per_environment: false, \
@@ -184,10 +237,63 @@ async fn reuses_package_builds_when_only_the_project_code_changes() {
 }
 
 #[tokio::test]
-async fn keys_compiled_projects_by_whether_package_builds_are_reused() {
-    let Some(runtime) = runtime() else {
-        return;
+async fn falls_back_when_the_package_build_report_exceeds_its_budget() {
+    let runtime = crate::support::require_runtime!();
+    let mut request = project();
+    request
+        .files
+        .get_mut("config/config.exs")
+        .unwrap()
+        .extend_from_slice(
+            br#"
+        unless File.dir?("/project/restore") do
+          raise String.duplicate("x", 1024 * 1024)
+        end
+        "#,
+        );
+    let cache = tempfile::tempdir().unwrap();
+    let options = ProjectOptions {
+        cache: ApplicationCache::Directory(cache.path().join("cache")),
+        reuse_package_builds: true,
+        ..offline(&fixtures().join("packages"))
     };
+    runtime.compile_project(request, options).await.unwrap();
+}
+
+#[tokio::test]
+async fn falls_back_when_package_builds_exceed_the_cache_budget() {
+    let runtime = crate::support::require_runtime!();
+    let mut request = project();
+    request
+        .files
+        .get_mut("config/config.exs")
+        .unwrap()
+        .extend_from_slice(
+            br#"
+            File.write!("/project/deps/greeting/lib/cache_padding.ex", """
+            defmodule Greeting.CachePadding do
+              dir = Mix.Project.app_path()
+              File.mkdir_p!(dir)
+              File.open!(Path.join(dir, "cache-padding"), [:write, :binary], fn file ->
+                {:ok, _} = :file.position(file, 64 * 1024 * 1024)
+                :ok = IO.binwrite(file, <<0>>)
+              end)
+            end
+            """)
+            "#,
+        );
+    let cache = tempfile::tempdir().unwrap();
+    let options = ProjectOptions {
+        cache: ApplicationCache::Directory(cache.path().join("cache")),
+        reuse_package_builds: true,
+        ..offline(&fixtures().join("packages"))
+    };
+    runtime.compile_project(request, options).await.unwrap();
+}
+
+#[tokio::test]
+async fn keys_compiled_projects_by_whether_package_builds_are_reused() {
+    let runtime = crate::support::require_runtime!();
     let cache = tempfile::tempdir().unwrap();
     let reuse = ProjectOptions {
         cache: ApplicationCache::Directory(cache.path().join("cache")),
@@ -196,19 +302,15 @@ async fn keys_compiled_projects_by_whether_package_builds_are_reused() {
     };
     // With no time to run a guest, only a cached bundle compiles.
     let cached_only = |options: &ProjectOptions| ProjectOptions {
-        limits: GuestLimits {
-            max_lifetime: Duration::from_nanos(1),
-            ..options.limits.clone()
-        },
+        limits: cache_hit_limits(&options.limits),
         ..options.clone()
     };
-    let compiled = |outcome| matches!(outcome, CompileOutcome::Compiled { .. });
     let outcome = runtime.compile_project(project(), reuse.clone()).await;
-    assert!(compiled(outcome.unwrap()));
+    outcome.unwrap();
     let outcome = runtime
         .compile_project(project(), cached_only(&reuse))
         .await;
-    assert!(compiled(outcome.unwrap()));
+    outcome.unwrap();
     let default = ProjectOptions {
         reuse_package_builds: false,
         ..reuse
@@ -224,9 +326,7 @@ async fn keys_compiled_projects_by_whether_package_builds_are_reused() {
 
 #[tokio::test]
 async fn compiles_a_project_whose_lock_has_no_prod_packages() {
-    let Some(runtime) = runtime() else {
-        return;
-    };
+    let runtime = crate::support::require_runtime!();
     let mut request = project_with_mix(
         "defmodule Greeter.MixProject do\n  use Mix.Project\n  \
          def project, do: [app: :greeter, version: \"0.1.0\", \
@@ -246,9 +346,7 @@ async fn compiles_a_project_whose_lock_has_no_prod_packages() {
 
 #[tokio::test]
 async fn reports_the_calls_of_a_project_with_no_modules() {
-    let Some(runtime) = runtime() else {
-        return;
-    };
+    let runtime = crate::support::require_runtime!();
     let mut request = project();
     request.files.retain(|path, _| !path.starts_with("lib/"));
     let options = ProjectOptions {
@@ -256,7 +354,7 @@ async fn reports_the_calls_of_a_project_with_no_modules() {
         ..offline(&fixtures().join("packages"))
     };
     let outcome = runtime.compile_project(request, options).await.unwrap();
-    let CompileOutcome::Compiled {
+    let Compilation {
         calls: Some(calls), ..
     } = outcome
     else {
@@ -271,9 +369,7 @@ async fn reports_the_calls_of_a_project_with_no_modules() {
 
 #[tokio::test]
 async fn unpacks_a_package_under_the_application_name_the_lock_gives_it() {
-    let Some(runtime) = runtime() else {
-        return;
-    };
+    let runtime = crate::support::require_runtime!();
     // The `greeting` application published as the Hex package `greeting_package`.
     let packages = tempfile::tempdir().unwrap();
     std::fs::copy(
@@ -302,9 +398,7 @@ async fn unpacks_a_package_under_the_application_name_the_lock_gives_it() {
 
 #[tokio::test]
 async fn compiles_a_project_whose_mix_exs_reads_its_files() {
-    let Some(runtime) = runtime() else {
-        return;
-    };
+    let runtime = crate::support::require_runtime!();
     let mut request = project_with_mix(
         "defmodule Greeter.MixProject do\n  use Mix.Project\n  \
          def project, do: [app: :greeter, version: String.trim(File.read!(\"priv/version\")), \
@@ -338,26 +432,22 @@ fn project_with_dependency(dependency: &str) -> ProjectRequest {
 
 #[tokio::test]
 async fn refuses_dependencies_other_than_hex_packages_before_resolving() {
-    let Some(runtime) = runtime() else {
-        return;
-    };
+    let runtime = crate::support::require_runtime!();
     let request = project_with_dependency(r#"{:plug, git: "https://github.com/elixir-plug/plug"}"#);
-    match runtime
-        .lock_project(request, ProjectOptions::default())
+    let Error::Compile { diagnostics } = runtime
+        .lock_project(request, LockOptions::default())
         .await
-        .unwrap()
-    {
-        LockOutcome::Failed { diagnostics } => {
-            assert!(diagnostics[0].message.contains("git"), "{diagnostics:?}");
-        }
-        LockOutcome::Locked { .. } => panic!("expected a diagnostic"),
-    }
+        .unwrap_err()
+    else {
+        panic!("expected a diagnostic");
+    };
+    assert!(diagnostics[0].message.contains("git"), "{diagnostics:?}");
 }
 
-fn lock_options(packages: &Path) -> ProjectOptions {
-    ProjectOptions {
-        packages: ApplicationCache::Directory(packages.into()),
-        ..ProjectOptions::default()
+fn lock_options(packages: &Path) -> LockOptions {
+    LockOptions {
+        packages: ApplicationCache::Directory(packages.join("cache")),
+        ..LockOptions::default()
     }
 }
 
@@ -367,19 +457,24 @@ fn lock_options(packages: &Path) -> ProjectOptions {
 async fn resolves_requirements_against_the_hex_registry() {
     let runtime = runtime().expect("set KETTLECORN_TEST_RUNTIME or run just test-network");
     let packages = tempfile::tempdir().unwrap();
-    let request = project_with_dependency(r#"{:decimal, "~> 2.1", optional: true}"#);
-    let outcome = runtime
-        .lock_project(request, lock_options(packages.path()))
+    let mut request = project_with_dependency(r#"{:decimal, "~> 2.1", optional: true}"#);
+    let lock = runtime
+        .lock_project(request.clone(), lock_options(packages.path()))
         .await
         .unwrap();
-    let LockOutcome::Locked { lock } = outcome else {
-        panic!("expected a resolved lockfile, got {outcome:?}");
-    };
     let lock = String::from_utf8(lock).unwrap();
     assert!(
         lock.starts_with("%{\n  \"decimal\": {:hex, :decimal, \"2."),
         "{lock}"
     );
+
+    request.files.insert("mix.lock".into(), lock.into_bytes());
+    let options = ProjectOptions {
+        cache: ApplicationCache::Disabled,
+        packages: ApplicationCache::Disabled,
+        ..ProjectOptions::default()
+    };
+    runtime.compile_project(request, options).await.unwrap();
 }
 
 /// A lock entry. The resolver reads only an existing lock's versions and
@@ -414,13 +509,10 @@ async fn unlocks_the_pins_a_changed_requirement_conflicts_with() {
         format!("%{{\n{}}}\n", lock.concat()).into_bytes(),
     );
     let packages = tempfile::tempdir().unwrap();
-    let outcome = runtime
+    let lock = runtime
         .lock_project(request, lock_options(packages.path()))
         .await
         .unwrap();
-    let LockOutcome::Locked { lock } = outcome else {
-        panic!("expected a resolved lockfile, got {outcome:?}");
-    };
     let lock = String::from_utf8(lock).unwrap();
     for pinned in [
         "\"decimal\": {:hex, :decimal, \"2.",

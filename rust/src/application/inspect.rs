@@ -1,10 +1,13 @@
 use super::GuestLimits;
 use super::bundle::{self, Applications, Files};
-use super::job::{Access, Job};
-use crate::Runtime;
-use anyhow::{Context, Result, ensure};
+use super::job::{Access, Job, Kind};
+use crate::engine::runtime_applications::module_name;
+use crate::{Error, Runtime};
+use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use std::path::Path;
+use std::sync::Arc;
 
 /// Imports, literal function references, and selected instructions for each module.
 /// The report uses stripped `.beam` files. Names are strings, and source lines
@@ -13,6 +16,32 @@ use std::collections::BTreeSet;
 pub struct CallReport {
     pub application: String,
     pub modules: Vec<ModuleCalls>,
+    pub resource: ApplicationResource,
+}
+
+/// Startup properties read from the application's `.app` file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ApplicationResource {
+    Invalid,
+    NonAscii,
+    Valid {
+        /// `None` means the `applications` property has an invalid value.
+        applications: Option<Vec<String>>,
+        /// `None` means the `optional_applications` property has an invalid value.
+        optional_applications: Option<Vec<String>>,
+        included_applications: bool,
+        start_phases: bool,
+        start_module: StartModule,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum StartModule {
+    Absent,
+    Invalid,
+    Module { name: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,6 +54,35 @@ pub struct ModuleCalls {
     pub funs: Vec<Call>,
     /// `apply`, `apply_last`, `send`, `loop_rec`, `wait`, and `wait_timeout`.
     pub instructions: Vec<Instruction>,
+}
+
+impl ModuleCalls {
+    /// Formats imports and literal function references rejected by `allow`,
+    /// followed by every flagged instruction.
+    pub fn refusals<'a>(
+        &'a self,
+        mut allow: impl FnMut(&Call) -> bool + 'a,
+    ) -> impl Iterator<Item = String> + 'a {
+        let calls = self
+            .imports
+            .iter()
+            .chain(&self.funs)
+            .filter(move |call| !allow(call))
+            .map(|call| {
+                let name = display_module_name(&call.module);
+                format!("{name}.{}/{} {:?}", call.function, call.arity, call.lines)
+            });
+        let instructions = self
+            .instructions
+            .iter()
+            .map(|instruction| format!("{} {:?}", instruction.name, instruction.lines));
+        calls.chain(instructions)
+    }
+}
+
+/// Shortens an Elixir module name for display. Erlang module names are returned as given.
+pub fn display_module_name(name: &str) -> &str {
+    name.strip_prefix("Elixir.").unwrap_or(name)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,58 +120,43 @@ struct Report {
     errors: Vec<Refused>,
 }
 
-const MAX_REPORT: u64 = 16 * 1024 * 1024;
-
-/// Reads `beams` (application → `.beam` file name → contents) in a fresh guest that
-/// loads none of them.
+/// Inspects bundle files in a guest without loading their modules.
 pub(super) async fn inspect(
     runtime: &Runtime,
-    beams: Applications,
+    files: Applications,
     limits: &GuestLimits,
-) -> Result<Inspection> {
-    let staged = beams.clone();
-    let runtime = runtime.clone();
-    let limits = limits.clone();
-    let job = tokio::task::spawn_blocking(move || {
-        Job::stage(
-            &runtime,
-            ("reader", "Elixir.Kettlecorn.Inspector", "inspect"),
-            &limits,
-            Access::default(),
-            |workspace| {
-                std::fs::create_dir(workspace.join("input"))?;
-                // An application with no modules still gets a report.
-                for (app, files) in &staged {
-                    let directory = workspace.join("input").join(app);
-                    std::fs::create_dir(&directory)?;
-                    bundle::write_files(&directory, files)?;
-                }
-                Ok(())
-            },
-        )
-    })
-    .await??;
-    job.run().await?;
-    tokio::task::spawn_blocking(move || collect(&job, &beams))
-        .await
-        .context("join reader result")?
+) -> Result<Inspection, Error> {
+    let files = Arc::new(files);
+    let staged = files.clone();
+    Job::execute(
+        runtime,
+        Kind::INSPECT,
+        limits,
+        Access::default(),
+        move |workspace| {
+            std::fs::create_dir(workspace.join("input"))?;
+            for (app, files) in staged.iter() {
+                let directory = workspace.join("input").join(app);
+                std::fs::create_dir(&directory)?;
+                bundle::write_files(&directory, files)?;
+            }
+            Ok(b"{}".to_vec())
+        },
+        move |workspace, report| collect(workspace, report, &files).map_err(Error::Application),
+    )
+    .await
 }
 
-fn collect(job: &Job, beams: &Applications) -> Result<Inspection> {
-    let workspace = job.workspace()?;
-    let report: Report = serde_json::from_slice(&bundle::read_regular(
-        &workspace.join("report.json"),
-        MAX_REPORT,
-    )?)
-    .context("parse reader report")?;
+fn collect(workspace: &Path, report: Report, beams: &Applications) -> Result<Inspection> {
     let mut stripped = Applications::new();
     let mut seen = BTreeSet::new();
     let mut remaining = bundle::MAX_BYTES;
     for refused in &report.errors {
         ensure!(
-            beams
-                .get(&refused.application)
-                .is_some_and(|files| files.contains_key(&refused.file))
+            module_name(&refused.file).is_some()
+                && beams
+                    .get(&refused.application)
+                    .is_some_and(|files| files.contains_key(&refused.file))
                 && seen.insert((refused.application.clone(), refused.file.clone())),
             "reader refused an unknown file {:?}",
             refused.file
@@ -145,7 +188,12 @@ fn collect(job: &Job, beams: &Applications) -> Result<Inspection> {
         stripped.insert(report.application.clone(), files);
     }
     ensure!(
-        seen.len() == beams.values().map(Files::len).sum::<usize>(),
+        seen.len()
+            == beams
+                .values()
+                .flat_map(Files::keys)
+                .filter(|file| module_name(file).is_some())
+                .count(),
         "reader skipped files"
     );
     Ok(Inspection {

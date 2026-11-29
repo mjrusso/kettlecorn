@@ -1,48 +1,74 @@
-use super::bundle::{self, BundleImage, Files};
-use super::{
-    CallReport, CompileDiagnostic, CompileOutcome, DiagnosticSeverity, GuestLimits, blocking,
-    inspect,
-};
-use crate::engine::runtime_applications::RuntimeApplications;
-use crate::engine::{read_artifact, write_artifact};
+use super::bundle::{self, BundleImage, Files, Policy};
+use super::{CallReport, Compilation, CompileDiagnostic, GuestLimits, blocking, inspect};
+use crate::engine::ArtifactStore;
+use crate::engine::runtime_applications::{Compatibility, RuntimeApplications};
 use crate::{Error, Runtime};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use sha2::{Digest, Sha256};
 use std::io::Read;
-use std::path::PathBuf;
-use std::sync::Arc;
 
-/// A compiler's bundle and diagnostics, before [`Runtime::finish`] checks, reads,
-/// caches, and publishes it.
 pub(super) struct Built {
     pub image: BundleImage,
     pub diagnostics: Vec<CompileDiagnostic>,
 }
 
-/// Where a compiled bundle is cached. The key covers whether calls were requested.
-pub(super) struct CacheEntry {
-    pub directory: PathBuf,
-    pub key: String,
+#[derive(Clone)]
+pub(super) struct CacheSlot {
+    store: ArtifactStore,
+    key: String,
 }
 
 const MAX_METADATA: usize = 64 * 1024 * 1024;
+const MAX_CACHE_ENTRY: u64 =
+    bundle::MAX_BYTES + MAX_METADATA as u64 + (bundle::MAX_FILES as u64 * 1030) + 4;
+
 #[derive(Serialize, Deserialize)]
 struct Reports {
     diagnostics: Vec<CompileDiagnostic>,
     calls: Option<Vec<CallReport>>,
 }
 
-impl CacheEntry {
-    /// Revalidate a cached bundle against the current runtime before publishing it.
-    pub(super) fn read(&self, installed: &RuntimeApplications) -> Option<CompileOutcome> {
-        let (files, artifact): (_, Reports) =
-            unpack(&read_artifact(&self.directory, &self.key)?).ok()?;
+impl CacheSlot {
+    pub(super) fn new(
+        store: ArtifactStore,
+        runtime_digest: &[u8; 32],
+        kind: &[u8],
+        flags: &[u8],
+        inputs: impl FnOnce(&mut Sha256),
+    ) -> Self {
+        let mut digest = Sha256::new();
+        bundle::hash_bytes(&mut digest, kind);
+        bundle::hash_bytes(&mut digest, flags);
+        bundle::hash_bytes(&mut digest, runtime_digest);
+        inputs(&mut digest);
+        Self {
+            store,
+            key: format!("{:x}", digest.finalize()),
+        }
+    }
+
+    pub(super) fn read<T: DeserializeOwned>(&self) -> Option<(Files, T)> {
+        let entry = self.store.read(&self.key, MAX_CACHE_ENTRY).ok()?;
+        unpack(&entry).ok()
+    }
+
+    pub(super) fn write(&self, files: &Files, metadata: &impl Serialize) {
+        if let Ok(bytes) = pack(files, metadata) {
+            let _ = self.store.write(&self.key, &bytes);
+        }
+    }
+
+    fn compiled(&self, installed: &RuntimeApplications, policy: Policy) -> Option<Compilation> {
+        let (files, reports): (_, Reports) = self.read()?;
         let image = BundleImage::from_files(files).ok()?;
-        check(&image, installed).ok()?;
-        Some(CompileOutcome::Compiled {
+        if !image.conflicts(installed, policy).is_empty() {
+            return None;
+        }
+        Some(Compilation {
             bundle: image.materialize(&installed.compatibility).ok()?,
-            diagnostics: artifact.diagnostics,
-            calls: artifact.calls,
+            diagnostics: reports.diagnostics,
+            calls: reports.calls,
         })
     }
 }
@@ -103,41 +129,67 @@ fn unpack<T: DeserializeOwned>(mut bytes: &[u8]) -> Result<(Files, T)> {
 }
 
 impl Runtime {
-    /// Checks a compiled bundle against the runtime, reads every application's
-    /// calls if `calls` is set, caches it, and publishes it. With calls, the bundle
-    /// holds exactly the stripped `.beam` files the reports describe.
-    pub(super) async fn finish(
+    pub(super) async fn compile_cached<T: Send + 'static>(
         &self,
-        built: Built,
-        installed: Arc<RuntimeApplications>,
         calls: bool,
         limits: &GuestLimits,
-        cache: Option<CacheEntry>,
-    ) -> Result<CompileOutcome, Error> {
+        policy: Policy,
+        prepare: impl FnOnce(&RuntimeApplications, &[u8; 32]) -> Result<(T, Option<CacheSlot>), Error>
+        + Send
+        + 'static,
+        build: impl AsyncFnOnce(T) -> Result<Built, Error>,
+    ) -> Result<Compilation, Error> {
+        limits.check()?;
+        let runtime = self.clone();
+        let (input, cache, cached) = blocking(move || {
+            let installed = runtime.runtime_applications()?;
+            let (input, cache) = prepare(installed, &runtime.application_digest)?;
+            let cached = cache
+                .as_ref()
+                .and_then(|slot| slot.compiled(installed, policy));
+            Ok::<_, Error>((input, cache, cached))
+        })
+        .await??;
+        if let Some(outcome) = cached {
+            return Ok(outcome);
+        }
+        let installed = self.runtime_applications()?;
+        let built = build(input).await?;
+        let conflicts = built.image.conflicts(installed, policy);
+        if !conflicts.is_empty() {
+            return Err(Error::compile(
+                conflicts
+                    .into_iter()
+                    .map(|conflict| CompileDiagnostic::error(None, conflict.to_string()))
+                    .chain(built.diagnostics)
+                    .collect(),
+            ));
+        }
+        self.finish(built, installed.compatibility.clone(), calls, limits, cache)
+            .await
+    }
+
+    /// With calls, the bundle holds exactly the stripped `.beam` files the reports describe.
+    async fn finish(
+        &self,
+        built: Built,
+        compatibility: Compatibility,
+        calls: bool,
+        limits: &GuestLimits,
+        cache: Option<CacheSlot>,
+    ) -> Result<Compilation, Error> {
         let Built {
             mut image,
             diagnostics,
         } = built;
-        if let Err(error) = check(&image, &installed) {
-            let refusal = CompileDiagnostic {
-                severity: DiagnosticSeverity::Error,
-                file: None,
-                line: None,
-                column: None,
-                message: format!("{error:#}"),
-            };
-            return Ok(CompileOutcome::Failed {
-                diagnostics: std::iter::once(refusal).chain(diagnostics).collect(),
-            });
-        }
         let reports = if calls {
-            let inspection = inspect::inspect(self, bundle::beams(image.applications()), limits)
-                .await
-                .map_err(Error::Execution)?;
+            let inspection =
+                inspect::inspect(self, bundle::inspection_files(image.applications()), limits)
+                    .await?;
             if !inspection.refused.is_empty() {
-                return Ok(CompileOutcome::Failed {
-                    diagnostics: inspection.refused.into_iter().map(super::refused).collect(),
-                });
+                return Err(Error::compile(
+                    inspection.refused.into_iter().map(super::refused).collect(),
+                ));
             }
             image.replace_beams(inspection.stripped);
             Some(inspection.reports)
@@ -145,17 +197,19 @@ impl Runtime {
             None
         };
         blocking(move || {
-            if let Some(cache) = &cache {
-                let artifact = Reports {
-                    diagnostics: diagnostics.clone(),
-                    calls: reports.clone(),
-                };
-                if let Ok(bytes) = pack(&image.clone().into_files(), &artifact) {
-                    write_artifact(&cache.directory, &cache.key, &bytes);
-                }
+            let files = cache.as_ref().map(|_| image.clone().into_files());
+            let bundle = image.materialize(&compatibility)?;
+            if let Some((cache, files)) = cache.zip(files) {
+                cache.write(
+                    &files,
+                    &Reports {
+                        diagnostics: diagnostics.clone(),
+                        calls: reports.clone(),
+                    },
+                );
             }
-            Ok(CompileOutcome::Compiled {
-                bundle: image.materialize(&installed.compatibility)?,
+            Ok::<_, anyhow::Error>(Compilation {
+                bundle,
                 diagnostics,
                 calls: reports,
             })
@@ -163,12 +217,4 @@ impl Runtime {
         .await?
         .map_err(Error::Application)
     }
-}
-
-/// The runtime applications and modules a bundle may not replace, and modules
-/// defined by more than one application.
-fn check(image: &BundleImage, installed: &RuntimeApplications) -> Result<()> {
-    installed.check_bundle(image.applications())?;
-    bundle::module_owners(image.applications())?;
-    Ok(())
 }

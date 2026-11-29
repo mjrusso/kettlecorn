@@ -4,8 +4,8 @@ use crate::garden::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use kettlecorn::{
-    ApplicationBundle, ApplicationSpec, CompileOptions, CompileOutcome, CompileRequest,
-    EvalOptions, ReloadOptions, Reloaded, Runtime, Value, Vm, VmOptions,
+    ApplicationBundle, ApplicationSpec, CompileOptions, CompileRequest, EvalOptions, ReloadOptions,
+    Reloaded, Runtime, Value, Vm, VmOptions,
 };
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -151,21 +151,10 @@ async fn compile(runtime: &Runtime, script: &Script) -> Result<ApplicationBundle
         .into(),
         dependencies: Vec::new(),
     };
-    match runtime.compile(request, CompileOptions::default()).await? {
-        CompileOutcome::Compiled { bundle, .. } => Ok(bundle),
-        CompileOutcome::Failed { diagnostics } => {
-            let mut message = String::from("compile bot");
-            for diagnostic in diagnostics {
-                message.push_str(&format!(
-                    "\n{}:{}: {}",
-                    diagnostic.file.as_deref().unwrap_or("?"),
-                    diagnostic.line.unwrap_or(0),
-                    diagnostic.message
-                ));
-            }
-            bail!(message)
-        }
-    }
+    Ok(runtime
+        .compile(request, CompileOptions::default())
+        .await?
+        .bundle)
 }
 
 pub fn view(garden: &Garden) -> Value {
@@ -553,14 +542,10 @@ mod tests {
 
         // The new version moves the running actors every tick.
         std::fs::write(&path, relay.replace("rem(tick, 2) == 0", "true"))?;
-        let reloaded = bot.reload(runtime, &script).await?;
-        assert_eq!(
-            (reloaded.loaded, reloaded.migrated),
-            (
-                vec!["Elixir.Bot.Actor".to_string()],
-                vec![SESSION.to_string()]
-            )
-        );
+        let mut reloaded = bot.reload(runtime, &script).await?;
+        reloaded.loaded.sort();
+        assert_eq!(reloaded.loaded, ["Elixir.Bot", "Elixir.Bot.Actor", SESSION]);
+        assert_eq!(reloaded.migrated, [SESSION]);
         let before = cells.len() - 1;
         for _ in 0..4 {
             cells.push(step(&mut garden).await?);
