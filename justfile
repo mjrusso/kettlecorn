@@ -83,10 +83,6 @@ device-monitor:
 curve-plugins +args:
     @{{runtime}} && {{run_rust_example}} -p curve-plugins -- "$KETTLECORN_RUNTIME" "$@"
 
-# Copy the trusted Mix lock to the curve plugin fixtures.
-sync-curve-plugin-locks:
-    for plugin in examples/rust/curve-plugins/plugins/*; do cp examples/rust/curve-plugins/trusted/mix.lock "$plugin/mix.lock" || exit; done
-
 # Compile and run Mix projects that try to escape the sandbox, and report each outcome.
 escape-attempts:
     @{{runtime}} && {{run_rust_example}} -p escape-attempts -- "$KETTLECORN_RUNTIME"

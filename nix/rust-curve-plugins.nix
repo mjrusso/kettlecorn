@@ -43,6 +43,7 @@ buildRustExample {
         test "$status" -eq "$expected_status"
       }
 
+      expect_failure 1 'lock does not accept --packages' lock "$plugins/spline"
       expect_failure 1 'kind: invalid enum value' draw "$plugins/spline" kind=bogus
       expect_failure 2 'Plugin calls Zoi.refine/2' draw "$plugins/hidden_call"
       expect_failure 2 'curves does not match the trusted build' draw "$plugins/tampered"
