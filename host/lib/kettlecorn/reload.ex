@@ -1,7 +1,7 @@
 defmodule Kettlecorn.Reload do
   @moduledoc false
 
-  alias Kettlecorn.{Protocol, Runtime, Timeout, VM}
+  alias Kettlecorn.{Dir, Protocol, Runtime, Timeout, VM}
   alias Kettlecorn.Reload.Reply
 
   def run(vm, bundle, opts) do
@@ -25,12 +25,11 @@ defmodule Kettlecorn.Reload do
   end
 
   defp prepare(runtime, request) do
-    Runtime.with_request_dir(fn work ->
+    Dir.with_temp(fn work ->
       path = Path.join(work, "reload.etf")
 
-      with {:ok, {output, status}} <-
-             Runtime.request(runtime, "reload-request", request, work, ["--output", path]),
-           :ok <- Runtime.Report.decode(output, status, &Reply.report/1),
+      with :ok <-
+             Runtime.request(runtime, "reload-request", request, &Reply.report/1, output: path),
            {:ok, payload} <- read_payload(path) do
         proxy_frame(payload)
       end

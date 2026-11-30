@@ -96,6 +96,13 @@ defmodule Kettlecorn.Dir do
 
   defp publish_build({:error, _} = error, _dir, _generations, _link), do: error
 
+  def with_temp(run) do
+    case System.tmp_dir() do
+      nil -> {:error, "no writable system temporary directory"}
+      dir -> with_temp(dir, run)
+    end
+  end
+
   def with_temp(parent, run) do
     staging = Path.join(parent, unique(".kettlecorn-stage"))
 

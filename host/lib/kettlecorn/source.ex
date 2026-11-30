@@ -15,7 +15,7 @@ defmodule Kettlecorn.Source do
 
   Macros and other compile-time code run in a guest with no socket access,
   HTTP access, or host callbacks. Set `:max_memory`, `:max_lifetime`, and
-  `:max_fuel` to bound the guest's work. The host writes the application's
+  `:max_fuel` to bound the guest's work. The launcher writes the application's
   `.app` file for `compile/2`.
 
   The output is a bundle in the [cooked layout](running-applications.html#bundle-layout-and-configuration),
@@ -417,9 +417,7 @@ defmodule Kettlecorn.Source do
 
   defp launch(opts, command, request, decode) do
     with {:ok, runtime} <- Runtime.find(opts),
-         {:ok, {output, status}} <- Runtime.request(runtime, command, request) do
-      Runtime.Report.decode(output, status, decode)
-    end
+         do: Runtime.request(runtime, command, request, decode)
   end
 
   defp build(opts, command, request, decode) do
@@ -432,9 +430,8 @@ defmodule Kettlecorn.Source do
     Dir.replace(out, fn staging ->
       bundle = Path.join(staging, "out")
 
-      with {:ok, {output, status}} <-
-             Runtime.request(runtime, command, request, staging, ["--output", bundle]),
-           {:ok, report} <- Runtime.Report.decode(output, status, decode) do
+      with {:ok, report} <-
+             Runtime.request(runtime, command, request, decode, output: bundle) do
         {:ok, bundle, {:ok, Map.put(report, :dir, out)}}
       end
     end)

@@ -21,16 +21,16 @@ defmodule Kettlecorn.Reload.Reply do
             "removed" => removed,
             "unchanged" => unchanged,
             "migrated" => migrated
-          }}} = reply
+          } = reply}}
       )
       when is_list(loaded) and is_list(removed) and is_integer(unchanged) and unchanged >= 0 and
              is_list(migrated) do
     if Enum.all?([loaded, removed, migrated], &string_list?/1),
       do: {:ok, %{loaded: loaded, removed: removed, unchanged: unchanged, migrated: migrated}},
-      else: {:error, {:bad_reply, reply}}
+      else: {:error, {:bad_reply, {:ok, reply}}}
   end
 
-  def decode({:ok, {:error, fields}} = reply) do
+  def decode({:ok, {:error, fields} = reply}) do
     case rejection(fields) do
       :error -> {:error, {:bad_reply, reply}}
       error -> error

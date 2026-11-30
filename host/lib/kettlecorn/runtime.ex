@@ -17,7 +17,7 @@ defmodule Kettlecorn.Runtime do
   """
 
   alias Kettlecorn.Dir
-  alias Kettlecorn.Runtime.{Launch, Manifest}
+  alias Kettlecorn.Runtime.{Launch, Manifest, Report}
 
   @enforce_keys [:dir, :manifest]
   defstruct @enforce_keys
@@ -159,25 +159,21 @@ defmodule Kettlecorn.Runtime do
   end
 
   @doc false
-  def request(runtime, command, request) do
-    with_request_dir(&request(runtime, command, request, &1, []))
+  def request(runtime, command, request, decode, opts \\ []) do
+    Dir.with_temp(&request_in(runtime, command, request, decode, &1, opts[:output]))
   end
 
-  @doc false
-  def with_request_dir(fun) do
-    case System.tmp_dir() do
-      nil -> {:error, "no writable system temporary directory"}
-      dir -> Dir.with_temp(dir, fun)
-    end
-  end
-
-  @doc false
-  def request(runtime, command, request, work, args) do
+  defp request_in(runtime, command, request, decode, work, output) do
     path = Path.join(work, "request.json")
+    args = ["--request", path] ++ if(output, do: ["--output", output], else: [])
 
     case File.write(path, JSON.encode!(request)) do
-      :ok -> {:ok, tool(runtime, command, ["--request", path | args])}
-      {:error, reason} -> {:error, "cannot write #{path}: #{:file.format_error(reason)}"}
+      :ok ->
+        {stdout, status} = tool(runtime, command, args)
+        Report.decode(stdout, status, decode)
+
+      {:error, reason} ->
+        {:error, "cannot write #{path}: #{:file.format_error(reason)}"}
     end
   end
 
