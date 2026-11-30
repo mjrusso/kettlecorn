@@ -1,8 +1,9 @@
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Compatibility {
@@ -19,6 +20,60 @@ impl Compatibility {
             elixir,
             otp,
         }
+    }
+}
+
+pub(crate) struct ApplicationAssets {
+    pub digest: [u8; 32],
+    pub compatibility: Compatibility,
+    libraries: BTreeSet<String>,
+    tools: PathBuf,
+    installed: OnceLock<RuntimeApplications>,
+}
+
+impl ApplicationAssets {
+    pub(super) fn read(directory: &Path, compatibility: Compatibility) -> Result<Self> {
+        let launch = directory.join("launch");
+        let libraries = fs::read_to_string(launch.join("libraries"))
+            .context("read launch/libraries")?
+            .lines()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let hex = fs::read_to_string(launch.join("application-digest"))
+            .context("read launch/application-digest")?;
+        let hex = hex.trim();
+        ensure!(
+            super::store::sha256_hex(hex),
+            "invalid launch/application-digest"
+        );
+        let mut digest = [0; 32];
+        for (index, byte) in digest.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&hex[2 * index..2 * index + 2], 16)?;
+        }
+        Ok(Self {
+            digest,
+            compatibility,
+            libraries,
+            tools: directory.join("tools"),
+            installed: OnceLock::new(),
+        })
+    }
+
+    pub(crate) fn tool(&self, name: &str) -> PathBuf {
+        self.tools.join(name)
+    }
+
+    pub(super) fn installed(&self, root: &Path) -> Result<&RuntimeApplications> {
+        if let Some(installed) = self.installed.get() {
+            return Ok(installed);
+        }
+        let directories = std::iter::once(root.join("root/lib"))
+            .chain(self.tools.is_dir().then(|| self.tools.clone()));
+        let installed =
+            RuntimeApplications::read(directories, &self.libraries, self.compatibility.clone())?;
+        Ok(self.installed.get_or_init(|| installed))
     }
 }
 

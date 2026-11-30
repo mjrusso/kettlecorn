@@ -143,7 +143,7 @@ impl Runtime {
         let runtime = self.clone();
         let (input, cache, cached) = blocking(move || {
             let installed = runtime.runtime_applications()?;
-            let (input, cache) = prepare(installed, &runtime.application_digest)?;
+            let (input, cache) = prepare(installed, &runtime.application.digest)?;
             let cached = cache
                 .as_ref()
                 .and_then(|slot| slot.compiled(installed, policy));

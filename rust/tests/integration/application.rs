@@ -354,30 +354,32 @@ async fn application_cache_bypasses_the_guest_and_rebuilds_invalid_entries() {
     );
     assert!(runtime.compile(request.clone(), options).await.is_ok());
 
-    let alternate = runtime_copy(&runtime_path().unwrap());
-    let mut manifest: serde_json::Value =
-        serde_json::from_slice(&fs::read(alternate.path().join("manifest.json")).unwrap()).unwrap();
-    manifest["kettlecorn"] = "other-build".into();
-    fs::write(
-        alternate.path().join("manifest.json"),
-        serde_json::to_vec(&manifest).unwrap(),
-    )
-    .unwrap();
+    let alternate = runtime_with_different_digest(&runtime_path().unwrap());
     let alternate_runtime = Runtime::load(alternate.path()).unwrap();
     assert!(alternate_runtime.compile(request, short).await.is_err());
 }
 
-fn runtime_copy(path: &Path) -> tempfile::TempDir {
+fn runtime_with_different_digest(path: &Path) -> tempfile::TempDir {
     let copy = tempfile::tempdir().unwrap();
     let path = path.canonicalize().unwrap();
-    for name in ["beam.wasm", "beam-http.wasm", "root", "launch"] {
+    for name in ["beam.wasm", "beam-http.wasm", "root", "manifest.json"] {
         std::os::unix::fs::symlink(path.join(name), copy.path().join(name)).unwrap();
     }
-    fs::write(
-        copy.path().join("manifest.json"),
-        fs::read(path.join("manifest.json")).unwrap(),
-    )
-    .unwrap();
+
+    let launch = copy.path().join("launch");
+    fs::create_dir(&launch).unwrap();
+    for entry in fs::read_dir(path.join("launch")).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        if name == "application-digest" {
+            let mut digest = fs::read_to_string(entry.path()).unwrap();
+            let first = if digest.starts_with('0') { "1" } else { "0" };
+            digest.replace_range(..1, first);
+            fs::write(launch.join(name), digest).unwrap();
+        } else {
+            std::os::unix::fs::symlink(entry.path(), launch.join(name)).unwrap();
+        }
+    }
     copy
 }
 

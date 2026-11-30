@@ -1,4 +1,4 @@
-use super::runtime_applications::{Compatibility, RuntimeApplications};
+use super::runtime_applications::{ApplicationAssets, Compatibility, RuntimeApplications};
 use super::{
     CacheLocation, NetworkAccess, Preparation, RootOptions, Usage, WASMTIME_VERSION, WritableDirs,
     root,
@@ -6,13 +6,12 @@ use super::{
 use crate::Error;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub(super) const RELEASE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -129,9 +128,7 @@ impl GuestOptions {
 pub struct Runtime {
     directory: PathBuf,
     pub(super) preparation: Arc<Mutex<Preparation>>,
-    applications: Arc<OnceLock<RuntimeApplications>>,
-    compatibility: Compatibility,
-    pub(crate) application_digest: [u8; 32],
+    pub(crate) application: Arc<ApplicationAssets>,
     launch: Launch,
 }
 
@@ -142,8 +139,6 @@ struct Launch {
     env: BTreeMap<String, String>,
     module: String,
     http_module: String,
-    libraries: BTreeSet<String>,
-    application_digest: String,
 }
 
 #[derive(Deserialize)]
@@ -245,10 +240,9 @@ impl Runtime {
                     .map(|ReleaseManifest { manifest, identity }| (manifest, Some(identity))),
             }
             .context("parse manifest.json")?;
-            Ok((root, manifest, release, Sha256::digest(json).into()))
+            Ok((root, manifest, release))
         };
-        let (root, manifest, release, manifest_digest): (_, _, _, [u8; 32]) =
-            read().map_err(invalid)?;
+        let (root, manifest, release) = read().map_err(invalid)?;
         manifest.check_protocol().map_err(invalid)?;
         if let Some(identity) = &release {
             identity.check().map_err(invalid)?;
@@ -258,18 +252,13 @@ impl Runtime {
         if release.is_some() {
             check_release_layout(&root, &launch).map_err(invalid)?;
         }
-        let application_digest = Sha256::new()
-            .chain_update(manifest_digest)
-            .chain_update(launch.application_digest.as_bytes())
-            .finalize()
-            .into();
+        let compatibility = Compatibility::new(manifest.protocol, manifest.elixir, manifest.otp);
+        let application = ApplicationAssets::read(&root, compatibility).map_err(invalid)?;
         Ok(Self {
             directory: root,
             launch,
             preparation: Arc::default(),
-            applications: Arc::default(),
-            compatibility: Compatibility::new(manifest.protocol, manifest.elixir, manifest.otp),
-            application_digest,
+            application: Arc::new(application),
         })
     }
 
@@ -282,23 +271,13 @@ impl Runtime {
     }
 
     pub(crate) fn tool(&self, name: &str) -> PathBuf {
-        self.directory.join("tools").join(name)
+        self.application.tool(name)
     }
 
     pub(crate) fn runtime_applications(&self) -> Result<&RuntimeApplications, Error> {
-        if let Some(installed) = self.applications.get() {
-            return Ok(installed);
-        }
-        let tools = self.directory.join("tools");
-        let directories =
-            std::iter::once(self.directory.join("root/lib")).chain(tools.is_dir().then_some(tools));
-        let installed = RuntimeApplications::read(
-            directories,
-            &self.launch.libraries,
-            self.compatibility.clone(),
-        )
-        .map_err(Error::InvalidRuntime)?;
-        Ok(self.applications.get_or_init(|| installed))
+        self.application
+            .installed(&self.directory)
+            .map_err(Error::InvalidRuntime)
     }
 
     pub(crate) fn validate(&self, options: &GuestOptions) -> Result<()> {
@@ -533,24 +512,12 @@ impl Launch {
         let init = lines(&launch.join("init-args"))?;
         let module_name = module("module")?;
         let http_module = module("http-module")?;
-        let libraries = lines(&launch.join("libraries"))
-            .context("read launch/libraries")?
-            .into_iter()
-            .collect();
-        let application_digest = module("application-digest")?;
-        ensure!(
-            super::store::sha256_hex(&application_digest),
-            "invalid launch/application-digest"
-        );
-
         Ok(Self {
             emulator,
             init,
             env,
             module: module_name,
             http_module,
-            libraries,
-            application_digest,
         })
     }
 }
