@@ -334,6 +334,12 @@ pub(super) fn hash_bytes(digest: &mut Sha256, bytes: &[u8]) {
     digest.update(bytes);
 }
 
+pub(super) fn file_digest(files: &Files) -> String {
+    let mut digest = Sha256::new();
+    hash_files(&mut digest, files);
+    format!("{:x}", digest.finalize())
+}
+
 pub(super) fn hash_files<'a, I>(digest: &mut Sha256, files: I)
 where
     I: IntoIterator<Item = (&'a String, &'a Vec<u8>)>,
@@ -481,14 +487,13 @@ impl BundleImage {
         let application = self.entry.clone();
         let mut files = self.into_files();
         files.insert("kettlecorn.json".into(), serde_json::to_vec(compatibility)?);
-        let mut digest = Sha256::new();
-        hash_files(&mut digest, &files);
+        let digest = file_digest(&files);
         let root = private_tempdir().context("create application bundle")?;
         write_files(root.path(), &files)?;
         Ok(ApplicationBundle {
             application,
             root,
-            digest: format!("{:x}", digest.finalize()),
+            digest,
         })
     }
 }

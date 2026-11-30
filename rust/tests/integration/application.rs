@@ -25,6 +25,26 @@ async fn persist_rejects_symlinks_before_publishing() {
 }
 
 #[tokio::test]
+async fn persist_rejects_changes_to_the_bundle() {
+    let runtime = crate::support::require_runtime!();
+    let bundle = compile(
+        &runtime,
+        request("publish_test", "defmodule PublishTest do end"),
+    )
+    .await;
+    fs::write(
+        bundle.path().join("sys.config"),
+        "[{publish_test, [{changed, true}]}].",
+    )
+    .unwrap();
+    let destination = tempfile::tempdir().unwrap();
+    let result = bundle.persist(destination.path().join("bundle"));
+    assert!(matches!(result, Err(Error::Application(error))
+        if error.to_string().contains("bundle files changed since creation")));
+    assert!(fs::read_dir(destination.path()).unwrap().next().is_none());
+}
+
+#[tokio::test]
 async fn compiles_mixed_sources_with_dependency_macros_and_boots_selected_apps() {
     let runtime = crate::support::require_runtime!();
     let helper = compile(

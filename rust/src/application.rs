@@ -243,24 +243,32 @@ impl ApplicationBundle {
     }
 
     /// Publishes the bundle in a new private directory at `destination`.
-    /// Validates the bundle's files before publication. Fails if `destination` exists.
+    /// Fails if the bundle's contents have changed or `destination` exists.
     pub fn persist(self, destination: impl AsRef<Path>) -> Result<(), Error> {
         let destination = destination.as_ref();
         let publish = || {
-            let parent = destination
-                .parent()
-                .filter(|path| !path.as_os_str().is_empty())
-                .unwrap_or_else(|| Path::new("."));
+            let parent = destination_parent(destination);
             let staged = tempfile::Builder::new()
                 .permissions(fs::Permissions::from_mode(0o700))
                 .tempdir_in(parent)?;
             let files = bundle::read_tree(self.path())?;
+            anyhow::ensure!(
+                bundle::file_digest(&files) == self.digest,
+                "bundle files changed since creation"
+            );
             bundle::write_files(staged.path(), &files)?;
             publish_directory(staged.path(), destination)
                 .with_context(|| format!("publish bundle at {}", destination.display()))
         };
         publish().map_err(Error::Application)
     }
+}
+
+pub(crate) fn destination_parent(destination: &Path) -> &Path {
+    destination
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
 }
 
 fn publish_directory(source: &Path, destination: &Path) -> std::io::Result<()> {
