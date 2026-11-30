@@ -33,15 +33,15 @@ defmodule Kettlecorn.Reloader do
         protected
       )
       when is_map(apps) and purge in ["soft", "hard"] and is_list(names) do
-    state = :persistent_term.get(@state_key, %{fingerprints: %{}, failed: %{}})
+    fingerprints = :persistent_term.get(@state_key, %{})
 
     result =
       with :ok <- validate_names(names),
            {:ok, apps} <- parse(apps),
            :ok <- replaceable(apps, protected.applications),
-           {:ok, plan} <- plan(apps, state.fingerprints, protected.modules),
+           {:ok, plan} <- plan(apps, fingerprints, protected.modules),
            {:ok, staged} <- stage(apps) do
-        guarded(fn -> commit(plan, staged, names, purge, state) end)
+        guarded(fn -> commit(plan, staged, names, purge, fingerprints) end)
       end
 
     {:reply, reply(result), protected}
@@ -111,6 +111,7 @@ defmodule Kettlecorn.Reloader do
        %{
          changed: changed,
          removed: removed,
+         affected: Enum.map(changed, & &1.module) ++ removed,
          unchanged: length(entries) - length(changed),
          previous: previous |> Map.values() |> List.flatten()
        }}
@@ -145,31 +146,24 @@ defmodule Kettlecorn.Reloader do
     with :ok <- write(apps, dirs, root), do: {:ok, %{root: root, dirs: dirs}}
   end
 
-  defp commit(plan, staged, names, purge, state) do
-    {migration, failed} = Migration.prepare(state.failed, names, plan.changed)
-
-    {installation, failed} =
-      with {:ok, processes} <- migration,
-           {:ok, prepared} <- prepare(plan.changed, staged.dirs),
-           :ok <- purge_old(Enum.map(plan.changed, & &1.module) ++ plan.removed, purge) do
-        Migration.around(failed, processes, fn -> activate(prepared, staged.dirs, plan) end)
-      else
-        error -> {error, failed}
+  defp commit(plan, staged, names, purge, fingerprints) do
+    prepare = fn ->
+      with {:ok, prepared} <- prepare(plan.changed, staged.dirs),
+           :ok <- purge_old(plan.affected, purge) do
+        {:ok, prepared}
       end
+    end
 
-    {result, fingerprints} =
-      case installation do
-        {:installed, migration} ->
-          retire(plan.previous)
-          {summary_reply(migration, plan), remember(plan, staged.dirs, state.fingerprints)}
+    case Migration.run(names, plan.affected, prepare, &activate(&1, staged.dirs, plan)) do
+      {:installed, migration} ->
+        retire(plan.previous)
+        :persistent_term.put(@state_key, remember(plan, staged.dirs, fingerprints))
+        summary_reply(migration, plan)
 
-        {:error, _} = error ->
-          File.rm_rf(staged.root)
-          {error, state.fingerprints}
-      end
-
-    :persistent_term.put(@state_key, %{fingerprints: fingerprints, failed: failed})
-    result
+      {:error, _} = error ->
+        File.rm_rf(staged.root)
+        error
+    end
   end
 
   defp guarded(reload) do

@@ -196,6 +196,32 @@ defmodule Kettlecorn.ReloadTest do
     assert value(vm, "GenServer.call(:store, :get)") == false
   end
 
+  test "migrates named processes when the only change is a removal", %{tmp_dir: tmp} = context do
+    original =
+      store(
+        context,
+        "original",
+        "state",
+        "def code_change(_, state, []), do: {:ok, state + 1}",
+        "defmodule Omitted do end"
+      )
+
+    vm = TestRuntime.start_vm(app: original)
+    assert {:ok, %{loaded: loaded}} = Kettlecorn.reload(vm, original)
+    assert "Elixir.Store" in loaded
+    assert {:ok, _} = Kettlecorn.eval(vm, "GenServer.start(Store, 0, name: :store)")
+
+    replacement = Path.join(tmp, "replacement")
+    {:ok, original_path} = Kettlecorn.Dir.resolve(original)
+    File.cp_r!(original_path, replacement)
+    File.rm!(Path.join(replacement, "lib/counter/ebin/Elixir.Omitted.beam"))
+
+    assert {:ok, %{loaded: [], removed: ["Elixir.Omitted"], migrated: ["store"]}} =
+             Kettlecorn.reload(vm, replacement, code_change: [:store])
+
+    assert value(vm, "GenServer.call(:store, :get)") == 1
+  end
+
   test "replaces a runtime library without deleting its original files", context do
     vm = TestRuntime.start_vm()
     assert value(vm, "Code.ensure_loaded?(Req)")

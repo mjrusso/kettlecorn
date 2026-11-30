@@ -561,10 +561,12 @@ Kettlecorn.reload(vm, v2, code_change: [:plugin_server])
 ```
 
 Each named process must be registered and handle `:sys` messages, as
-`GenServer` and `:gen_statem` do. If any module changes, the guest suspends
-every named process before loading the new code. It then calls
-`code_change(old_vsn, state, [])` with the callback module's previous `vsn`
-and resumes the process. This also migrates processes whose state depends on changes in
+`GenServer` and `:gen_statem` do. If the reload loads or removes a module, the
+guest suspends every named process before changing the active code. It then asks
+each process to change code through `:sys`, passing the callback module's previous
+`vsn` and `[]` as extra data, and resumes the process. Implement `code_change/3`
+in a `GenServer` callback module or `code_change/4` in a `:gen_statem` callback
+module. This also migrates processes whose state depends on changes in
 other modules. For modules stripped by
 `calls: true`, `old_vsn` is `:undefined`. The reply's `migrated` list names
 the processes whose state was converted.

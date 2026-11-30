@@ -20,9 +20,10 @@ pub enum Purge {
 pub struct ReloadOptions {
     pub purge: Purge,
     /// Registered names of `:sys`-compliant processes, such as `gen_server`s, whose
-    /// state to convert. When the reload loads any module, each one is suspended
-    /// before the new code loads, its `code_change/3` callback runs with its callback
-    /// module's previous `vsn` attribute and `[]`, and it is resumed.
+    /// state to convert. When the reload loads or removes a module, each process is
+    /// suspended before the code changes. The guest requests state migration through
+    /// `:sys` with the callback module's previous `vsn` and `[]` as extra data, then
+    /// resumes the process.
     pub code_change: Vec<String>,
     /// How long to wait for the reply. The guest can continue a reload after
     /// the caller times out.
@@ -39,8 +40,7 @@ impl Default for ReloadOptions {
     }
 }
 
-/// The modules a reload loaded and removed, and the processes whose
-/// `code_change/3` ran, by name.
+/// The modules a reload loaded and removed, and the names of the processes whose state migrated.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reloaded {
     /// Modules loaded by this request.

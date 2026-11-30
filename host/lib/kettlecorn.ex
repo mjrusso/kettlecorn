@@ -387,10 +387,10 @@ defmodule Kettlecorn do
                      default: [],
                      doc: """
                      Registered names of `gen_server`, `gen_statem`, or other `:sys`-compliant
-                     processes whose state to convert. When the reload loads any module, each one
-                     is suspended before the new code loads, its `code_change/3` callback runs
-                     with its callback module's previous `vsn` attribute and `[]`, and it is
-                     resumed.
+                     processes whose state to convert. When the reload loads or removes a module, each
+                     process is suspended before the code changes. The guest requests state
+                     migration through `:sys` with the callback module's previous `vsn` and
+                     `[]` as extra data, then resumes the process.
                      """
                    ],
                    timeout: [
@@ -416,7 +416,7 @@ defmodule Kettlecorn do
   Running processes keep their state. A call to `Module.function(...)` enters
   the current version of `Module`. Local calls within the module stay in the
   version already running. To migrate state, name the process in `:code_change`
-  to run its `code_change/3` callback.
+  to run its state migration callback.
 
   Start newly loaded applications explicitly. Restart with the new bundle to
   apply configuration and application specification changes. Reload also works

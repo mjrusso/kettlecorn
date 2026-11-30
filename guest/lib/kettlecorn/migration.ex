@@ -3,17 +3,28 @@ defmodule Kettlecorn.Migration do
 
   @sys_timeout 5_000
 
-  def prepare(failed, names, changed) do
-    failed = Map.filter(failed, fn {name, {pid, _}} -> pid == registered_pid(name) end)
+  @failed_key {__MODULE__, :failed}
 
-    result =
+  def run(names, affected, prepare, activate) do
+    failed =
+      @failed_key
+      |> :persistent_term.get(%{})
+      |> Map.filter(fn {name, {pid, _}} -> pid == registered_pid(name) end)
+
+    {result, failed} =
       with :ok <- check_previous(names, failed),
-           do: processes(names, changed)
+           {:ok, migrating} <- processes(names, affected),
+           {:ok, prepared} <- prepare.() do
+        around(failed, migrating, fn -> activate.(prepared) end)
+      else
+        error -> {error, failed}
+      end
 
-    {result, failed}
+    :persistent_term.put(@failed_key, failed)
+    result
   end
 
-  def around(failed, processes, load) do
+  defp around(failed, processes, load) do
     case migrate(processes, load) do
       {{:installed, result}, not_resumed} ->
         {result, failed} = finish(result, not_resumed, failed, processes)
@@ -31,13 +42,7 @@ defmodule Kettlecorn.Migration do
   defp migrate(processes, load) do
     case suspend(processes) do
       {:ok, suspended} ->
-        result =
-          try do
-            with :ok <- load.(), do: {:installed, change_code(suspended)}
-          catch
-            kind, reason -> {:raised, kind, reason, __STACKTRACE__}
-          end
-
+        result = with :ok <- load.(), do: {:installed, change_code(suspended)}
         settle(result, resume(suspended))
 
       {:error, name, not_resumed} ->
@@ -45,17 +50,14 @@ defmodule Kettlecorn.Migration do
     end
   end
 
-  defp settle({:raised, kind, reason, stacktrace}, _names),
-    do: :erlang.raise(kind, reason, stacktrace)
-
   defp settle({:installed, changes}, names), do: {{:installed, migrated(changes)}, names}
   defp settle({:error, _} = error, names), do: {error, names}
 
-  # Migrate every named process when any module changes. Its state can depend
-  # on other modules. Read the callback module's vsn before loading the new code.
+  # A process can keep state for a module other than its callback module.
+  # Read the callback module's vsn before loading the new code.
   defp processes(_names, []), do: {:ok, []}
 
-  defp processes(names, _changed) do
+  defp processes(names, _affected) do
     found = for name <- Enum.uniq(names), do: {name, registered_pid(name)}
 
     case for({name, nil} <- found, do: name) do
