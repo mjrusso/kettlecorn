@@ -171,8 +171,10 @@ defmodule Kettlecorn.VM do
     fatal: nil
   ]
 
-  def call_guest(vm, frame, timeout) do
-    GenServer.call(vm, {:request, :call, nil, frame, timeout}, :infinity)
+  def call_guest(vm, frame, timeout), do: request(vm, :call, nil, frame, timeout)
+
+  def request(vm, kind, origin, frame, timeout) do
+    GenServer.call(vm, {:request, kind, origin, frame, timeout}, :infinity)
   catch
     :exit, reason -> {:error, {:vm_down, reason}}
   end

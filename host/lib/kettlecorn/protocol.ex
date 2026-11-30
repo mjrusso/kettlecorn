@@ -69,9 +69,6 @@ defmodule Kettlecorn.Protocol do
 
   def frame(body), do: [<<:erlang.iolist_size(body)::32>> | body]
 
-  defp check_size!(size) when size <= @max_input, do: :ok
-  defp check_size!(_size), do: raise(ArgumentError, "host frames cannot exceed 64 MiB")
-
   def decode(body, max_bytes), do: body |> decode(max_bytes, nil) |> elem(0)
 
   def decode(<<@message, etf::binary>>, max_bytes, vm) do
@@ -120,13 +117,9 @@ defmodule Kettlecorn.Protocol do
   defp envelope(%{type: :kettlecorn, event: _}), do: :unknown
   defp envelope(other), do: {:error, {:unknown_envelope, other}}
 
-  def prepare(target, payload) do
+  def message_frame!(target, payload) do
     {kind, name} = encode_target(target)
-    encode_payload(kind, name, payload) |> frame!()
-  end
-
-  defp prepare(kind, name, payload) do
-    frame!(encode_payload(kind, name, payload))
+    frame!(encode(kind, name, payload))
   end
 
   defp frame!(result) do
@@ -142,7 +135,7 @@ defmodule Kettlecorn.Protocol do
     end
   end
 
-  defp encode_payload(kind, name, payload) do
+  defp encode(kind, name, payload) do
     if contains_fun?(payload),
       do: {:error, :function},
       else: encoded_frame(kind, name, :erlang.term_to_binary(payload))
@@ -151,16 +144,15 @@ defmodule Kettlecorn.Protocol do
   def proxy_call_frame(etf), do: encoded_frame(@target_proxy, @proxy, etf)
 
   defp encoded_frame(kind, name, etf) do
-    if 10 + byte_size(name) + byte_size(etf) <= @max_input,
-      do: {:ok, {kind, name, etf}},
-      else: {:error, :too_large}
+    with :ok <- check_size(10 + byte_size(name) + byte_size(etf)),
+         do: {:ok, {kind, name, etf}}
   end
 
   def send_frame(id, {kind, name, etf}),
     do: [<<@send, id::32, kind, byte_size(name)::32>>, name, etf]
 
   def call_frame!(target, request, proxy_timeout) do
-    encode_payload(@target_proxy, @proxy, %{
+    encode(@target_proxy, @proxy, %{
       "kind" => "call",
       "target" => target,
       "request" => request,
@@ -169,14 +161,20 @@ defmodule Kettlecorn.Protocol do
     |> frame!()
   end
 
-  def prepare_cast(target, request),
+  def cast_frame!(target, request),
     do:
-      prepare(@target_proxy, @proxy, %{"kind" => "cast", "target" => target, "request" => request})
+      frame!(
+        encode(@target_proxy, @proxy, %{
+          "kind" => "cast",
+          "target" => target,
+          "request" => request
+        })
+      )
 
   def reply_frame!(reply_to, result), do: frame!(encode_reply(reply_to, result))
 
   def encode_reply(reply_to, result) when is_binary(reply_to),
-    do: encode_payload(@target_pid, reply_to, result)
+    do: encode(@target_pid, reply_to, result)
 
   def encode_reply(_reply_to, _result), do: raise(ArgumentError, "reply_to must be a binary")
 
@@ -190,9 +188,15 @@ defmodule Kettlecorn.Protocol do
   defp contains_fun?([head | tail]), do: contains_fun?(head) or contains_fun?(tail)
   defp contains_fun?(_term), do: false
 
+  defp check_size(size) when size <= @max_input, do: :ok
+  defp check_size(_size), do: {:error, :too_large}
+
   def stdin_frame(data) do
-    check_size!(1 + :erlang.iolist_size(data))
-    [<<@stdin>>, :erlang.iolist_to_binary(data)]
+    result =
+      with :ok <- check_size(1 + :erlang.iolist_size(data)),
+           do: {:ok, [<<@stdin>>, :erlang.iolist_to_binary(data)]}
+
+    frame!(result)
   end
 
   def stdin_eof_frame, do: [<<@stdin_eof>>]

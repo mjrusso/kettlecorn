@@ -454,8 +454,16 @@ defmodule Kettlecorn.PropertyTest do
       fun = fn value -> value end
       payload = [%Fields{value: data}, MapSet.new([data]), 1..(2 ** 40)]
 
-      {_kind, _name, etf} = Protocol.prepare("echo", payload)
+      {_kind, _name, etf} = Protocol.message_frame!("echo", payload)
       assert :erlang.binary_to_term(etf) == payload
+
+      {_kind, _name, etf} = Protocol.cast_frame!("echo", payload)
+
+      assert :erlang.binary_to_term(etf) == %{
+               "kind" => "cast",
+               "target" => "echo",
+               "request" => payload
+             }
 
       {_kind, _name, etf} = HostCalls.prepare("reply", {:ok, payload}, nil)
       assert :erlang.binary_to_term(etf) == {:ok, payload}
@@ -467,7 +475,7 @@ defmodule Kettlecorn.PropertyTest do
             Stream.map([data], fun)
           ] do
         assert_raise ArgumentError, ~r/functions/, fn ->
-          Protocol.prepare("echo", [data, nested])
+          Protocol.message_frame!("echo", [data, nested])
         end
       end
     end

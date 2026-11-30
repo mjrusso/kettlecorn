@@ -102,7 +102,7 @@ defmodule Kettlecorn.VMTest do
     assert_receive {_, {:command, first}}
     assert <<_length::32, _type, 0xFFFF_FFFF::32, _rest::binary>> = IO.iodata_to_binary(first)
     state = %{state | requests: %{state.requests | next_id: 0xFFFF_FFFF}}
-    {:noreply, state} = VM.handle_cast({:send, Protocol.prepare("missing", "cast")}, state)
+    {:noreply, state} = VM.handle_cast({:send, Protocol.message_frame!("missing", "cast")}, state)
     assert_receive {_, {:command, second}}
     assert <<_length::32, _type, 0::32, _rest::binary>> = IO.iodata_to_binary(second)
     Requests.fail_all(state.requests, :normal)
@@ -112,7 +112,7 @@ defmodule Kettlecorn.VMTest do
     prepared =
       if kind == :call,
         do: Protocol.call_frame!("missing", "request", timeout),
-        else: Protocol.prepare("missing", "request")
+        else: Protocol.message_frame!("missing", "request")
 
     {:request, kind, nil, prepared, timeout}
   end

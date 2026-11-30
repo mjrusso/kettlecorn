@@ -151,7 +151,7 @@ output over the local socket in records of at most 64 KiB; a record may contain
 partial or multiple guest frames:
 
 ```elixir
-prepared = Kettlecorn.Protocol.prepare("echo", {:ping, 1})
+prepared = Kettlecorn.Protocol.message_frame!("echo", {:ping, 1})
 frame = Kettlecorn.Protocol.send_frame(7, prepared)
 frame |> Kettlecorn.Protocol.frame() |> IO.iodata_to_binary()
 ```

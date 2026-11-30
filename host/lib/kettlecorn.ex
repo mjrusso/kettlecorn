@@ -254,7 +254,7 @@ defmodule Kettlecorn do
   """
   @spec cast(vm(), atom() | String.t(), term()) :: :ok
   def cast(vm, target, request) do
-    prepared = Protocol.prepare_cast(name!(target), request)
+    prepared = Protocol.cast_frame!(name!(target), request)
     GenServer.cast(vm, {:send, prepared})
   end
 
@@ -273,10 +273,8 @@ defmodule Kettlecorn do
   def send(vm, target, payload, timeout \\ 5_000) do
     {origin, target} = target!(target)
     deadline = Timeout.request(timeout!(timeout)).host
-    prepared = Protocol.prepare(target, payload)
-    GenServer.call(vm, {:request, :send, origin, prepared, deadline}, :infinity)
-  catch
-    :exit, reason -> {:error, {:vm_down, reason}}
+    prepared = Protocol.message_frame!(target, payload)
+    VM.request(vm, :send, origin, prepared, deadline)
   end
 
   defp timeout!(:infinity), do: :infinity
