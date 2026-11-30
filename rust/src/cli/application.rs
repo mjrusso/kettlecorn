@@ -162,7 +162,7 @@ pub fn main(arguments: Vec<OsString>) -> i32 {
         .enable_all()
         .build()
         .context("start Tokio")
-        .and_then(|tokio| tokio.block_on(run(tool.command)));
+        .and_then(|tokio| tokio.block_on(run(tool.command)).or_else(rejection_report));
     let result = report.and_then(|report| Ok(serde_json::to_string(&report)?));
     match result {
         Ok(json) => {
@@ -170,6 +170,20 @@ pub fn main(arguments: Vec<OsString>) -> i32 {
             0
         }
         Err(error) => print_error(format!("{error:#}"), 1),
+    }
+}
+
+fn rejection_report(error: anyhow::Error) -> Result<Report> {
+    match error.downcast::<Error>() {
+        Ok(Error::Compile { diagnostics }) => Ok(Report::Failed { diagnostics }),
+        Ok(Error::Reload(crate::ReloadFailure::Rejected { reason, names })) => {
+            Ok(Report::ReloadRejected {
+                reason: reason.as_str(),
+                details: names,
+            })
+        }
+        Ok(error) => Err(error.into()),
+        Err(error) => Err(error),
     }
 }
 
@@ -185,24 +199,24 @@ fn request<T: DeserializeOwned>(path: &Path) -> Result<T> {
     serde_json::from_slice(&data).with_context(|| format!("parse {}", path.display()))
 }
 
-fn publish(result: Result<Compilation, Error>, output: PathBuf) -> Result<Report> {
-    match result {
-        Ok(Compilation {
-            bundle,
-            diagnostics,
-            calls,
-        }) => {
-            let digest = bundle.digest().to_owned();
-            bundle.persist(output)?;
-            Ok(Report::Compiled {
-                digest,
-                diagnostics,
-                calls,
-            })
-        }
-        Err(Error::Compile { diagnostics }) => Ok(Report::Failed { diagnostics }),
-        Err(error) => Err(error.into()),
-    }
+fn publish(compilation: Compilation, output: PathBuf) -> Result<Report> {
+    let Compilation {
+        bundle,
+        diagnostics,
+        calls,
+    } = compilation;
+    let digest = publish_bundle(bundle, output)?;
+    Ok(Report::Compiled {
+        digest,
+        diagnostics,
+        calls,
+    })
+}
+
+fn publish_bundle(bundle: crate::ApplicationBundle, output: PathBuf) -> Result<String, Error> {
+    let digest = bundle.digest().to_owned();
+    bundle.persist(output)?;
+    Ok(digest)
 }
 
 async fn run(command: Command) -> Result<Report> {
@@ -221,7 +235,7 @@ async fn run(command: Command) -> Result<Report> {
             publish(
                 Runtime::load(input.runtime)?
                     .compile(request, wire.options)
-                    .await,
+                    .await?,
                 output,
             )
         }
@@ -231,31 +245,26 @@ async fn run(command: Command) -> Result<Report> {
             publish(
                 Runtime::load(input.runtime)?
                     .compile_project(project, wire.options)
-                    .await,
+                    .await?,
                 output,
             )
         }
         Command::LockProject(input) => {
             let wire: Lock = request(&input.request)?;
             let project = ProjectRequest::from_directory(&wire.project)?;
-            match Runtime::load(input.runtime)?
+            let lock = Runtime::load(input.runtime)?
                 .lock_project(project, wire.options)
-                .await
-            {
-                Ok(lock) => Ok(Report::Locked {
-                    lock: String::from_utf8(lock).context("mix.lock is not UTF-8")?,
-                }),
-                Err(Error::Compile { diagnostics }) => Ok(Report::Failed { diagnostics }),
-                Err(error) => Err(error.into()),
-            }
+                .await?;
+            Ok(Report::Locked {
+                lock: String::from_utf8(lock).context("mix.lock is not UTF-8")?,
+            })
         }
         Command::Compose(OutputArgs { input, output }) => {
             let wire: Compose = request(&input.request)?;
             let bundle = Runtime::load(input.runtime)?
                 .compose_bundles(wire.bundles)
                 .await?;
-            let digest = bundle.digest().to_owned();
-            bundle.persist(output)?;
+            let digest = publish_bundle(bundle, output)?;
             Ok(Report::Composed { digest })
         }
         Command::ReloadRequest(OutputArgs { input, output }) => {
@@ -263,16 +272,7 @@ async fn run(command: Command) -> Result<Report> {
             let wire: Reload = request(&input.request)?;
             let runtime = Runtime::load(input.runtime)?;
             let bundle =
-                match runtime.reload_bundle(&wire.bundle, protocol::MAX_HOST_FRAME_BYTES as u64) {
-                    Ok(bundle) => bundle,
-                    Err(Error::Reload(crate::ReloadFailure::Rejected { reason, names })) => {
-                        return Ok(Report::ReloadRejected {
-                            reason: reason.as_str(),
-                            details: names,
-                        });
-                    }
-                    Err(error) => return Err(error.into()),
-                };
+                runtime.reload_bundle(&wire.bundle, protocol::MAX_HOST_FRAME_BYTES as u64)?;
             let payload = bundle.into_request(wire.purge, wire.code_change);
             let bytes =
                 protocol::host_call_payload("kettlecorn_reloader", payload, wire.timeout_ms)?;
@@ -287,14 +287,10 @@ async fn run(command: Command) -> Result<Report> {
         }
         Command::Calls(input) => {
             let wire: Calls = request(&input.request)?;
-            match Runtime::load(input.runtime)?
+            let calls = Runtime::load(input.runtime)?
                 .calls(wire.bundle, wire.limits)
-                .await
-            {
-                Ok(calls) => Ok(Report::Inspected { calls }),
-                Err(Error::Compile { diagnostics }) => Ok(Report::Failed { diagnostics }),
-                Err(error) => Err(error.into()),
-            }
+                .await?;
+            Ok(Report::Inspected { calls })
         }
     }
 }
