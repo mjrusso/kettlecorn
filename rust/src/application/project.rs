@@ -1,8 +1,8 @@
-use super::artifact::{Built, CacheSlot};
+use super::artifact::{Built, CacheSlot, CompileCache};
 use super::bundle::{self, BundleImage, Files};
-use super::job::{Access, Job, Kind};
+use super::job::{Job, Kind, Operation};
 use super::packages::PackageSet;
-use super::{ApplicationCache, Compilation, GuestLimits, Report, blocking};
+use super::{ApplicationCache, Compilation, Compiled, GuestLimits, Report, blocking};
 use crate::{Error, Runtime};
 use anyhow::{Result, ensure};
 use serde::Deserialize;
@@ -25,23 +25,19 @@ impl ProjectRequest {
             let mut budget = bundle::BundleBudget::new();
             for name in ["mix.exs", "mix.lock"] {
                 let path = directory.join(name);
-                match path.symlink_metadata() {
-                    Ok(_) => {
-                        files.insert(name.into(), budget.read_file(&path, bundle::MAX_BYTES)?);
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error.into()),
+                if bundle::metadata_if_present(&path)?.is_some() {
+                    files.insert(name.into(), budget.read_file(&path, bundle::MAX_BYTES)?);
                 }
             }
             for name in ["config", "include", "lib", "priv", "src"] {
                 let path = directory.join(name);
-                match bundle::require_directory(&path) {
-                    Ok(()) => bundle::read_tree_into(&path, name, &mut budget, &mut files)?,
-                    Err(error)
-                        if error
-                            .downcast_ref::<std::io::Error>()
-                            .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) => {}
-                    Err(error) => return Err(error),
+                if let Some(metadata) = bundle::metadata_if_present(&path)? {
+                    ensure!(
+                        metadata.is_dir(),
+                        "expected a directory at {}",
+                        path.display()
+                    );
+                    bundle::read_tree_into(&path, name, &mut budget, &mut files)?;
                 }
             }
             Ok(Self { files })
@@ -107,37 +103,24 @@ impl Runtime {
         request: ProjectRequest,
         options: ProjectOptions,
     ) -> Result<Compilation, Error> {
-        let cache_policy = options.cache.clone();
         let reuse = options.reuse_package_builds;
-        let calls = options.calls;
         self.compile_cached(
-            calls,
-            &options.limits,
-            bundle::Policy::Bundle,
-            move |_, digest| {
-                let files = request.files;
-                check_files(&files).map_err(Error::InvalidRequest)?;
-                let store = cache_policy.applications()?;
-                let cache = store.as_ref().map(|store| {
-                    CacheSlot::new(
-                        store.clone(),
-                        digest,
-                        b"kettlecorn-project-5",
-                        &[u8::from(calls), u8::from(reuse)],
-                        |hash| bundle::hash_files(hash, &files),
-                    )
-                });
-                let builds = store.filter(|_| reuse).map(|store| {
-                    CacheSlot::new(store, digest, b"kettlecorn-package-builds-3", &[], |hash| {
-                        bundle::hash_files(
-                            hash,
-                            files.iter().filter(|(path, _)| package_build_input(path)),
-                        );
-                    })
-                });
-                Ok(((files, builds), cache))
+            CompileCache {
+                location: options.cache.clone(),
+                version: b"kettlecorn-project-6",
+                policy: bundle::Policy::Bundle,
+                calls: options.calls,
             },
-            async |(files, entry)| {
+            &options.limits,
+            move |_| {
+                check_files(&request.files).map_err(Error::InvalidRequest)?;
+                Ok(request.files)
+            },
+            move |files, hash| {
+                bundle::hash_bytes(hash, &[u8::from(reuse)]);
+                bundle::hash_files(hash, files);
+            },
+            async |files| {
                 let packages = self
                     .packages(
                         &files,
@@ -147,13 +130,12 @@ impl Runtime {
                         options.download,
                     )
                     .await?;
-                let restore = self
-                    .package_builds(entry, &packages, &files, &options)
-                    .await?;
-                let mode = Mode::Project { packages, restore };
-                let compiled = self
-                    .project_job(mode, files, &options.limits, Report::compiled)
-                    .await?;
+                let (files, restore) = self.package_builds(&packages, files, &options).await?;
+                let job = ProjectJob {
+                    mode: Mode::Project { packages, restore },
+                    files,
+                };
+                let compiled = Job::execute(self, &options.limits, job).await?;
                 let image = BundleImage::from_files(compiled.output).map_err(Error::Application)?;
                 Ok(Built {
                     image,
@@ -166,29 +148,48 @@ impl Runtime {
 
     async fn package_builds(
         &self,
-        entry: Option<CacheSlot>,
         packages: &PackageSet,
-        files: &Files,
+        files: Files,
         options: &ProjectOptions,
-    ) -> Result<Option<Files>, Error> {
-        let Some(entry) = entry.filter(|_| !packages.is_empty()) else {
-            return Ok(None);
-        };
-        let cached = {
-            let entry = entry.clone();
-            blocking(move || entry.read::<()>().map(|(files, ())| files)).await?
-        };
-        if cached.is_some() {
-            return Ok(cached);
+    ) -> Result<(Files, Option<Files>), Error> {
+        if packages.is_empty() || !options.reuse_package_builds {
+            return Ok((files, None));
         }
-        let builds = self.build_packages(packages, files, options).await?;
-        blocking(move || {
-            if let Some(files) = &builds {
-                entry.write(files, &());
-            }
-            builds
+        let location = options.cache.clone();
+        let digest = self.application.digest;
+        let (files, entry, cached) = blocking(move || {
+            let entry = location.applications()?.map(|store| {
+                CacheSlot::new(
+                    store,
+                    &digest,
+                    b"kettlecorn-package-builds-3",
+                    &[],
+                    |hash| {
+                        bundle::hash_files(
+                            hash,
+                            files.iter().filter(|(path, _)| package_build_input(path)),
+                        );
+                    },
+                )
+            });
+            let cached = entry.as_ref().and_then(|entry| entry.read::<()>());
+            Ok::<_, Error>((files, entry, cached))
         })
-        .await
+        .await??;
+        match (entry, cached) {
+            (_, Some((cached, ()))) => Ok((files, Some(cached))),
+            (None, None) => Ok((files, None)),
+            (Some(entry), None) => {
+                let builds = self.build_packages(packages, &files, options).await?;
+                blocking(move || {
+                    if let Some(builds) = &builds {
+                        entry.write(builds, &());
+                    }
+                    (files, builds)
+                })
+                .await
+            }
+        }
     }
 
     /// Compiles the locked packages in a guest that sees only the project files their
@@ -208,63 +209,57 @@ impl Runtime {
         let mode = Mode::Packages {
             packages: packages.clone(),
         };
-        match self
-            .project_job(mode, inputs, &options.limits, Report::compiled)
-            .await
-        {
+        let job = ProjectJob {
+            mode,
+            files: inputs,
+        };
+        match Job::execute(self, &options.limits, job).await {
             Ok(compiled) => Ok(Some(compiled.output)),
-            Err(Error::ApplicationOutputLimit(_)) => Ok(None),
+            Err(Error::Application(error)) if error.is::<bundle::OutputLimit>() => Ok(None),
             Err(Error::Compile { .. } | Error::Execution(_)) => Ok(None),
             Err(error) => Err(error),
         }
     }
+}
 
-    pub(super) async fn project_job<T, R>(
-        &self,
-        mode: Mode,
-        files: Files,
-        limits: &GuestLimits,
-        read: impl FnOnce(&Path, T) -> Result<R, Error> + Send + 'static,
-    ) -> Result<R, Error>
-    where
-        T: serde::de::DeserializeOwned,
-        R: Send + 'static,
-    {
-        Job::execute(
-            self,
-            Kind::PROJECT,
-            limits,
-            Access {
-                tools: &["mix"],
-                ..Access::default()
-            },
-            move |workspace| {
-                bundle::write_files(&workspace.join("src"), &files)?;
-                let (name, packages) = match &mode {
-                    Mode::Requirements => ("requirements", &[][..]),
-                    Mode::Packages { packages } => ("packages", packages.copy_to(workspace)?),
-                    Mode::Project { packages, restore } => {
-                        std::fs::create_dir(workspace.join("restore"))?;
-                        if let Some(files) = restore {
-                            bundle::write_files(&workspace.join("restore"), files)?;
-                        }
-                        ("project", packages.copy_to(workspace)?)
-                    }
-                };
-                let request =
-                    serde_json::to_vec(&serde_json::json!({"packages": packages, "mode": name}))?;
-                Ok(request)
-            },
-            read,
-        )
-        .await
+struct ProjectJob {
+    mode: Mode,
+    files: Files,
+}
+
+impl Operation for ProjectJob {
+    const KIND: Kind = Kind::PROJECT;
+    type Report = Report;
+    type Output = Compiled;
+
+    fn stage(&self, workspace: &Path) -> Result<Vec<u8>> {
+        stage_sources(workspace, &self.files)?;
+        let (mode, packages) = match &self.mode {
+            Mode::Packages { packages } => ("packages", packages.copy_to(workspace)?),
+            Mode::Project { packages, restore } => {
+                std::fs::create_dir(workspace.join("restore"))?;
+                if let Some(files) = restore {
+                    bundle::write_files(&workspace.join("restore"), files)?;
+                }
+                ("project", packages.copy_to(workspace)?)
+            }
+        };
+        Ok(serde_json::to_vec(
+            &serde_json::json!({"packages": packages, "mode": mode}),
+        )?)
+    }
+
+    fn collect(self, workspace: &Path, report: Report) -> Result<Compiled, Error> {
+        report.into_compiled(workspace)
     }
 }
 
+pub(super) fn stage_sources(workspace: &Path, files: &Files) -> Result<()> {
+    bundle::write_files(&workspace.join("src"), files)
+}
+
 /// What `Kettlecorn.ProjectCompiler` does with the project.
-pub(super) enum Mode {
-    /// Write the Hex dependencies of the prod build, for the resolver.
-    Requirements,
+enum Mode {
     /// Compile only the packages.
     Packages { packages: PackageSet },
     /// Compile the project and its packages, starting from earlier package builds.

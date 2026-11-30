@@ -194,7 +194,8 @@ impl BundleBudget {
     }
 
     fn add(&mut self, bytes: &[u8]) -> Result<()> {
-        if self.files == 0 || bytes.len() as u64 > self.bytes {
+        self.require_path()?;
+        if bytes.len() as u64 > self.bytes {
             return Err(OutputLimit("application files exceed the size limit".into()).into());
         }
         self.files -= 1;
@@ -236,6 +237,14 @@ pub(super) fn require_directory(path: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn metadata_if_present(path: &Path) -> Result<Option<fs::Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).with_context(|| format!("read {}", path.display())),
+    }
+}
+
 pub(super) fn read_tree(directory: &Path) -> Result<Files> {
     require_directory(directory)?;
     let mut files = Files::new();
@@ -261,8 +270,7 @@ pub(super) fn read_tree_into(
         "expected a directory or regular file at {}",
         path.display()
     );
-    budget.require_path()?;
-    budget.files -= 1;
+    budget.add(&[])?;
     for entry in fs::read_dir(path)? {
         let entry = entry?;
         let basename = entry
@@ -485,7 +493,6 @@ impl BundleImage {
     }
 }
 
-#[derive(Clone)]
 pub(super) struct Bundles {
     pub applications: Applications,
     config: Vec<Vec<u8>>,
@@ -528,10 +535,6 @@ impl Bundles {
         Ok(bundles)
     }
 
-    pub(super) fn inspection_files(&self) -> Applications {
-        inspection_files(&self.applications)
-    }
-
     /// Hashes the dependency files and ordered configuration terms used in a source build.
     pub(super) fn hash(&self, digest: &mut Sha256) {
         digest.update((self.applications.len() as u64).to_be_bytes());
@@ -558,9 +561,12 @@ impl Bundles {
             );
         }
         let (entry, files) = entry_application(&self.entries);
-        let image = self.with_entry(entry, files)?;
-        check_conflicts(image.conflicts(installed, Policy::Bundle))?;
-        Ok(image)
+        // The generated name can collide with an app in a custom runtime.
+        ensure!(
+            !installed.protects_application(&entry),
+            "protected application {entry}"
+        );
+        self.with_entry(entry, files)
     }
 
     pub(super) fn with_entry(mut self, entry: String, files: Files) -> Result<BundleImage> {

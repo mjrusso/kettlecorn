@@ -22,7 +22,7 @@ defmodule Kettlecorn.ProjectCompiler.SCM do
     package = hex_name(app, opts)
 
     opts
-    |> Keyword.put(:dest, Path.join("/project/deps", Atom.to_string(app)))
+    |> Keyword.put(:dest, Path.join([Kettlecorn.Job.workspace(), "deps", Atom.to_string(app)]))
     |> Keyword.put(:kettlecorn_app, Atom.to_string(app))
     |> Keyword.put(:kettlecorn_package, package)
   end

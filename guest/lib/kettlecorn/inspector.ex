@@ -3,14 +3,12 @@ defmodule Kettlecorn.Inspector do
   # Inspect the stripped BEAMs without loading them. The launcher publishes
   # these same files with the report.
 
-  @workspace "/inspect"
+  @workspace Kettlecorn.Job.workspace()
   @input @workspace <> "/input"
   @output @workspace <> "/output"
   @flagged [:apply, :apply_last, :send, :loop_rec, :wait, :wait_timeout]
 
-  def run, do: Kettlecorn.Job.run(@workspace, &inspect_beams/1)
-
-  defp inspect_beams(%{}) do
+  def inspect_beams(%{}) do
     results =
       for app <- @input |> File.ls!() |> Enum.sort() do
         File.mkdir_p!(Path.join(@output, app))

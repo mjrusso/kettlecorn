@@ -1,13 +1,12 @@
 use super::GuestLimits;
 use super::bundle::{self, Applications, Files};
-use super::job::{Access, Job, Kind};
+use super::job::{Job, Kind, Operation};
 use crate::engine::runtime_applications::module_name;
 use crate::{Error, Runtime};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::sync::Arc;
 
 /// Imports, literal function references, and selected instructions for each module.
 /// The report uses stripped `.beam` files. Names are strings, and source lines
@@ -101,7 +100,7 @@ pub struct Instruction {
 
 /// A `.beam` file the reader refused, and why.
 #[derive(Clone, Debug, Deserialize)]
-pub(super) struct Refused {
+struct Refused {
     pub application: String,
     pub file: String,
     pub message: String,
@@ -111,7 +110,6 @@ pub(super) struct Inspection {
     pub reports: Vec<CallReport>,
     /// The stripped `.beam` files the reports describe, by application.
     pub stripped: Applications,
-    pub refused: Vec<Refused>,
 }
 
 #[derive(Deserialize)]
@@ -126,28 +124,45 @@ pub(super) async fn inspect(
     files: Applications,
     limits: &GuestLimits,
 ) -> Result<Inspection, Error> {
-    let files = Arc::new(files);
-    let staged = files.clone();
-    Job::execute(
-        runtime,
-        Kind::INSPECT,
-        limits,
-        Access::default(),
-        move |workspace| {
-            std::fs::create_dir(workspace.join("input"))?;
-            for (app, files) in staged.iter() {
-                let directory = workspace.join("input").join(app);
-                std::fs::create_dir(&directory)?;
-                bundle::write_files(&directory, files)?;
-            }
-            Ok(b"{}".to_vec())
-        },
-        move |workspace, report| collect(workspace, report, &files).map_err(Error::Application),
-    )
-    .await
+    Job::execute(runtime, limits, InspectJob(files)).await
 }
 
-fn collect(workspace: &Path, report: Report, beams: &Applications) -> Result<Inspection> {
+struct InspectJob(Applications);
+
+impl Operation for InspectJob {
+    const KIND: Kind = Kind::INSPECT;
+    type Report = Report;
+    type Output = Inspection;
+
+    fn stage(&self, workspace: &Path) -> Result<Vec<u8>> {
+        std::fs::create_dir(workspace.join("input"))?;
+        for (app, files) in &self.0 {
+            let directory = workspace.join("input").join(app);
+            std::fs::create_dir(&directory)?;
+            bundle::write_files(&directory, files)?;
+        }
+        Ok(b"{}".to_vec())
+    }
+
+    fn collect(self, workspace: &Path, report: Report) -> Result<Inspection, Error> {
+        let stripped = collect_stripped(workspace, &report, &self.0).map_err(Error::Application)?;
+        if !report.errors.is_empty() {
+            return Err(Error::compile(
+                report.errors.into_iter().map(refused).collect(),
+            ));
+        }
+        Ok(Inspection {
+            reports: report.applications,
+            stripped,
+        })
+    }
+}
+
+fn collect_stripped(
+    workspace: &Path,
+    report: &Report,
+    beams: &Applications,
+) -> Result<Applications> {
     let mut stripped = Applications::new();
     let mut seen = BTreeSet::new();
     let mut remaining = bundle::MAX_BYTES;
@@ -196,9 +211,9 @@ fn collect(workspace: &Path, report: Report, beams: &Applications) -> Result<Ins
                 .count(),
         "reader skipped files"
     );
-    Ok(Inspection {
-        reports: report.applications,
-        stripped,
-        refused: report.errors,
-    })
+    Ok(stripped)
+}
+
+fn refused(refused: Refused) -> super::CompileDiagnostic {
+    super::CompileDiagnostic::error(Some(refused.file), refused.message)
 }

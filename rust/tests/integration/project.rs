@@ -192,6 +192,23 @@ fn project_with_mix(mix: &str) -> ProjectRequest {
     request
 }
 
+fn reusing(cache: &Path) -> ProjectOptions {
+    ProjectOptions {
+        cache: ApplicationCache::Directory(cache.join("cache")),
+        reuse_package_builds: true,
+        ..offline(&fixtures().join("packages"))
+    }
+}
+
+fn with_config(mut request: ProjectRequest, extra: &[u8]) -> ProjectRequest {
+    request
+        .files
+        .get_mut("config/config.exs")
+        .unwrap()
+        .extend_from_slice(extra);
+    request
+}
+
 #[tokio::test]
 async fn reuses_package_builds_when_only_the_project_code_changes() {
     let runtime = crate::support::require_runtime!();
@@ -203,11 +220,7 @@ async fn reuses_package_builds_when_only_the_project_code_changes() {
     for request in [project(), shared] {
         // Let the cache create its directory with private permissions.
         let cache = tempfile::tempdir().unwrap();
-        let options = ProjectOptions {
-            cache: ApplicationCache::Directory(cache.path().join("cache")),
-            reuse_package_builds: true,
-            ..offline(&fixtures().join("packages"))
-        };
+        let options = reusing(cache.path());
         let code = r#"{Greeter.hello("ada"), Greeting.compiled_at()}"#;
         let compile = async |request: ProjectRequest| {
             let outcome = runtime
@@ -239,38 +252,26 @@ async fn reuses_package_builds_when_only_the_project_code_changes() {
 #[tokio::test]
 async fn falls_back_when_the_package_build_report_exceeds_its_budget() {
     let runtime = crate::support::require_runtime!();
-    let mut request = project();
-    request
-        .files
-        .get_mut("config/config.exs")
-        .unwrap()
-        .extend_from_slice(
-            br#"
-        unless File.dir?("/project/restore") do
+    let request = with_config(
+        project(),
+        br#"
+        unless File.dir?("/job/restore") do
           raise String.duplicate("x", 1024 * 1024)
         end
         "#,
-        );
+    );
     let cache = tempfile::tempdir().unwrap();
-    let options = ProjectOptions {
-        cache: ApplicationCache::Directory(cache.path().join("cache")),
-        reuse_package_builds: true,
-        ..offline(&fixtures().join("packages"))
-    };
+    let options = reusing(cache.path());
     runtime.compile_project(request, options).await.unwrap();
 }
 
 #[tokio::test]
 async fn falls_back_when_package_builds_exceed_the_cache_budget() {
     let runtime = crate::support::require_runtime!();
-    let mut request = project();
-    request
-        .files
-        .get_mut("config/config.exs")
-        .unwrap()
-        .extend_from_slice(
-            br#"
-            File.write!("/project/deps/greeting/lib/cache_padding.ex", """
+    let request = with_config(
+        project(),
+        br#"
+            File.write!("/job/deps/greeting/lib/cache_padding.ex", """
             defmodule Greeting.CachePadding do
               dir = Mix.Project.app_path()
               File.mkdir_p!(dir)
@@ -281,13 +282,9 @@ async fn falls_back_when_package_builds_exceed_the_cache_budget() {
             end
             """)
             "#,
-        );
+    );
     let cache = tempfile::tempdir().unwrap();
-    let options = ProjectOptions {
-        cache: ApplicationCache::Directory(cache.path().join("cache")),
-        reuse_package_builds: true,
-        ..offline(&fixtures().join("packages"))
-    };
+    let options = reusing(cache.path());
     runtime.compile_project(request, options).await.unwrap();
 }
 
@@ -295,11 +292,7 @@ async fn falls_back_when_package_builds_exceed_the_cache_budget() {
 async fn keys_compiled_projects_by_whether_package_builds_are_reused() {
     let runtime = crate::support::require_runtime!();
     let cache = tempfile::tempdir().unwrap();
-    let reuse = ProjectOptions {
-        cache: ApplicationCache::Directory(cache.path().join("cache")),
-        reuse_package_builds: true,
-        ..offline(&fixtures().join("packages"))
-    };
+    let reuse = reusing(cache.path());
     // With no time to run a guest, only a cached bundle compiles.
     let cached_only = |options: &ProjectOptions| ProjectOptions {
         limits: cache_hit_limits(&options.limits),

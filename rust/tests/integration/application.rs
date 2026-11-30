@@ -257,7 +257,7 @@ async fn returns_compiler_diagnostics_and_bounds_compile_time_code() {
         "forged",
         r#"
         defmodule Forged do
-          File.write!("/compile/output/forged.app", "{application, forged, [{mod, {evil, []}}]}.")
+          File.write!("/job/output/forged.app", "{application, forged, [{mod, {evil, []}}]}.")
         end
     "#,
     );
@@ -521,7 +521,7 @@ async fn compilation_rejects_unreadable_beams_during_inspection() {
     let crafted = request(
         "crafted",
         r#"defmodule Crafted do
-          File.write!("/compile/output/Elixir.Crafted.Other.beam", "not a beam")
+          File.write!("/job/output/Elixir.Crafted.Other.beam", "not a beam")
         end"#,
     );
     let Err(Error::Compile { diagnostics }) = runtime

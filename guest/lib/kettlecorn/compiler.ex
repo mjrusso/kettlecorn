@@ -3,13 +3,11 @@ defmodule Kettlecorn.Compiler do
 
   alias Kettlecorn.{Diagnostic, Job}
 
-  @workspace "/compile"
+  @workspace Job.workspace()
   @sources @workspace <> "/src"
   @output @workspace <> "/output"
 
-  def run, do: Job.run(@workspace, &build/1)
-
-  defp build(%{"erlang" => erlang, "elixir" => elixir}) do
+  def compile(%{"erlang" => erlang, "elixir" => elixir}) do
     @workspace
     |> Path.join("lib/*/ebin")
     |> Path.wildcard()
@@ -24,16 +22,16 @@ defmodule Kettlecorn.Compiler do
     case compile(erlang, elixir) do
       {:ok, modules, diagnostics} ->
         if Enum.uniq(modules) == modules do
-          Job.compilation(true, diagnostics)
+          Diagnostic.compilation(true, diagnostics)
         else
           duplicate =
             Diagnostic.new(@sources, :error, nil, nil, "multiple sources define the same module")
 
-          Job.compilation(false, [duplicate | diagnostics])
+          Diagnostic.compilation(false, [duplicate | diagnostics])
         end
 
       {:error, diagnostics} ->
-        Job.compilation(false, diagnostics)
+        Diagnostic.compilation(false, diagnostics)
     end
   end
 

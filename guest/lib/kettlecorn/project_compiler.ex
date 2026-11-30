@@ -6,18 +6,25 @@ defmodule Kettlecorn.ProjectCompiler do
   alias Kettlecorn.{Diagnostic, Job}
   alias Kettlecorn.ProjectCompiler.SCM
 
-  @workspace "/project"
+  @workspace Job.workspace()
   @sources @workspace <> "/src"
   @deps @workspace <> "/deps"
   @output @workspace <> "/output"
   @restore @workspace <> "/restore"
 
-  def run, do: Job.run(@workspace, &build/1)
+  def read_requirements(%{}) do
+    SCM.stage([])
+    load_project()
+    %{requirements: requirements()}
+  end
 
-  defp build(%{"packages" => packages, "mode" => mode}) do
+  def compile(%{"packages" => packages, "mode" => mode}) when mode in ["packages", "project"] do
     SCM.stage(packages)
     Enum.each(packages, &unpack/1)
+    report(mode, load_project())
+  end
 
+  defp load_project do
     System.put_env(%{
       "MIX_ENV" => "prod",
       "MIX_OS_CONCURRENCY_LOCK" => "0",
@@ -29,9 +36,7 @@ defmodule Kettlecorn.ProjectCompiler do
     Mix.start()
     Mix.SCM.append(SCM)
     Code.compile_file("mix.exs")
-    config = Mix.Task.run("loadconfig")
-
-    report(mode, config)
+    Mix.Task.run("loadconfig")
   end
 
   defp unpack(%{"app" => app, "checksum" => checksum}) do
@@ -46,8 +51,6 @@ defmodule Kettlecorn.ProjectCompiler do
       :erl_tar.extract({:binary, contents}, [:compressed, cwd: String.to_charlist(destination)])
   end
 
-  defp report("requirements", _config), do: %{requirements: requirements()}
-
   defp report("packages", _config) do
     SCM.validate_locks!()
     Mix.Task.run("deps.loadpaths")
@@ -56,7 +59,7 @@ defmodule Kettlecorn.ProjectCompiler do
     for {app, dir} <- built(Map.keys(Mix.Project.deps_paths())),
         do: copy(dir, Path.join(@output, app))
 
-    Job.compilation(true)
+    Diagnostic.compilation(true)
   end
 
   defp report("project", config) do
@@ -65,11 +68,11 @@ defmodule Kettlecorn.ProjectCompiler do
 
     case Mix.Task.run("compile", ["--no-protocol-consolidation", "--return-errors"]) do
       {:error, diagnostics} ->
-        Job.compilation(false, Enum.map(diagnostics, &Diagnostic.from(@sources, &1)))
+        Diagnostic.compilation(false, Enum.map(diagnostics, &Diagnostic.from(@sources, &1)))
 
       {_status, diagnostics} ->
         write_project(config)
-        Job.compilation(true, Enum.map(diagnostics, &Diagnostic.from(@sources, &1)))
+        Diagnostic.compilation(true, Enum.map(diagnostics, &Diagnostic.from(@sources, &1)))
     end
   end
 

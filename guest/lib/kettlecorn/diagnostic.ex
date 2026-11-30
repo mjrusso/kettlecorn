@@ -1,6 +1,8 @@
 defmodule Kettlecorn.Diagnostic do
   @moduledoc false
 
+  def compilation(ok, diagnostics \\ []), do: %{ok: ok, diagnostics: diagnostics}
+
   def from(root, %{severity: severity, file: file, position: position, message: message}),
     do: new(root, severity, file, position, message)
 

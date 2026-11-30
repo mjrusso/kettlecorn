@@ -1,9 +1,12 @@
+use super::bundle::Files;
+use super::job::{Job, Kind, Operation};
 use super::packages::Requirement;
-use super::project::{Mode, ProjectRequest, check_files};
+use super::project::{ProjectRequest, check_files, stage_sources};
 use super::{ApplicationCache, GuestLimits};
 use crate::{Error, Runtime};
 use anyhow::anyhow;
 use serde::Deserialize;
+use std::path::Path;
 
 /// Limits and package cache used by [`Runtime::lock_project`].
 #[derive(Clone, Debug, Deserialize)]
@@ -46,25 +49,33 @@ impl Runtime {
         let files = request.files;
         check_files(&files).map_err(Error::InvalidRequest)?;
         let lock = files.get("mix.lock").cloned();
-        let requirements = self
-            .project_job(
-                Mode::Requirements,
-                files,
-                &options.limits,
-                |_, report: Requirements| {
-                    if report.requirements.len() > 1024 {
-                        return Err(Error::InvalidRequest(anyhow!("too many dependencies")));
-                    }
-                    report
-                        .requirements
-                        .iter()
-                        .try_for_each(Requirement::validate)
-                        .map_err(Error::InvalidRequest)?;
-                    Ok(report.requirements)
-                },
-            )
-            .await?;
+        let requirements = Job::execute(self, &options.limits, RequirementsJob(files)).await?;
         self.resolve_packages(&options.limits, options.packages, requirements, lock)
             .await
+    }
+}
+
+struct RequirementsJob(Files);
+
+impl Operation for RequirementsJob {
+    const KIND: Kind = Kind::REQUIREMENTS;
+    type Report = Requirements;
+    type Output = Vec<Requirement>;
+
+    fn stage(&self, workspace: &Path) -> anyhow::Result<Vec<u8>> {
+        stage_sources(workspace, &self.0)?;
+        Ok(b"{}".to_vec())
+    }
+
+    fn collect(self, _: &Path, report: Requirements) -> Result<Self::Output, Error> {
+        if report.requirements.len() > 1024 {
+            return Err(Error::InvalidRequest(anyhow!("too many dependencies")));
+        }
+        report
+            .requirements
+            .iter()
+            .try_for_each(Requirement::validate)
+            .map_err(Error::InvalidRequest)?;
+        Ok(report.requirements)
     }
 }

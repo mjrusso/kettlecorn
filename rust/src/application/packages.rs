@@ -1,10 +1,9 @@
 use super::bundle::{self, Files};
-use super::job::{Access, Job, Kind};
+use super::job::{Job, Kind, Operation};
 use super::{ApplicationCache, CompileDiagnostic, GuestLimits, blocking};
-use crate::engine::{ArtifactStore, NetworkAccess, NetworkRules};
+use crate::engine::ArtifactStore;
 use crate::{Error, Runtime};
 use anyhow::{Context, Result, ensure};
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
@@ -88,50 +87,79 @@ impl Staging {
     }
 }
 
-#[derive(Serialize)]
-#[serde(tag = "action", rename_all = "snake_case")]
-enum PackagesAction {
-    Plan {
-        #[serde(skip)]
-        lock: Vec<u8>,
-    },
-    Download {
-        packages: Vec<Package>,
-        max_bytes: u64,
-    },
-    Resolve {
-        requirements: Vec<Requirement>,
-        #[serde(skip)]
-        lock: Option<Vec<u8>>,
-        max_bytes: u64,
-    },
-}
+struct PlanJob(Vec<u8>);
 
-impl PackagesAction {
-    fn access(&self) -> Access {
-        match self {
-            Self::Plan { .. } => Access::default(),
-            Self::Download { .. } => Access {
-                http: NetworkAccess::Only(hex_rules()),
-                ..Access::default()
-            },
-            Self::Resolve { .. } => Access {
-                http: NetworkAccess::Only(hex_rules()),
-                tools: &["hex_core", "hex_solver"],
-            },
-        }
+impl Operation for PlanJob {
+    const KIND: Kind = Kind::PACKAGE_PLAN;
+    type Report = Planned;
+    type Output = Vec<Package>;
+
+    fn stage(&self, workspace: &Path) -> Result<Vec<u8>> {
+        fs::write(workspace.join("mix.lock"), &self.0)?;
+        Ok(b"{}".to_vec())
     }
 
-    fn stage(self, workspace: &Path) -> Result<Vec<u8>> {
-        let lock = match &self {
-            Self::Plan { lock } => Some(lock),
-            Self::Resolve { lock, .. } => lock.as_ref(),
-            Self::Download { .. } => None,
-        };
-        if let Some(lock) = lock {
+    fn collect(self, _: &Path, report: Planned) -> Result<Self::Output, Error> {
+        validate_plan(report.packages)
+    }
+}
+
+struct DownloadJob {
+    missing: Vec<Package>,
+    listed: Vec<Package>,
+    staged: Staging,
+    store: Option<ArtifactStore>,
+}
+
+impl Operation for DownloadJob {
+    const KIND: Kind = Kind::PACKAGE_DOWNLOAD;
+    type Report = Downloaded;
+    type Output = PackageSet;
+
+    fn stage(&self, _: &Path) -> Result<Vec<u8>> {
+        Ok(serde_json::to_vec(&serde_json::json!({
+            "packages": self.missing,
+            "max_bytes": self.staged.remaining,
+        }))?)
+    }
+
+    fn collect(self, workspace: &Path, _: Downloaded) -> Result<PackageSet, Error> {
+        let staged = stage_downloads(
+            self.staged,
+            self.missing,
+            &workspace.join("output"),
+            self.store.as_ref(),
+        )?;
+        Ok(staged.finish(self.listed))
+    }
+}
+
+struct ResolveJob {
+    requirements: Vec<Requirement>,
+    lock: Option<Vec<u8>>,
+    cache: ApplicationCache,
+}
+
+impl Operation for ResolveJob {
+    const KIND: Kind = Kind::PACKAGE_RESOLVE;
+    type Report = Resolved;
+    type Output = Vec<u8>;
+
+    fn stage(&self, workspace: &Path) -> Result<Vec<u8>> {
+        if let Some(lock) = &self.lock {
             fs::write(workspace.join("mix.lock"), lock)?;
         }
-        Ok(serde_json::to_vec(&self)?)
+        Ok(serde_json::to_vec(&serde_json::json!({
+            "requirements": self.requirements,
+            "max_bytes": MAX_TOTAL_TARBALL_BYTES,
+        }))?)
+    }
+
+    fn collect(self, workspace: &Path, report: Resolved) -> Result<Vec<u8>, Error> {
+        if let Some(store) = self.cache.packages()? {
+            cache_resolved(&workspace.join("output"), &store).map_err(Error::Application)?;
+        }
+        Ok(report.lock.into_bytes())
     }
 }
 
@@ -143,17 +171,15 @@ impl Runtime {
         requirements: Vec<Requirement>,
         lock: Option<Vec<u8>>,
     ) -> Result<Vec<u8>, Error> {
-        let action = PackagesAction::Resolve {
-            requirements,
-            lock,
-            max_bytes: MAX_TOTAL_TARBALL_BYTES,
-        };
-        self.packages_job(limits, action, move |workspace, report: Resolved| {
-            if let Some(store) = cache.packages()? {
-                cache_resolved(&workspace.join("output"), &store).map_err(Error::Application)?;
-            }
-            Ok(report.lock.into_bytes())
-        })
+        Job::execute(
+            self,
+            limits,
+            ResolveJob {
+                requirements,
+                lock,
+                cache,
+            },
+        )
         .await
     }
 
@@ -168,13 +194,7 @@ impl Runtime {
         let Some(lock) = files.get("mix.lock").cloned() else {
             return Ok(PackageSet::default());
         };
-        let listed = self
-            .packages_job(
-                limits,
-                PackagesAction::Plan { lock },
-                |_, report: Planned| validate_plan(report.packages),
-            )
-            .await?;
+        let listed = Job::execute(self, limits, PlanJob(lock)).await?;
         if listed.is_empty() {
             return Ok(PackageSet::default());
         }
@@ -196,31 +216,15 @@ impl Runtime {
             )));
         }
 
-        let action = PackagesAction::Download {
-            packages: missing.clone(),
-            max_bytes: staged.remaining,
-        };
-        self.packages_job(limits, action, move |workspace, _report: Downloaded| {
-            let staged =
-                stage_downloads(staged, missing, &workspace.join("output"), store.as_ref())?;
-            Ok(staged.finish(listed))
-        })
-        .await
-    }
-
-    async fn packages_job<T: DeserializeOwned, R: Send + 'static>(
-        &self,
-        limits: &GuestLimits,
-        action: PackagesAction,
-        read: impl FnOnce(&Path, T) -> Result<R, Error> + Send + 'static,
-    ) -> Result<R, Error> {
         Job::execute(
             self,
-            Kind::PACKAGES,
             limits,
-            action.access(),
-            move |workspace| action.stage(workspace),
-            read,
+            DownloadJob {
+                missing,
+                listed,
+                staged,
+                store,
+            },
         )
         .await
     }
@@ -275,12 +279,7 @@ fn stage_available(
                     .filter(|bytes| package.matches(bytes))
             })
         };
-        let cached = || {
-            store?
-                .read(&package.checksum, staged.remaining)
-                .ok()
-                .filter(|bytes| package.matches(bytes))
-        };
+        let cached = || store?.read(&package.checksum, staged.remaining).ok();
         match local().or_else(cached) {
             Some(bytes) => staged.add(&package.filename(), &bytes)?,
             None => missing.push(package.clone()),
@@ -315,26 +314,28 @@ fn stage_downloads(
 }
 
 fn cache_resolved(output: &Path, store: &ArtifactStore) -> Result<()> {
-    match output.symlink_metadata() {
-        Ok(_) => bundle::require_directory(output)?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error.into()),
-    }
+    let Some(metadata) = bundle::metadata_if_present(output)? else {
+        return Ok(());
+    };
+    anyhow::ensure!(
+        metadata.is_dir(),
+        "expected a directory at {}",
+        output.display()
+    );
     let mut remaining = MAX_TOTAL_TARBALL_BYTES;
     for entry in fs::read_dir(output)? {
         let entry = entry?;
         let bytes = bundle::read_regular(&entry.path(), remaining)?;
         remaining -= bytes.len() as u64;
-        let checksum = format!("{:x}", Sha256::digest(&bytes));
-        if entry.file_name() == format!("{checksum}.tar").as_str() {
-            let _ = store.write(&checksum, &bytes);
+        if let Some(checksum) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.strip_suffix(".tar"))
+        {
+            let _ = store.write(checksum, &bytes);
         }
     }
     Ok(())
-}
-
-fn hex_rules() -> NetworkRules {
-    NetworkRules::new(["repo.hex.pm:443".parse().expect("valid rule")]).expect("one rule")
 }
 
 // The project guest evaluates mix.exs. Validate its output before passing it to

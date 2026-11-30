@@ -1,5 +1,7 @@
 use super::bundle::{self, BundleImage, Files, Policy};
-use super::{CallReport, Compilation, CompileDiagnostic, GuestLimits, blocking, inspect};
+use super::{
+    ApplicationCache, CallReport, Compilation, CompileDiagnostic, GuestLimits, blocking, inspect,
+};
 use crate::engine::ArtifactStore;
 use crate::engine::runtime_applications::{Compatibility, RuntimeApplications};
 use crate::{Error, Runtime};
@@ -128,22 +130,40 @@ fn unpack<T: DeserializeOwned>(mut bytes: &[u8]) -> Result<(Files, T)> {
     Ok((files, serde_json::from_slice(metadata)?))
 }
 
+pub(super) struct CompileCache {
+    pub location: ApplicationCache,
+    pub version: &'static [u8],
+    pub policy: Policy,
+    pub calls: bool,
+}
+
 impl Runtime {
     pub(super) async fn compile_cached<T: Send + 'static>(
         &self,
-        calls: bool,
+        config: CompileCache,
         limits: &GuestLimits,
-        policy: Policy,
-        prepare: impl FnOnce(&RuntimeApplications, &[u8; 32]) -> Result<(T, Option<CacheSlot>), Error>
-        + Send
-        + 'static,
+        prepare: impl FnOnce(&RuntimeApplications) -> Result<T, Error> + Send + 'static,
+        hash: impl FnOnce(&T, &mut Sha256) + Send + 'static,
         build: impl AsyncFnOnce(T) -> Result<Built, Error>,
     ) -> Result<Compilation, Error> {
         limits.check()?;
+        let CompileCache {
+            location,
+            version,
+            policy,
+            calls,
+        } = config;
         let runtime = self.clone();
         let (input, cache, cached) = blocking(move || {
             let installed = runtime.runtime_applications()?;
-            let (input, cache) = prepare(installed, &runtime.application.digest)?;
+            let store = location.applications()?;
+            let digest = &runtime.application.digest;
+            let input = prepare(installed)?;
+            let cache = store.map(|store| {
+                CacheSlot::new(store, digest, version, &[u8::from(calls)], |key| {
+                    hash(&input, key);
+                })
+            });
             let cached = cache
                 .as_ref()
                 .and_then(|slot| slot.compiled(installed, policy));
@@ -186,11 +206,6 @@ impl Runtime {
             let inspection =
                 inspect::inspect(self, bundle::inspection_files(image.applications()), limits)
                     .await?;
-            if !inspection.refused.is_empty() {
-                return Err(Error::compile(
-                    inspection.refused.into_iter().map(super::refused).collect(),
-                ));
-            }
             image.replace_beams(inspection.stripped);
             Some(inspection.reports)
         } else {

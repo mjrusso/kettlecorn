@@ -7,13 +7,13 @@ mod packages;
 mod project;
 mod reload;
 
-use self::artifact::{Built, CacheSlot};
+use self::artifact::{Built, CompileCache};
 use self::bundle::{Bundles, Files};
 pub use self::inspect::{
     ApplicationResource, Call, CallReport, Instruction, ModuleCalls, StartModule,
     display_module_name,
 };
-use self::job::{Access, Job, Kind};
+use self::job::{Job, Kind, Operation};
 pub use self::lock::LockOptions;
 pub use self::project::{ProjectOptions, ProjectRequest};
 pub use self::reload::{Purge, ReloadFailure, ReloadOptions, ReloadReason, Reloaded};
@@ -27,7 +27,6 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
 
@@ -308,51 +307,17 @@ impl Runtime {
         request: CompileRequest,
         options: CompileOptions,
     ) -> Result<Compilation, Error> {
-        let calls = options.calls;
         self.compile_cached(
-            calls,
+            CompileCache {
+                location: options.cache,
+                version: b"kettlecorn-application-8",
+                policy: bundle::Policy::Source,
+                calls: options.calls,
+            },
             &options.limits,
-            bundle::Policy::Source,
-            move |installed, digest| {
-                let (input, work) =
-                    CompileWork::plan(request, installed).map_err(Error::InvalidRequest)?;
-                let cache = options.cache.applications()?.map(|store| {
-                    CacheSlot::new(
-                        store,
-                        digest,
-                        b"kettlecorn-application-8",
-                        &[u8::from(calls)],
-                        |hash| {
-                            input.hash(hash);
-                            work.hash(hash);
-                        },
-                    )
-                });
-                Ok(((input, work), cache))
-            },
-            async |(input, work)| {
-                let dependencies = work.dependencies.clone();
-                let compiled = Job::execute(
-                    self,
-                    Kind::COMPILE,
-                    &options.limits,
-                    Access::default(),
-                    move |workspace| {
-                        bundle::write_files(&workspace.join("src"), &input.sources)?;
-                        for (app, files) in &dependencies.applications {
-                            bundle::write_files(&workspace.join("lib").join(app), files)?;
-                        }
-                        Ok(input.request)
-                    },
-                    |workspace, report: Report| {
-                        let compiled = Report::compiled(workspace, report)?;
-                        compiled.validate().map_err(Error::Application)?;
-                        Ok(compiled)
-                    },
-                )
-                .await?;
-                work.build(compiled)
-            },
+            move |installed| SourceJob::plan(request, installed).map_err(Error::InvalidRequest),
+            SourceJob::hash,
+            async |job| Job::execute(self, &options.limits, job).await,
         )
         .await
     }
@@ -371,15 +336,10 @@ impl Runtime {
         let files = blocking(move || {
             let installed = runtime.runtime_applications()?;
             let bundles = Bundles::load(&[bundle], installed).map_err(Error::InvalidRequest)?;
-            Ok::<_, Error>(bundles.inspection_files())
+            Ok::<_, Error>(bundle::inspection_files(&bundles.applications))
         })
         .await??;
         let inspection = inspect::inspect(self, files, &limits).await?;
-        if !inspection.refused.is_empty() {
-            return Err(Error::compile(
-                inspection.refused.into_iter().map(refused).collect(),
-            ));
-        }
         Ok(inspection.reports)
     }
 
@@ -404,23 +364,22 @@ fn compose(runtime: &Runtime, directories: &[PathBuf]) -> Result<ApplicationBund
         .map_err(Error::Application)
 }
 
-struct CompileWork {
+struct SourceJob {
     application: ApplicationSpec,
-    dependencies: Arc<Bundles>,
+    sources: Files,
+    manifest: Vec<u8>,
+    dependencies: Bundles,
 }
 
-impl CompileWork {
-    fn plan(
-        request: CompileRequest,
-        installed: &RuntimeApplications,
-    ) -> Result<(CompileInput, Self)> {
+impl SourceJob {
+    fn plan(request: CompileRequest, installed: &RuntimeApplications) -> Result<Self> {
         let CompileRequest {
             application,
             sources,
             dependencies,
         } = request;
         application.validate()?;
-        let input = compiler_inputs(sources)?;
+        let manifest = compiler_manifest(&sources)?;
         let dependencies = Bundles::load(&dependencies, installed)?;
         ensure!(
             !dependencies.applications.contains_key(&application.name)
@@ -428,34 +387,17 @@ impl CompileWork {
             "application {} already exists in the dependencies or the runtime",
             application.name
         );
-        Ok((
-            input,
-            Self {
-                application,
-                dependencies: Arc::new(dependencies),
-            },
-        ))
-    }
-
-    fn build(self, compiled: Compiled) -> Result<Built, Error> {
-        let modules = compiled.output.keys().filter_map(|name| module_name(name));
-        let resource = bundle::app_resource(&self.application, modules);
-        let name = self.application.name;
-        let files = compiled
-            .output
-            .into_iter()
-            .chain([(format!("{name}.app"), resource)])
-            .map(|(file, bytes)| (format!("ebin/{file}"), bytes))
-            .collect();
-        Ok(Built {
-            image: Arc::unwrap_or_clone(self.dependencies)
-                .with_entry(name, files)
-                .map_err(Error::Application)?,
-            diagnostics: compiled.diagnostics,
+        Ok(Self {
+            application,
+            sources,
+            manifest,
+            dependencies,
         })
     }
 
     fn hash(&self, digest: &mut Sha256) {
+        bundle::hash_files(digest, &self.sources);
+        bundle::hash_bytes(digest, &self.manifest);
         let ApplicationSpec {
             name,
             version,
@@ -471,6 +413,41 @@ impl CompileWork {
         digest.update([u8::from(start_module.is_some())]);
         bundle::hash_bytes(digest, start_module.as_deref().unwrap_or("").as_bytes());
         self.dependencies.hash(digest);
+    }
+}
+
+impl Operation for SourceJob {
+    const KIND: Kind = Kind::COMPILE;
+    type Report = Report;
+    type Output = Built;
+
+    fn stage(&self, workspace: &Path) -> anyhow::Result<Vec<u8>> {
+        bundle::write_files(&workspace.join("src"), &self.sources)?;
+        for (app, files) in &self.dependencies.applications {
+            bundle::write_files(&workspace.join("lib").join(app), files)?;
+        }
+        Ok(self.manifest.clone())
+    }
+
+    fn collect(self, workspace: &Path, report: Report) -> Result<Built, Error> {
+        let compiled = report.into_compiled(workspace)?;
+        compiled.validate().map_err(Error::Application)?;
+        let modules = compiled.output.keys().filter_map(|name| module_name(name));
+        let resource = bundle::app_resource(&self.application, modules);
+        let name = self.application.name;
+        let files = compiled
+            .output
+            .into_iter()
+            .chain([(format!("{name}.app"), resource)])
+            .map(|(file, bytes)| (format!("ebin/{file}"), bytes))
+            .collect();
+        Ok(Built {
+            image: self
+                .dependencies
+                .with_entry(name, files)
+                .map_err(Error::Application)?,
+            diagnostics: compiled.diagnostics,
+        })
     }
 }
 
@@ -494,20 +471,8 @@ impl ApplicationSpec {
     }
 }
 
-struct CompileInput {
-    sources: Files,
-    request: Vec<u8>,
-}
-
-impl CompileInput {
-    fn hash(&self, digest: &mut Sha256) {
-        bundle::hash_files(digest, &self.sources);
-        bundle::hash_bytes(digest, &self.request);
-    }
-}
-
-fn compiler_inputs(sources: Files) -> Result<CompileInput> {
-    bundle::bounded(&sources)?;
+fn compiler_manifest(sources: &Files) -> Result<Vec<u8>> {
+    bundle::bounded(sources)?;
     let mut erlang = Vec::new();
     let mut elixir = Vec::new();
     for path in sources.keys() {
@@ -523,14 +488,10 @@ fn compiler_inputs(sources: Files) -> Result<CompileInput> {
         !erlang.is_empty() || !elixir.is_empty(),
         "provide at least one .ex or .erl source"
     );
-    let manifest = serde_json::to_vec(&serde_json::json!({
+    Ok(serde_json::to_vec(&serde_json::json!({
         "erlang": erlang,
         "elixir": elixir,
-    }))?;
-    Ok(CompileInput {
-        sources,
-        request: manifest,
-    })
+    }))?)
 }
 
 #[derive(Deserialize)]
@@ -540,13 +501,13 @@ struct Report {
 }
 
 impl Report {
-    fn compiled(workspace: &Path, report: Self) -> Result<Compiled, Error> {
-        if !report.ok {
-            return Err(Error::compile(report.diagnostics));
+    fn into_compiled(self, workspace: &Path) -> Result<Compiled, Error> {
+        if !self.ok {
+            return Err(Error::compile(self.diagnostics));
         }
         Ok(Compiled {
             output: bundle::read_tree(&workspace.join("output")).map_err(Error::Application)?,
-            diagnostics: report.diagnostics,
+            diagnostics: self.diagnostics,
         })
     }
 }
@@ -579,8 +540,4 @@ async fn blocking<T: Send + 'static>(
     tokio::task::spawn_blocking(work)
         .await
         .map_err(|error| Error::Application(error.into()))
-}
-
-fn refused(refused: inspect::Refused) -> CompileDiagnostic {
-    CompileDiagnostic::error(Some(refused.file), refused.message)
 }

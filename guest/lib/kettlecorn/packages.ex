@@ -6,36 +6,31 @@ defmodule Kettlecorn.Packages do
 
   alias Kettlecorn.Packages.{Lock, Registry}
 
-  @workspace "/packages"
+  @workspace Kettlecorn.Job.workspace()
   @output @workspace <> "/output"
   @repository "https://repo.hex.pm/tarballs/"
 
-  def run, do: Kettlecorn.Job.run(@workspace, &execute/1)
+  def plan(%{}), do: %{packages: Lock.packages(File.read!(Path.join(@workspace, "mix.lock")))}
 
-  defp execute(%{"action" => "plan"}),
-    do: %{packages: Lock.packages(File.read!(Path.join(@workspace, "mix.lock")))}
+  def download(%{"packages" => packages, "max_bytes" => max_bytes}) do
+    _remaining =
+      Enum.reduce(packages, max_bytes, fn %{
+                                            "name" => name,
+                                            "version" => version,
+                                            "checksum" => checksum
+                                          },
+                                          remaining ->
+        {_path, remaining} = download_tarball(name, version, checksum, remaining)
+        remaining
+      end)
 
-  defp execute(%{"action" => "download", "packages" => packages, "max_bytes" => max_bytes}),
-    do: download(packages, max_bytes)
-
-  defp execute(%{
-         "action" => "resolve",
-         "requirements" => requirements,
-         "max_bytes" => max_bytes
-       }),
-       do: resolve(requirements, max_bytes)
-
-  defp download([], _remaining), do: %{}
-
-  defp download(
-         [%{"name" => name, "version" => version, "checksum" => checksum} | rest],
-         remaining
-       ) do
-    {_path, remaining} = download(name, version, checksum, remaining)
-    download(rest, remaining)
+    %{}
   end
 
-  defp download(name, version, checksum, remaining) do
+  def resolve(%{"requirements" => requirements, "max_bytes" => max_bytes}),
+    do: resolve_lock(requirements, max_bytes)
+
+  defp download_tarball(name, version, checksum, remaining) do
     url = @repository <> URI.encode("#{name}-#{version}.tar")
     File.mkdir_p!(@output)
     path = Path.join(@output, checksum <> ".tar")
@@ -85,7 +80,7 @@ defmodule Kettlecorn.Packages do
   # Solves the requirements with Hex's solver over the registry and writes the
   # lock in Mix's format. Keeps the versions an existing lock pins, except those
   # Hex's converger would unlock. Downloads each package to read its build tools.
-  defp resolve(requirements, max_bytes) do
+  defp resolve_lock(requirements, max_bytes) do
     lock = Path.join(@workspace, "mix.lock")
     locked = if File.regular?(lock), do: Lock.packages(File.read!(lock)), else: []
 
@@ -170,7 +165,7 @@ defmodule Kettlecorn.Packages do
 
   defp entry(package, version, release, remaining) do
     checksum = hex(release.outer_checksum)
-    {path, remaining} = download(package, version, checksum, remaining)
+    {path, remaining} = download_tarball(package, version, checksum, remaining)
     {:ok, %{metadata: metadata}} = :hex_tarball.unpack(File.read!(path), :memory)
     managers = for tool <- Map.get(metadata, "build_tools", []), do: String.to_atom(tool)
 
