@@ -358,12 +358,8 @@ async fn execute(args: Args, usage: Arc<Usage>) -> Result<ExecutionOutcome> {
         if cancel.is_cancelled() {
             return Ok(ExecutionOutcome::Cancelled);
         }
-        let (prepared, options) = tokio::task::spawn_blocking(move || {
-            let prepared = runtime.prepare(&options)?;
-            Ok::<_, anyhow::Error>((prepared, options))
-        })
-        .await??;
-        Ok(prepared.run(options, streams, cancel.clone()).await)
+        let prepared = tokio::task::spawn_blocking(move || runtime.prepare(options)).await??;
+        Ok(prepared.run(streams, cancel.clone()).await)
     };
     let deadline = async {
         match deadline {

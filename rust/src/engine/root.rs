@@ -100,7 +100,7 @@ impl WritableDirs {
         Ok(Self(directories))
     }
 
-    pub(super) fn check(&self, root: &Path) -> Result<()> {
+    fn check(&self, root: &Path) -> Result<()> {
         for (relative, guest) in &self.0 {
             check_scratch(root, relative).with_context(|| format!("writable directory {guest}"))?;
         }

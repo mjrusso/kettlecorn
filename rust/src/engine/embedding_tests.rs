@@ -87,7 +87,7 @@ async fn framed_exchange_and_cancellation() {
     }
     let runtime = Runtime::load(source.path()).unwrap();
     echo_options(&mut options);
-    let prepared = runtime.prepare(&options).unwrap();
+    let prepared = runtime.prepare(options).unwrap();
     std::fs::remove_file(source.path().join("beam.wasm")).unwrap();
     std::fs::remove_file(source.path().join("beam-http.wasm")).unwrap();
     let (streams, mut peer) = Streams::memory(NonZeroUsize::new(4096).unwrap());
@@ -98,7 +98,7 @@ async fn framed_exchange_and_cancellation() {
         cancel.cancel();
     };
     let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(300), async {
-        tokio::join!(prepared.run(options, streams, cancel.clone()), host)
+        tokio::join!(prepared.run(streams, cancel.clone()), host)
     })
     .await
     .unwrap();
@@ -114,8 +114,8 @@ async fn cancelling_busy_guest_leaves_another_guest_running() {
     busy_options.mode = Mode::Cli { iex: false, args: vec!["-e".into(),
         "Kettlecorn.Host.send(:echo_ready); Process.flag(:priority, :max); Stream.repeatedly(fn -> 1 end) |> Stream.run()".into()] };
     echo_options(&mut other_options);
-    let prepared = runtime.prepare(&busy_options).unwrap();
-    let other_prepared = runtime.prepare(&other_options).unwrap();
+    let prepared = runtime.prepare(busy_options).unwrap();
+    let other_prepared = runtime.prepare(other_options).unwrap();
     let (busy_streams, mut busy_peer) = Streams::memory(NonZeroUsize::new(4096).unwrap());
     let (other_streams, mut other_peer) = Streams::memory(NonZeroUsize::new(4096).unwrap());
     let busy_cancel = Cancellation::default();
@@ -129,8 +129,8 @@ async fn cancelling_busy_guest_leaves_another_guest_running() {
     };
     let (busy, other, ()) = tokio::time::timeout(std::time::Duration::from_secs(300), async {
         tokio::join!(
-            prepared.run(busy_options, busy_streams, busy_cancel.clone()),
-            other_prepared.run(other_options, other_streams, other_cancel.clone()),
+            prepared.run(busy_streams, busy_cancel.clone()),
+            other_prepared.run(other_streams, other_cancel.clone()),
             host
         )
     })
@@ -153,7 +153,7 @@ async fn unframed_eof_is_guest_input() {
             "IO.write(\"done:\" <> IO.read(:stdio, :eof))".into(),
         ],
     };
-    let prepared = runtime.prepare(&options).unwrap();
+    let prepared = runtime.prepare(options).unwrap();
     let (streams, mut peer) = Streams::memory(NonZeroUsize::new(4096).unwrap());
     let host = async {
         peer.write_all(b"hello").await.unwrap();
@@ -163,10 +163,7 @@ async fn unframed_eof_is_guest_input() {
         assert_eq!(output, b"done:hello");
     };
     let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(300), async {
-        tokio::join!(
-            prepared.run(options, streams, Cancellation::default()),
-            host
-        )
+        tokio::join!(prepared.run(streams, Cancellation::default()), host)
     })
     .await
     .unwrap();
@@ -183,7 +180,6 @@ async fn reports_guest_exit_fuel_and_lifetime_outcomes() {
     };
     options.framed = false;
     options.max_fuel = Some(100_000_000_000);
-    let prepared = runtime.prepare(&options).unwrap();
     for case in 0..3 {
         let mut options = options.clone();
         options.mode = Mode::Cli {
@@ -202,16 +198,14 @@ async fn reports_guest_exit_fuel_and_lifetime_outcomes() {
         } else if case == 2 {
             options.max_lifetime = Some(std::time::Duration::from_secs(1));
         }
+        let prepared = runtime.prepare(options).unwrap();
         let (streams, mut peer) = Streams::memory(NonZeroUsize::new(4096).unwrap());
         let host = async {
             peer.shutdown().await.unwrap();
             peer.read_to_end(&mut Vec::new()).await.unwrap();
         };
         let (outcome, ()) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
-            tokio::join!(
-                prepared.run(options, streams, Cancellation::default()),
-                host
-            )
+            tokio::join!(prepared.run(streams, Cancellation::default()), host)
         })
         .await
         .unwrap();
@@ -261,7 +255,7 @@ async fn guest_boot_rejects_incompatible_copied_bundles() {
             serde_json::to_vec(&metadata).unwrap(),
         )
         .unwrap();
-        let prepared = runtime.prepare(&options).unwrap();
+        let prepared = runtime.prepare(options).unwrap();
         let (streams, mut peer) = Streams::memory(NonZeroUsize::new(4096).unwrap());
         let host = async {
             let mut output = Vec::new();
@@ -269,10 +263,7 @@ async fn guest_boot_rejects_incompatible_copied_bundles() {
             output
         };
         let (outcome, output) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
-            tokio::join!(
-                prepared.run(options, streams, Cancellation::default()),
-                host
-            )
+            tokio::join!(prepared.run(streams, Cancellation::default()), host)
         })
         .await
         .unwrap();

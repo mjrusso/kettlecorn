@@ -277,8 +277,7 @@ impl Runtime {
         })
         .await
         .context("join runtime preparation")
-        .flatten()
-        .map_err(Error::Preparation)
+        .map_err(Error::Preparation)?
     }
 
     /// Starts a VM with a fresh private root and waits for its applications to boot.
@@ -326,7 +325,7 @@ impl Runtime {
         let usage = Arc::<Usage>::default();
         let metered = options.max_fuel.is_some();
         let guest_usage = usage.clone();
-        let (root, guest, prepared) = tokio::task::spawn_blocking(move || {
+        let (root, prepared) = tokio::task::spawn_blocking(move || {
             let (root, directory) = (|| {
                 let root = tempfile::tempdir().context("create private VM directory")?;
                 let directory = root.path().join("root");
@@ -356,8 +355,8 @@ impl Runtime {
                 preload: options.preload,
                 ..GuestOptions::new(directory)
             };
-            let prepared = runtime.prepare(&guest)?;
-            Ok::<_, Error>((root, guest, prepared))
+            let prepared = runtime.prepare(guest)?;
+            Ok::<_, Error>((root, prepared))
         })
         .await
         .map_err(|error| Error::Boot(error.into()))??;
@@ -402,7 +401,7 @@ impl Runtime {
                 let result = tokio::select! {
                     biased;
                     _ = stop.cancelled() => Ok(()),
-                    outcome = prepared.run(guest, streams, stop.clone()) => {
+                    outcome = prepared.run(streams, stop.clone()) => {
                         // The guest's last frames and stderr can still be buffered.
                         let _ = exit.send(());
                         // A frame the transport has read is kept even if stderr is still draining.

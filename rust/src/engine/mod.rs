@@ -35,7 +35,7 @@ pub(crate) use usage::Usage;
 
 use anyhow::Result;
 use epoch::EpochClock;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 use usage::{Limits, Metered};
@@ -63,27 +63,25 @@ pub(crate) enum ExecutionOutcome {
 
 struct EngineState {
     engine: Engine,
-    fuel: bool,
     clock: EpochClock,
 }
 
-pub(crate) struct Compiled {
+pub(crate) struct PreparedComponent {
     engine: Arc<EngineState>,
     component: Component,
-    http: bool,
 }
 
 #[derive(Default)]
 pub(crate) struct Preparation {
     engines: [Option<Arc<EngineState>>; 2],
-    components: [Option<Arc<Compiled>>; 4],
+    components: [Option<Arc<PreparedComponent>>; 4],
 }
 
 #[derive(Clone)]
 pub(crate) struct PreparedRuntime {
     runtime: Runtime,
-    compiled: Arc<Compiled>,
-    preopens: Vec<(PathBuf, String, wasmtime_wasi::FsPerms)>,
+    compiled: Arc<PreparedComponent>,
+    options: GuestOptions,
 }
 
 struct State {
@@ -132,26 +130,24 @@ fn engine(fuel: bool) -> Result<Engine> {
 }
 
 impl Runtime {
-    pub(crate) fn prepare(&self, options: &GuestOptions) -> Result<PreparedRuntime, crate::Error> {
-        self.validate(options)
+    pub(crate) fn prepare(&self, options: GuestOptions) -> Result<PreparedRuntime, crate::Error> {
+        self.validate(&options)
             .map_err(crate::Error::InvalidOptions)?;
         if let Filesystem::ReadOnly { writable_dirs } = &options.filesystem {
             writable_dirs
                 .stage(&options.root)
                 .map_err(crate::Error::InvalidOptions)?;
         }
-        let compiled = self
-            .prepare_variant(
-                options.http.granted(),
-                options.max_fuel.is_some(),
-                &options.cache,
-                Some(&options.root),
-            )
-            .map_err(crate::Error::Preparation)?;
+        let compiled = self.prepare_variant(
+            options.http.granted(),
+            options.max_fuel.is_some(),
+            &options.cache,
+            Some(&options.root),
+        )?;
         Ok(PreparedRuntime {
             runtime: self.clone(),
             compiled,
-            preopens: options.filesystem.preopens(&options.root),
+            options,
         })
     }
 
@@ -161,67 +157,52 @@ impl Runtime {
         fuel: bool,
         cache: &CacheLocation,
         guest_root: Option<&Path>,
-    ) -> Result<Arc<Compiled>> {
+    ) -> Result<Arc<PreparedComponent>, crate::Error> {
         #[cfg(not(feature = "http"))]
         if http {
-            anyhow::bail!("this launcher was built without HTTP support");
+            return Err(crate::Error::Preparation(anyhow::anyhow!(
+                "this launcher was built without HTTP support"
+            )));
         }
         let index = usize::from(http) * 2 + usize::from(fuel);
-        let mut preparation = self
-            .preparation
-            .lock()
-            .map_err(|_| anyhow::anyhow!("runtime preparation panicked"))?;
+        let mut preparation = self.preparation.lock().map_err(|_| {
+            crate::Error::Preparation(anyhow::anyhow!("runtime preparation panicked"))
+        })?;
         if preparation.components[index].is_none() {
             let engine_index = usize::from(fuel);
             if preparation.engines[engine_index].is_none() {
-                let engine = engine(fuel)?;
+                let engine = engine(fuel).map_err(crate::Error::Preparation)?;
                 let clock = EpochClock::start(engine.clone());
-                preparation.engines[engine_index] = Some(Arc::new(EngineState {
-                    engine,
-                    fuel,
-                    clock,
-                }));
+                preparation.engines[engine_index] = Some(Arc::new(EngineState { engine, clock }));
             }
             let engine = preparation.engines[engine_index].as_ref().unwrap().clone();
             let component = cache.compile(&engine.engine, &self.component(http), guest_root)?;
-            preparation.components[index] = Some(Arc::new(Compiled {
-                engine,
-                component,
-                http,
-            }));
+            preparation.components[index] = Some(Arc::new(PreparedComponent { engine, component }));
         }
         Ok(preparation.components[index].as_ref().unwrap().clone())
     }
 }
 
 impl PreparedRuntime {
-    /// Returns a failed outcome if HTTP or fuel enablement differs from preparation.
-    /// Uses the filesystem mounts staged during preparation.
     pub(crate) async fn run(
-        &self,
-        options: GuestOptions,
+        self,
         streams: streams::Streams,
         cancel: Cancellation,
     ) -> ExecutionOutcome {
-        self.execute(options, streams, cancel)
+        self.execute(streams, cancel)
             .await
             .unwrap_or_else(|error| ExecutionOutcome::Failed { error })
     }
 
     async fn execute(
         &self,
-        options: GuestOptions,
         streams: streams::Streams,
         cancel: Cancellation,
     ) -> Result<ExecutionOutcome> {
         if cancel.is_cancelled() {
             return Ok(ExecutionOutcome::Cancelled);
         }
-        anyhow::ensure!(
-            options.http.granted() == self.compiled.http
-                && options.max_fuel.is_some() == self.compiled.engine.fuel,
-            "HTTP/fuel configuration differs from the prepared runtime"
-        );
+        let options = &self.options;
         let deadline = options
             .max_lifetime
             .map(|duration| {
@@ -259,11 +240,11 @@ impl PreparedRuntime {
             .stdin(streams.stdin)
             .stdout(streams.stdout)
             .stderr(streams.stderr)
-            .envs(&self.runtime.environment(&options))
-            .args(&self.runtime.arguments(&options))
+            .envs(&self.runtime.environment(options))
+            .args(&self.runtime.arguments(options))
             .allow_blocking_current_thread(options.blocking_filesystem);
-        for (host, guest, permissions) in &self.preopens {
-            builder.preopened_dir(host, guest, *permissions)?;
+        for (host, guest, permissions) in options.filesystem.preopens(&options.root) {
+            builder.preopened_dir(host, guest, permissions)?;
         }
         if options.network.granted() {
             builder
@@ -498,7 +479,7 @@ mod tests {
     #[test]
     fn already_cancelled_execution_does_not_compile() {
         let (base, runtime, options) = fixture();
-        let prepared = runtime.prepare(&options).unwrap();
+        let prepared = runtime.prepare(options).unwrap();
         fs::remove_dir_all(base.path().join("cache")).unwrap();
         let cancel = Cancellation::default();
         cancel.cancel();
@@ -510,7 +491,7 @@ mod tests {
             let (streams, _peer) =
                 streams::Streams::memory(std::num::NonZeroUsize::new(64).unwrap());
             assert!(matches!(
-                executor.block_on(prepared.run(options.clone(), streams, cancel.clone())),
+                executor.block_on(prepared.clone().run(streams, cancel.clone())),
                 ExecutionOutcome::Cancelled
             ));
         }
@@ -575,7 +556,7 @@ mod tests {
             fs::remove_file(base.path().join("runtime").join(module)).unwrap();
         }
         for variant in variants {
-            assert!(runtime.clone().prepare(&variant).is_ok());
+            assert!(runtime.clone().prepare(variant).is_ok());
         }
         assert!(!base.path().join("cache").exists());
     }

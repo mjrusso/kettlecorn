@@ -63,7 +63,7 @@ impl Kind {
 pub(super) struct Job {
     kind: Kind,
     root: TempDir,
-    guest: GuestOptions,
+    usage: std::sync::Arc<crate::engine::Usage>,
     prepared: PreparedRuntime,
 }
 
@@ -160,11 +160,12 @@ impl Job {
             Ok(fs::write(directory.join("request.json"), request)?)
         })()
         .map_err(Error::Preparation)?;
-        let prepared = runtime.prepare(&guest)?;
+        let usage = guest.usage.clone();
+        let prepared = runtime.prepare(guest)?;
         Ok(Self {
             kind,
             root,
-            guest,
+            usage,
             prepared,
         })
     }
@@ -174,11 +175,12 @@ impl Job {
         let name = self.kind.name;
         match self
             .prepared
-            .run(self.guest.clone(), streams, Cancellation::new())
+            .clone()
+            .run(streams, Cancellation::new())
             .await
         {
             ExecutionOutcome::Exited { code: 0 } => Ok(()),
-            ExecutionOutcome::Exited { code } if self.guest.usage.memory_growth_denied() => {
+            ExecutionOutcome::Exited { code } if self.usage.memory_growth_denied() => {
                 bail!("{name} VM exited with status {code}. Linear memory growth was denied.")
             }
             ExecutionOutcome::Timeout => bail!("{name} VM exceeded its lifetime"),
