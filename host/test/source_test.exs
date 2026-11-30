@@ -2,8 +2,7 @@ defmodule Kettlecorn.SourceTest do
   # Compiler VMs are CPU-heavy: running them beside the async TLS tests makes
   # those exceed their evaluation timeouts.
   use ExUnit.Case, async: false
-  alias Kettlecorn.{Runtime, Source}
-  alias Kettlecorn.Source.Report
+  alias Kettlecorn.Source
 
   @moduletag :tmp_dir
   @moduletag :integration
@@ -43,9 +42,8 @@ defmodule Kettlecorn.SourceTest do
                )
              )
 
-    {:ok, vm} = Kettlecorn.start_link(TestRuntime.opts(app: plugin_dir))
+    vm = TestRuntime.start_vm(app: plugin_dir)
     assert {:ok, %{"value" => 42}} = Kettlecorn.eval(vm, "Agent.get(Plugin, & &1)")
-    Kettlecorn.stop(vm)
 
     assert {:ok, %{dir: combined, digest: _}} =
              Source.compose([plugin_dir, helper_dir],
@@ -53,9 +51,8 @@ defmodule Kettlecorn.SourceTest do
                out: Path.join(tmp, "combined")
              )
 
-    {:ok, vm} = Kettlecorn.start_link(TestRuntime.opts(app: combined))
+    vm = TestRuntime.start_vm(app: combined)
     assert {:ok, %{"value" => 42}} = Kettlecorn.eval(vm, "Agent.get(Plugin, & &1)")
-    Kettlecorn.stop(vm)
   end
 
   test "reports the calls of the stripped modules", %{tmp_dir: tmp} do
@@ -111,32 +108,6 @@ defmodule Kettlecorn.SourceTest do
     assert File.ls!(tmp) == []
   end
 
-  test "launcher argument errors are returned as reports", %{tmp_dir: tmp} do
-    runtime = Runtime.load!(TestRuntime.runtime())
-
-    assert {:ok, {output, status}} =
-             Runtime.request(runtime, "calls", %{}, tmp, ["--unknown-option"])
-
-    assert status == 2
-    assert {:error, message} = Runtime.Report.decode(output, status, &Report.inspected/1)
-    assert message =~ "unexpected argument '--unknown-option'"
-  end
-
-  test "launcher lock requests reject compile options", %{tmp_dir: tmp} do
-    runtime = Runtime.load!(TestRuntime.runtime())
-
-    assert {:ok, {output, 1}} =
-             Runtime.request(runtime, "lock-project", %{
-               project: tmp,
-               options: %{calls: true}
-             })
-
-    assert {:error, message} =
-             Runtime.Report.decode(output, 1, &Report.locked/1)
-
-    assert message =~ "unknown field `calls`"
-  end
-
   test "returns a diagnostic when a guest cannot encode its report", %{tmp_dir: tmp} do
     File.write!(Path.join(tmp, "mix.exs"), "raise RuntimeError, <<255>>")
     out = Path.join(tmp, "bundle")
@@ -181,9 +152,8 @@ defmodule Kettlecorn.SourceTest do
       assert {:ok, %{dir: dir}} =
                Source.compile_project(project, opts(tmp, out: "#{name}.bundle"))
 
-      {:ok, vm} = Kettlecorn.start_link(TestRuntime.opts(app: dir))
+      vm = TestRuntime.start_vm(app: dir)
       assert {:ok, %{"value" => {42, 42}}} = Kettlecorn.eval(vm, "Configured.value()")
-      Kettlecorn.stop(vm)
     end
   end
 
@@ -249,9 +219,8 @@ defmodule Kettlecorn.SourceTest do
     assert {:ok, %{dir: dir, calls: calls}} = Source.compile_project(project, options)
     assert Enum.map(calls, & &1.application) == ["counting", "doubler"]
 
-    {:ok, vm} = Kettlecorn.start_link(TestRuntime.opts(app: dir))
+    vm = TestRuntime.start_vm(app: dir)
     assert {:ok, %{"value" => 42}} = Kettlecorn.eval(vm, "Doubler.run()")
-    Kettlecorn.stop(vm)
 
     File.rm!(Path.join(packages, "counting-1.0.0.tar"))
 

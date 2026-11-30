@@ -1,6 +1,8 @@
 defmodule Kettlecorn.ReductionsTest do
   use ExUnit.Case, async: true
 
+  import TestRuntime, only: [start_vm: 0]
+
   @moduletag :integration
   @moduletag timeout: 300_000
 
@@ -129,12 +131,6 @@ defmodule Kettlecorn.ReductionsTest do
 
     assert {:error, %{"kind" => "reductions"}} =
              Kettlecorn.eval(vm, code, max_reductions: 1_000_000, timeout: 60_000)
-  end
-
-  defp start_vm do
-    {:ok, vm} = Kettlecorn.start_link(TestRuntime.opts())
-    on_exit(fn -> Kettlecorn.stop(vm) end)
-    vm
   end
 
   defp serve(vm, task, delay, ticks) do

@@ -12,6 +12,17 @@ defmodule TestRuntime do
     Keyword.merge([runtime: runtime(), instances_dir: instances], extra)
   end
 
+  def start_vm(extra \\ [], start \\ &Kettlecorn.start_link/1) do
+    {:ok, vm} = start.(opts(extra))
+    ExUnit.Callbacks.on_exit(fn -> Kettlecorn.stop(vm) end)
+    vm
+  end
+
+  def value(vm, code, opts \\ []) do
+    {:ok, %{"value" => value}} = Kettlecorn.eval(vm, code, opts)
+    value
+  end
+
   def fixture(dir, overrides \\ %{}) do
     File.mkdir_p!(Path.join(dir, "bin"))
 

@@ -4,11 +4,7 @@ defmodule Kettlecorn.EventsTest do
   @moduletag :integration
   @moduletag timeout: 120_000
 
-  defp start_vm(opts) do
-    {:ok, vm} = Kettlecorn.start(TestRuntime.opts([owner: self()] ++ opts))
-    on_exit(fn -> Kettlecorn.stop(vm) end)
-    vm
-  end
+  defp start_vm(opts), do: TestRuntime.start_vm([owner: self()] ++ opts, &Kettlecorn.start/1)
 
   test "event count overflow stops the guest without delivering the excess" do
     vm = start_vm(max_pending_events: 2)

@@ -102,9 +102,5 @@ defmodule Kettlecorn.ResourceLimitsTest do
     assert {:ok, %{"value" => 2}} = Kettlecorn.eval(vm, "1 + 1")
   end
 
-  defp start_vm do
-    {:ok, vm} = Kettlecorn.start(TestRuntime.opts())
-    on_exit(fn -> Kettlecorn.stop(vm) end)
-    vm
-  end
+  defp start_vm, do: TestRuntime.start_vm([], &Kettlecorn.start/1)
 end

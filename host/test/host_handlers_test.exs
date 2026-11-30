@@ -1,5 +1,7 @@
 defmodule Kettlecorn.HostHandlersTest do
   use ExUnit.Case, async: true
+
+  import TestRuntime, only: [start_vm: 1]
   import ExUnit.CaptureLog
 
   @moduletag :integration
@@ -53,16 +55,7 @@ defmodule Kettlecorn.HostHandlersTest do
     end
   end
 
-  defp start_vm(opts) do
-    {:ok, vm} = Kettlecorn.start_link(TestRuntime.opts(opts))
-    on_exit(fn -> Kettlecorn.stop(vm) end)
-    vm
-  end
-
-  defp value(vm, code) do
-    assert {:ok, %{"value" => value}} = Kettlecorn.eval(vm, code, timeout: 30_000)
-    value
-  end
+  defp value(vm, code), do: TestRuntime.value(vm, code, timeout: 30_000)
 
   # Reports its pid to the test, then answers once the test sends :go.
   defp waiting(test) do

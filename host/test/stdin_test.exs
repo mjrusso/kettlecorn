@@ -4,11 +4,7 @@ defmodule Kettlecorn.StdinTest do
   @moduletag :integration
   @moduletag timeout: 120_000
 
-  defp start_vm do
-    {:ok, vm} = Kettlecorn.start_link(TestRuntime.opts(owner: self()))
-    on_exit(fn -> Kettlecorn.stop(vm) end)
-    vm
-  end
+  defp start_vm, do: TestRuntime.start_vm(owner: self())
 
   test "a replacement TTY reader receives input left pending by an exited reader" do
     vm = start_vm()

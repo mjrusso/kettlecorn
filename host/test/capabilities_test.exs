@@ -3,14 +3,10 @@ defmodule Kettlecorn.CapabilitiesTest do
   # (this test process), on 127.0.0.1.
   use ExUnit.Case, async: true
 
+  import TestRuntime, only: [start_vm: 0, start_vm: 1]
+
   @moduletag :integration
   @moduletag timeout: 120_000
-
-  defp start_vm(opts \\ []) do
-    {:ok, vm} = Kettlecorn.start_link(TestRuntime.opts(opts))
-    on_exit(fn -> Kettlecorn.stop(vm) end)
-    vm
-  end
 
   describe "crypto" do
     test "hashes, secure random bytes, AEAD and signatures" do

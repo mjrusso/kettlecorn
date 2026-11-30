@@ -1,17 +1,13 @@
 defmodule Kettlecorn.AppsTest do
   use ExUnit.Case, async: true
 
+  import TestRuntime, only: [start_vm: 1]
+
   @moduletag :integration
   @moduletag :examples
   @moduletag timeout: 120_000
 
   defp example(name), do: Path.join(System.fetch_env!("KETTLECORN_EXAMPLES"), name)
-
-  defp start_vm(opts) do
-    {:ok, vm} = Kettlecorn.start_link(TestRuntime.opts(opts))
-    on_exit(fn -> Kettlecorn.stop(vm) end)
-    vm
-  end
 
   test "a cooked app reads configuration at boot and retains state between calls" do
     vm = start_vm(app: example("counter"))

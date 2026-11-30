@@ -136,9 +136,5 @@ defmodule Kettlecorn.PreloadTest do
     refute_receive {:kettlecorn, ^vm, {:late_load, _}}, 500
   end
 
-  defp start_vm(opts) do
-    {:ok, vm} = Kettlecorn.start(TestRuntime.opts([owner: self()] ++ opts))
-    on_exit(fn -> Kettlecorn.stop(vm) end)
-    vm
-  end
+  defp start_vm(opts), do: TestRuntime.start_vm([owner: self()] ++ opts, &Kettlecorn.start/1)
 end
