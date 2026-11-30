@@ -256,13 +256,13 @@ Unread stdin never blocks delivery of other host frames. See the
 
 ## Reloading application code
 
-A reload calls the target `kettlecorn_reloader` with the bundle's
-`kettlecorn.json` and every regular file under `lib/<app>/`, keyed by its path
-relative to the application directory:
+A reload calls the target `kettlecorn_reloader` with the files under
+`lib/<app>/`, keyed by their paths relative to the application directory.
+The Rust library checks `kettlecorn.json` for both clients before building
+the request.
 
 ```elixir
 {:reload, %{
-  "kettlecorn" => json,
   "applications" => %{"app" => %{"ebin/Elixir.Mod.beam" => bytes}},
   "purge" => "soft", # or "hard"
   "code_change" => ["registered_name"]
@@ -280,19 +280,24 @@ On success:
 }}
 ```
 
-Failures return `{:error, %{"reason" => reason, "details" => details}}`.
-The `"not_written"` reply is
-`{:error, %{"reason" => "not_written", "message" => message}}`, where
-`message` is a string.
-The `"details"` list for `"protected_application"` contains application
-names. Other rejections carry module or process names, or an empty list.
-Those reasons are `"incompatible_bundle"`, `"module_conflict"`, `"no_process"`,
-`"invalid_modules"`, `"old_code_in_use"`, `"not_suspended"`, `"not_loaded"`,
-`"code_change_failed"`, `"not_resumed"`, and `"invalid_request"`.
+The guest returns failures as `{:error, %{"reason" => reason, "details" => details}}`.
+The contents of `details` depend on the reason.
 
-The launcher uses the same reason and details fields in its `reload_rejected`
-JSON report when it rejects a bundle before sending it to the guest. On
-success, the launcher writes the ETF payload to `--output` and prints
+- Application names for `"protected_application"`.
+- Module names for `"module_conflict"`, `"invalid_modules"`,
+  `"old_code_in_use"`, and `"not_loaded"`.
+- Registered process names for `"no_process"`, `"not_suspended"`,
+  `"code_change_failed"`, and `"not_resumed"`.
+- An empty list for `"invalid_request"`.
+
+A write failure returns
+`{:error, %{"reason" => "not_written", "message" => message}}` with a string
+describing the error.
+
+The guest checks ownership against its protected inventory and live code.
+The launcher reports an incompatible bundle as a `reload_rejected` JSON report
+with reason `"incompatible_bundle"` and an empty `details` list. After reading a
+compatible bundle, the launcher writes the ETF payload to `--output` and prints
 `{"outcome":"reload_request"}` on stdout. Rust's `protocol::call_payload`
 builds the proxy call for both the embedded client and the launcher. Elixir
 adds the request ID and sends the frame to the VM. Reload does not apply the

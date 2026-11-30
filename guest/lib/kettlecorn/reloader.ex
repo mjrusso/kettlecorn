@@ -3,7 +3,7 @@ defmodule Kettlecorn.Reloader do
 
   use GenServer
 
-  alias Kettlecorn.{Boot, Migration}
+  alias Kettlecorn.Migration
 
   @name :kettlecorn_reloader
   @reloads "/app/reloads"
@@ -15,16 +15,16 @@ defmodule Kettlecorn.Reloader do
   def init(nil) do
     remove_orphans()
 
-    libraries = File.read!("/runtime-libraries") |> String.split()
-    protected = MapSet.difference(MapSet.new(File.ls!("/lib")), MapSet.new(libraries))
-    {:ok, protected}
+    %{"applications" => apps, "modules" => modules} =
+      "/protected-reload.json" |> File.read!() |> JSON.decode!()
+
+    {:ok, %{applications: MapSet.new(apps), modules: MapSet.new(modules)}}
   end
 
   @impl true
   def handle_call(
         {:reload,
          %{
-           "kettlecorn" => json,
            "applications" => apps,
            "purge" => purge,
            "code_change" => names
@@ -32,14 +32,14 @@ defmodule Kettlecorn.Reloader do
         _from,
         protected
       )
-      when is_binary(json) and is_map(apps) and purge in ["soft", "hard"] and is_list(names) do
+      when is_map(apps) and purge in ["soft", "hard"] and is_list(names) do
     state = :persistent_term.get(@state_key, %{fingerprints: %{}, failed: %{}})
 
     result =
-      with :ok <- compatible(json),
+      with :ok <- validate_names(names),
            {:ok, apps} <- parse(apps),
-           :ok <- names(names),
-           {:ok, plan} <- plan(snapshot(apps), protected, state.fingerprints),
+           :ok <- replaceable(apps, protected.applications),
+           {:ok, plan} <- plan(apps, state.fingerprints, protected.modules),
            {:ok, staged} <- stage(apps) do
         guarded(fn -> commit(plan, staged, names, purge, state) end)
       end
@@ -63,10 +63,7 @@ defmodule Kettlecorn.Reloader do
   defp failure(reason, details),
     do: {:error, %{"reason" => Atom.to_string(reason), "details" => details}}
 
-  defp compatible(json) do
-    if Boot.compatible?(json), do: :ok, else: {:error, {:incompatible_bundle, []}}
-  end
-
+  # A direct call from guest code can bypass the launcher's path validation.
   defp parse(apps) when map_size(apps) == 0, do: {:error, {:invalid_request, []}}
 
   defp parse(apps) do
@@ -83,7 +80,7 @@ defmodule Kettlecorn.Reloader do
     if :error in parsed, do: {:error, {:invalid_request, []}}, else: {:ok, parsed}
   end
 
-  defp names(names) do
+  defp validate_names(names) do
     if Enum.all?(names, &valid_name?/1), do: :ok, else: {:error, {:invalid_request, []}}
   end
 
@@ -100,43 +97,30 @@ defmodule Kettlecorn.Reloader do
   defp safe_components?(parts),
     do: Enum.count_until(parts, 33) <= 32 and Enum.all?(parts, &valid_name?/1)
 
-  defp snapshot(apps) do
+  defp plan(apps, fingerprints, protected) do
     replacing = MapSet.new(apps, &elem(&1, 0))
-    previous = Map.take(active_directories(), MapSet.to_list(replacing))
     entries = module_entries(apps)
     loaded = Map.new(:code.all_loaded())
 
-    on_disk =
-      for {app, dirs} <- previous, dir <- dirs, module <- modules_on_disk(dir), do: {module, app}
-
-    %{
-      replacing: replacing,
-      previous: previous,
-      entries: entries,
-      loaded: loaded,
-      on_disk: on_disk
-    }
-  end
-
-  defp plan(code, protected, fingerprints) do
-    with :ok <- replaceable(code.replacing, protected),
-         :ok <- owned(code.entries, code.replacing, code.loaded) do
-      changed = Enum.reject(code.entries, &unchanged?(&1, code.loaded, fingerprints))
+    with :ok <- owned(entries, replacing, loaded, protected) do
+      previous = Map.take(active_directories(), MapSet.to_list(replacing))
+      changed = Enum.reject(entries, &unchanged?(&1, loaded, fingerprints))
+      removed = removed_modules(entries, replacing, previous, loaded)
 
       {:ok,
        %{
          changed: changed,
-         unchanged: length(code.entries) - length(changed),
-         removed: removed_modules(code),
-         previous: code.previous |> Map.values() |> List.flatten()
+         removed: removed,
+         unchanged: length(entries) - length(changed),
+         previous: previous |> Map.values() |> List.flatten()
        }}
     end
   end
 
-  defp replaceable(replacing, protected) do
-    case MapSet.intersection(replacing, protected) |> Enum.sort() do
+  defp replaceable(apps, protected) do
+    case Enum.filter(apps, fn {app, _files} -> MapSet.member?(protected, app) end) do
       [] -> :ok
-      apps -> {:error, {:protected_application, apps}}
+      apps -> {:error, {:protected_application, apps |> Enum.map(&elem(&1, 0)) |> Enum.sort()}}
     end
   end
 
@@ -214,17 +198,19 @@ defmodule Kettlecorn.Reloader do
     end)
   end
 
-  defp removed_modules(code) do
-    requested = MapSet.new(code.entries, & &1.module)
+  defp removed_modules(entries, replacing, previous, loaded) do
+    requested = MapSet.new(entries, & &1.module)
 
     on_disk =
-      for {module, app} <- code.on_disk,
-          loaded_owner(code.loaded, module) in [app, :none],
+      for {app, dirs} <- previous,
+          {_origin, dir} <- dirs,
+          module <- modules_on_disk(dir),
+          loaded_owner(loaded, module) in [app, :none],
           do: module
 
     loaded =
-      for {module, path} <- code.loaded,
-          MapSet.member?(code.replacing, loaded_app(path)),
+      for {module, path} <- loaded,
+          MapSet.member?(replacing, loaded_app(path)),
           do: module
 
     (on_disk ++ loaded)
@@ -248,9 +234,13 @@ defmodule Kettlecorn.Reloader do
     Enum.reduce(Enum.reverse(:code.get_path()), %{}, fn path, dirs ->
       path = List.to_string(path)
 
-      case app_of(path) do
-        :other -> dirs
-        app -> Map.update(dirs, app, [Path.dirname(path)], &[Path.dirname(path) | &1])
+      case origin(path) do
+        :other ->
+          dirs
+
+        {kind, app} ->
+          entry = {kind, Path.dirname(path)}
+          Map.update(dirs, app, [entry], &[entry | &1])
       end
     end)
   end
@@ -260,7 +250,11 @@ defmodule Kettlecorn.Reloader do
       active_directories()
       |> Map.values()
       |> List.flatten()
-      |> MapSet.new(&Path.dirname/1)
+      |> Enum.flat_map(fn
+        {:bundle, dir} -> [Path.dirname(dir)]
+        {:runtime, _dir} -> []
+      end)
+      |> MapSet.new()
 
     case File.ls(@reloads) do
       {:ok, generations} ->
@@ -276,7 +270,7 @@ defmodule Kettlecorn.Reloader do
   end
 
   defp retire(dirs) do
-    for dir <- dirs do
+    for {:bundle, dir} <- dirs do
       File.rm_rf(dir)
       generation = Path.dirname(dir)
       if Path.dirname(generation) == @reloads, do: File.rmdir(generation)
@@ -285,7 +279,7 @@ defmodule Kettlecorn.Reloader do
 
   defp activate(prepared, staged, plan) do
     with :ok <- finish(prepared) do
-      old_paths = Enum.map(plan.previous, &ebin/1)
+      old_paths = Enum.map(plan.previous, fn {_kind, dir} -> ebin(dir) end)
       new_paths = Enum.map(Map.values(staged), &ebin/1) ++ (:code.get_path() -- old_paths)
 
       # The VM cannot recover the previous module group after finish_loading.
@@ -297,45 +291,44 @@ defmodule Kettlecorn.Reloader do
 
   defp ebin(dir), do: String.to_charlist(Path.join(dir, "ebin"))
 
-  defp owned(new, apps, loaded) do
+  defp owned(new, apps, loaded, protected) do
     counts = Enum.frequencies_by(new, & &1.module)
 
     conflicts =
       for %{module: module} <- new,
-          counts[module] > 1 or not allowed?(loaded_owner(loaded, module), apps),
+          name = Atom.to_string(module),
+          counts[module] > 1 or MapSet.member?(protected, name) or
+            not allowed?(loaded_owner(loaded, module), apps),
           uniq: true,
-          do: Atom.to_string(module)
+          do: name
 
-    if conflicts == [], do: :ok, else: {:error, {:module_conflict, conflicts}}
+    if conflicts == [], do: :ok, else: {:error, {:module_conflict, Enum.sort(conflicts)}}
   end
 
   defp allowed?(:none, _apps), do: true
   defp allowed?(app, apps), do: MapSet.member?(apps, app)
 
   defp loaded_owner(loaded, module) do
-    case Map.fetch(loaded, module) do
-      {:ok, path} -> loaded_app(path)
-      :error -> owner(module)
-    end
-  end
-
-  defp owner(module) do
-    case :code.which(module) do
+    case Map.get_lazy(loaded, module, fn -> :code.which(module) end) do
       :non_existing -> :none
-      [_ | _] = path -> loaded_app(path)
-      _ -> :other
+      path -> loaded_app(path)
     end
   end
 
-  defp loaded_app(path) when is_list(path),
-    do: path |> List.to_string() |> Path.dirname() |> app_of()
+  defp loaded_app(path) when is_list(path) do
+    case path |> List.to_string() |> Path.dirname() |> origin() do
+      {_kind, app} -> app
+      :other -> :other
+    end
+  end
 
   defp loaded_app(_path), do: :other
 
-  defp app_of(path) do
+  defp origin(path) do
     case Path.split(path) do
-      ["/", "app", "lib", app, "ebin"] -> app
-      ["/", "app", "reloads", _id, app, "ebin"] -> app
+      ["/", "lib", app, "ebin"] -> {:runtime, app}
+      ["/", "app", "lib", app, "ebin"] -> {:bundle, app}
+      ["/", "app", "reloads", _id, app, "ebin"] -> {:bundle, app}
       _ -> :other
     end
   end

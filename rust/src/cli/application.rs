@@ -271,9 +271,12 @@ async fn run(command: Command) -> Result<Report> {
             use crate::protocol;
             let wire: Reload = request(&input.request)?;
             let runtime = Runtime::load(input.runtime)?;
-            let bundle =
-                runtime.reload_bundle(&wire.bundle, protocol::MAX_HOST_FRAME_BYTES as u64)?;
-            let payload = bundle.into_request(wire.purge, wire.code_change);
+            let payload = runtime.reload_request(
+                &wire.bundle,
+                protocol::MAX_HOST_FRAME_BYTES as u64,
+                wire.purge,
+                wire.code_change,
+            )?;
             let bytes =
                 protocol::host_call_payload("kettlecorn_reloader", payload, wire.timeout_ms)?;
             write_payload(&output, &bytes)

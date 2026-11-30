@@ -121,7 +121,25 @@ stdenvNoCC.mkDerivation {
       printf '%s\n' -pa "/lib/$(basename "$dir")/ebin" >> $out/launch/init-args
     done
     for dir in ${guestDeps}/*/; do basename "$dir"; done > $out/launch/libraries
-    cp $out/launch/libraries $out/root/runtime-libraries
+    protectedApps="$TMPDIR/protected-apps"
+    protectedModules="$TMPDIR/protected-modules"
+    touch "$protectedApps" "$protectedModules"
+    for dir in "$out/root/lib"/*/ "$out/tools"/*/; do
+      app=$(basename "$dir")
+      if grep -Fxq -- "$app" "$out/launch/libraries"; then
+        continue
+      fi
+      printf '%s\n' "$app" >> "$protectedApps"
+      for beam in "$dir"ebin/*.beam; do
+        if [ -f "$beam" ]; then
+          basename "$beam" .beam >> "$protectedModules"
+        fi
+      done
+    done
+    jq -n --rawfile apps "$protectedApps" --rawfile modules "$protectedModules" '
+      def names: split("\n") | map(select(length > 0)) | unique;
+      {applications: ($apps | names), modules: ($modules | names)}
+    ' > "$out/root/protected-reload.json"
 
     (
       cd "$out"

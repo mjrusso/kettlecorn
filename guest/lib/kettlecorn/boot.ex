@@ -82,9 +82,7 @@ defmodule Kettlecorn.Boot do
     end
   end
 
-  @doc false
-  # A bundle's kettlecorn.json matches this runtime's protocol and compilers.
-  def compatible?(json) do
+  defp compatible?(json) do
     with {:ok, runtime} <- File.read("/manifest.json"),
          {:ok, runtime} <- JSON.decode(runtime),
          {:ok, bundle} <- JSON.decode(json) do
@@ -100,7 +98,7 @@ defmodule Kettlecorn.Boot do
 
   defp load_config(entrypoint) do
     case :file.consult(@cooked_config) do
-      {:ok, configs} when is_list(configs) ->
+      {:ok, configs} ->
         Enum.each(configs, fn config ->
           # Preserve these values when application loading reads defaults from .app files.
           Application.put_all_env(config, persistent: true)

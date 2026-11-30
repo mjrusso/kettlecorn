@@ -155,3 +155,35 @@ pub(crate) fn module_name(file: &str) -> Option<&str> {
     file.strip_suffix(".beam")
         .filter(|module| !module.contains('/'))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Deserialize)]
+    struct Protected {
+        applications: BTreeSet<String>,
+        modules: BTreeSet<String>,
+    }
+
+    #[test]
+    fn guest_reload_and_host_compilation_protect_the_same_runtime_assets() {
+        let Some(directory) = std::env::var_os("KETTLECORN_TEST_RUNTIME") else {
+            return;
+        };
+        let directory = Path::new(&directory);
+        let runtime = crate::Runtime::load(directory).unwrap();
+        let installed = runtime.runtime_applications().unwrap();
+        let json = fs::read(directory.join("root/protected-reload.json")).unwrap();
+        let protected: Protected = serde_json::from_slice(&json).unwrap();
+
+        let modules: BTreeSet<_> = installed
+            .modules
+            .keys()
+            .filter(|module| installed.protected_module_owner(module).is_some())
+            .cloned()
+            .collect();
+        assert_eq!(protected.applications, installed.core);
+        assert_eq!(protected.modules, modules);
+    }
+}

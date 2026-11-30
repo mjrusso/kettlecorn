@@ -515,11 +515,13 @@ script into its running VM each time the file is saved.
 
 Reloading requires a writable root. With `filesystem: :read_only`,
 `Kettlecorn.reload/3` returns `{:error, {:not_written, message}}`.
- The guest first checks that every module
-in the bundle is new to the VM or belongs to one of the bundle's applications;
-a module of another application or of the runtime fails the reload with
-`{:error, {:module_conflict, modules}}`. It writes the bundle's applications to
-a new directory, loads from there every module that is new or that differs from
+ Reload returns
+`{:error, {:protected_application, apps}}` if the bundle replaces a protected
+runtime application. The `{:error, {:module_conflict, modules}}` reply lists
+protected runtime modules, modules owned by applications outside the bundle,
+and modules defined by more than one application in the incoming bundle.
+
+The guest writes the bundle's applications to a new directory, loads from there every module that is new or that differs from
 the loaded one, and then removes the applications' previous directories. Either
 all of them load or none does. Modules that left an application's `ebin` are
 deleted. Applications in the VM but not in the bundle are left as they are.

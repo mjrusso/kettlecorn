@@ -113,8 +113,8 @@ runs `just lint typecheck docs`, `just test-rust-examples`, and
 - Launcher output reaches the host VM through one-at-a-time socket records
   capped at 64 KiB, before decoding or owner delivery. Re-arm delivery only
   after frame processing, including when no owner is configured.
-- Source compilation and composition never let a bundle replace an OTP,
-  Elixir, or `kettlecorn_guest` application or module. `Runtime::compile`
+- Source compilation, composition, and reload protect runtime applications
+  and modules, including OTP, Elixir, Mix, and `kettlecorn_guest`. `Runtime::compile`
   also rejects any newly compiled module that already exists in the runtime.
   Mix compilation checks the result against the same protected application
   and module rules as composition. `launch/libraries` (written by

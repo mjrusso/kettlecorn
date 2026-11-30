@@ -1,8 +1,6 @@
 use super::bundle;
-use crate::engine::runtime_applications::RuntimeApplications;
 use crate::{Error, Runtime, Value, Vm, protocol};
 use anyhow::anyhow;
-use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
 
@@ -119,16 +117,15 @@ impl std::fmt::Display for ReloadFailure {
     }
 }
 
-pub(crate) struct ReloadBundle {
-    pub(crate) compatibility: String,
-    pub(crate) applications: bundle::Applications,
-}
-
 impl Runtime {
-    pub(crate) fn reload_bundle(&self, path: &Path, limit: u64) -> Result<ReloadBundle, Error> {
-        let installed = self.runtime_applications()?;
-        let expected = &installed.compatibility;
-        let path = bundle::compatible_directory(path, expected)
+    pub(crate) fn reload_request(
+        &self,
+        path: &Path,
+        limit: u64,
+        purge: Purge,
+        code_change: Vec<String>,
+    ) -> Result<Value, Error> {
+        let path = bundle::compatible_directory(path, &self.application.compatibility)
             .map_err(Error::InvalidRequest)?
             .ok_or_else(|| {
                 Error::Reload(ReloadFailure::Rejected {
@@ -139,43 +136,40 @@ impl Runtime {
         let applications =
             bundle::read_applications(&path, &mut bundle::BundleBudget::within(limit))
                 .map_err(Error::InvalidRequest)?;
-        check_reload(installed, &applications)?;
-        Ok(ReloadBundle {
-            compatibility: serde_json::to_string(expected)
-                .map_err(|error| Error::InvalidRequest(error.into()))?,
-            applications,
-        })
+
+        Ok(Value::Tuple(vec![
+            Value::atom("reload"),
+            Value::map([
+                (
+                    "applications".into(),
+                    Value::map(applications.into_iter().map(|(app, files)| {
+                        (
+                            Value::from(app),
+                            Value::map(
+                                files
+                                    .into_iter()
+                                    .map(|(path, bytes)| (Value::from(path), Value::Binary(bytes))),
+                            ),
+                        )
+                    })),
+                ),
+                ("purge".into(), purge.as_str().into()),
+                (
+                    "code_change".into(),
+                    Value::List(code_change.into_iter().map(Value::from).collect()),
+                ),
+            ]),
+        ]))
     }
 }
 
-fn check_reload(
-    installed: &RuntimeApplications,
-    applications: &bundle::Applications,
-) -> Result<(), Error> {
-    let mut protected = Vec::new();
-    let mut conflicts = BTreeSet::new();
-    for conflict in bundle::conflicts(applications, installed, None) {
-        match conflict {
-            bundle::Conflict::ProtectedApplication(app) => protected.push(app.to_owned()),
-            bundle::Conflict::DuplicateModule { module, .. }
-            | bundle::Conflict::RuntimeModule { module, .. } => {
-                conflicts.insert(module);
-            }
+impl Purge {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Soft => "soft",
+            Self::Hard => "hard",
         }
     }
-    if !protected.is_empty() {
-        return Err(Error::Reload(ReloadFailure::Rejected {
-            reason: ReloadReason::ProtectedApplication,
-            names: protected,
-        }));
-    }
-    if !conflicts.is_empty() {
-        return Err(Error::Reload(ReloadFailure::Rejected {
-            reason: ReloadReason::ModuleConflict,
-            names: conflicts.into_iter().map(str::to_owned).collect(),
-        }));
-    }
-    Ok(())
 }
 
 impl Vm {
@@ -199,8 +193,9 @@ impl Vm {
     /// Reload rejections use [`Error::Reload`]. If a module to be
     /// loaded declares an `on_load` hook, the guest returns `invalid_modules`.
     /// Restart the VM with the new bundle to load it.
-    /// Reason `module_conflict` names modules that belong to an application the
-    /// bundle omits, to the runtime, or to two of the bundle's applications.
+    /// Reason `module_conflict` lists protected runtime modules, modules owned
+    /// by applications outside the bundle, and modules defined by more than one
+    /// application in the incoming bundle.
     /// The guest validates and stages files before purging old code or suspending
     /// processes. With reason `code_change_failed`, the
     /// new code is loaded, the named processes were resumed with their old state, and
@@ -222,49 +217,19 @@ impl Vm {
         let bundle = bundle.as_ref().to_path_buf();
         let timeout = options.timeout;
         let runtime = self.runtime.clone();
-        let request = tokio::task::spawn_blocking(move || {
-            let bundle = runtime.reload_bundle(&bundle, protocol::MAX_FRAME_BYTES as u64)?;
-            Ok::<_, Error>(bundle.into_request(options.purge, options.code_change))
+        let request = super::blocking(move || {
+            runtime.reload_request(
+                &bundle,
+                protocol::MAX_FRAME_BYTES as u64,
+                options.purge,
+                options.code_change,
+            )
         })
-        .await
-        .map_err(|error| Error::Application(error.into()))??;
+        .await??;
         let reply = self
             .call_with_timeout("kettlecorn_reloader", request, timeout)
             .await?;
         decode(reply)
-    }
-}
-
-impl ReloadBundle {
-    pub(crate) fn into_request(self, purge: Purge, code_change: Vec<String>) -> Value {
-        let purge = match purge {
-            Purge::Soft => "soft",
-            Purge::Hard => "hard",
-        };
-        Value::Tuple(vec![
-            Value::atom("reload"),
-            Value::map([
-                ("kettlecorn".into(), self.compatibility.into()),
-                (
-                    "applications".into(),
-                    Value::map(self.applications.into_iter().map(|(app, files)| {
-                        (
-                            Value::from(app),
-                            Value::map(
-                                files
-                                    .into_iter()
-                                    .map(|(path, bytes)| (Value::from(path), Value::Binary(bytes))),
-                            ),
-                        )
-                    })),
-                ),
-                ("purge".into(), purge.into()),
-                (
-                    "code_change".into(),
-                    Value::List(code_change.into_iter().map(Value::from).collect()),
-                ),
-            ]),
-        ])
     }
 }
 

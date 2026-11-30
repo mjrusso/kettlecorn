@@ -437,9 +437,10 @@ defmodule Kettlecorn do
 
   If a module to be loaded declares an `on_load` hook, the guest returns
   `{:invalid_modules, modules}`. Restart the VM with the new bundle to load it.
-  `:module_conflict` names modules that belong to an application the
-  bundle omits, to the runtime, or to two of the bundle's applications. The guest
-  validates and stages files before purging old code or suspending processes.
+  `:module_conflict` lists protected runtime modules, modules owned by
+  applications outside the bundle, and modules defined by multiple applications
+  in the bundle. The guest validates and stages files before purging old code
+  or suspending processes.
 
   After `{:code_change_failed, names}` the new code is loaded, those
   processes were resumed with the state they had, and the other processes in
