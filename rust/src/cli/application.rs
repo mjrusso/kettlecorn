@@ -276,12 +276,7 @@ async fn run(command: Command) -> Result<Report> {
             let payload = bundle.into_request(wire.purge, wire.code_change);
             let bytes =
                 protocol::host_call_payload("kettlecorn_reloader", payload, wire.timeout_ms)?;
-            use std::io::Write;
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&output)
-                .and_then(|mut file| file.write_all(&bytes))
+            write_payload(&output, &bytes)
                 .with_context(|| format!("write {}", output.display()))?;
             Ok(Report::ReloadRequest)
         }
@@ -293,4 +288,13 @@ async fn run(command: Command) -> Result<Report> {
             Ok(Report::Inspected { calls })
         }
     }
+}
+
+fn write_payload(output: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let parent = crate::application::destination_parent(output);
+    let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+    staged.write_all(bytes)?;
+    staged.persist_noclobber(output)?;
+    Ok(())
 }
