@@ -40,6 +40,7 @@
 
 ### Runtime and tooling
 
+* OTP 29.1.3 fixes term decoding bugs that could crash a guest VM.
 * When no guest is executing, the launcher stops waking up every 10 ms to
   advance Wasmtime's epoch clock.
 

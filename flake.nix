@@ -15,7 +15,7 @@
     # Erlang/OTP for the guest. Its major release must be the host Erlang's
     # (nixpkgs' beamMinimal29Packages; the build checks).
     otp = {
-      url = "github:erlang/otp/OTP-29.1.2";
+      url = "github:erlang/otp/OTP-29.1.3";
       flake = false;
     };
     # Elixir, for the guest and the host side alike: built with nixpkgs'

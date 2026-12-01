@@ -42,6 +42,7 @@
 
 ### Runtime and tooling
 
+* OTP 29.1.3 fixes term decoding bugs that could crash a guest VM.
 * Read `memory_growth_denied` in `Stats` or the launcher's termination record
   to see whether Wasmtime denied a request to grow the VM's linear memory.
 * When no guest is executing, the launcher stops waking up every 10 ms to

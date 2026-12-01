@@ -69,16 +69,16 @@
     "otp": {
       "flake": false,
       "locked": {
-        "lastModified": 1791978821,
-        "narHash": "sha256-bu5ynOJ+hq0hmVG8zEeMQ2nM0CuK6jAyh7XpewcoYXY=",
+        "lastModified": 1795464544,
+        "narHash": "sha256-4iE84PlRkdVoZVNBOmGc+/kNINGipY4TEyGqJ4PiIFc=",
         "owner": "erlang",
         "repo": "otp",
-        "rev": "d199a49a01a2079afb6f2c5c9ae047cd4555e68d",
+        "rev": "7b8fb15471dbd48099aef8ab676d0784cf6d9291",
         "type": "github"
       },
       "original": {
         "owner": "erlang",
-        "ref": "OTP-29.1.2",
+        "ref": "OTP-29.1.3",
         "repo": "otp",
         "type": "github"
       }
