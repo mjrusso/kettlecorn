@@ -1,7 +1,7 @@
 # Kettlecorn use cases
 
 ```elixir
-Mix.install([{:kettlecorn, "~> 0.3.0"}])
+Mix.install([{:kettlecorn, "~> 0.4.0"}])
 ```
 
 ## About this notebook
