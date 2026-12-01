@@ -24,6 +24,7 @@ defmodule Kettlecorn.Runtime do
 
   @type t :: %__MODULE__{dir: Path.t(), manifest: Manifest.t()}
 
+  @external_resource Path.expand("../../VERSION", __DIR__)
   @version Mix.Project.config()[:version]
 
   @doc "The library's version, which is the version of the runtime it installs."
