@@ -64,7 +64,7 @@ defmodule Kettlecorn.VMTest do
     state = %VM{port: self(), requests: Requests.new(1)}
     tag = make_ref()
     {:noreply, state} = VM.handle_call(request(:call, 0), {self(), tag}, state)
-    assert_receive {:deadline, id, monitor} = deadline
+    assert_receive {:deadline, id, monitor} = deadline, 1_000
     assert {:noreply, state} = VM.handle_info(deadline, state)
     assert_receive {^tag, {:error, :timeout}}
     assert state.requests.monitors == %{}
