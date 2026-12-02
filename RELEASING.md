@@ -125,7 +125,7 @@ specifies another directory.
    Authenticate with `cargo login` if needed, then publish from the repository root.
 
    ```sh
-   cargo publish --locked --manifest-path rust/Cargo.toml
+   cargo publish --locked --manifest-path rust/Cargo.toml --features installer
    ```
 
 7. **Check the notebooks.** Outside the checkout, open each notebook in
