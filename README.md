@@ -99,7 +99,8 @@ See the [package documentation](host/README.md) for the API and deployment.
 
 ### In a Rust application
 
-Add `kettlecorn` with its optional runtime installer:
+Requires x86_64 or ARM64 Linux, or Apple silicon macOS. Add `kettlecorn` with
+its optional runtime installer:
 
 ```sh
 cargo add kettlecorn --features installer
@@ -197,8 +198,8 @@ launcher command, guest filesystem, and message frames.
 
 ### Release notes
 
-- [Elixir library, runtime, and CLI CHANGELOG](host/CHANGELOG.md)
-- [Rust crate CHANGELOG](rust/CHANGELOG.md)
+* [Elixir library, runtime, and CLI changelog](host/CHANGELOG.md)
+* [Rust crate changelog](rust/CHANGELOG.md)
 
 ## Contributing
 
