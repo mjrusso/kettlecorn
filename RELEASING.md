@@ -16,6 +16,10 @@ A release has three parts with the same version:
   the same version. The optional `installer` feature verifies it against
   `rust/checksums.txt`.
 
+Record `kettlecorn-run` and runtime packaging changes in the
+[Elixir library, runtime, and CLI CHANGELOG](host/CHANGELOG.md). Record changes
+to the shared launcher there and in the [Rust crate CHANGELOG](rust/CHANGELOG.md).
+
 Keep `host/VERSION` and the crate version in `rust/Cargo.toml` in sync.
 The runtime's `manifest.json` records the version,
 along with the protocol version (`host/PROTOCOL_VERSION`). The library refuses

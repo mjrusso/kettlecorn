@@ -195,6 +195,11 @@ See the [examples guide](examples/README.md) for setup and commands.
 The [internals notebook](host/notebooks/internals.livemd) walks through the
 launcher command, guest filesystem, and message frames.
 
+### Release notes
+
+- [Elixir library, runtime, and CLI CHANGELOG](host/CHANGELOG.md)
+- [Rust crate CHANGELOG](rust/CHANGELOG.md)
+
 ## Contributing
 
 See [Development](host/guides/development.md) for setup and checks,
