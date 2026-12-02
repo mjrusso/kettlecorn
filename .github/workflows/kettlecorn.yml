@@ -114,7 +114,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME"
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --title "Kettlecorn runtime ${GITHUB_REF_NAME#v}" \
-            --notes "Platform runtimes for Kettlecorn ${GITHUB_REF_NAME#v}. See host/CHANGELOG.md." \
+            --notes "Platform runtimes for Kettlecorn ${GITHUB_REF_NAME#v}. See the [Elixir library, runtime, and CLI changelog](${source}/host/CHANGELOG.md) and the [Rust crate changelog](${source}/rust/CHANGELOG.md)." \
             release/*.tar.gz release/*.tar.gz.sha256
