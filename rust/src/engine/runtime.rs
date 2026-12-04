@@ -362,50 +362,6 @@ impl Runtime {
         }
         args
     }
-
-    /// Arguments for optional manual debugging with the matching Wasmtime CLI.
-    #[cfg(feature = "cli")]
-    pub(crate) fn wasmtime_command(&self, options: &GuestOptions) -> anyhow::Result<Vec<String>> {
-        ensure!(
-            matches!(options.filesystem, Filesystem::ReadWrite),
-            "the Wasmtime command can't express --read-only"
-        );
-        ensure!(
-            options.network.rules().is_none() && options.http.rules().is_none(),
-            "the Wasmtime command can't express network allowlists"
-        );
-        let mut args = vec![
-            "wasmtime".into(),
-            "run".into(),
-            "-W".into(),
-            "component-model-async=y,component-model-threading=y".into(),
-            "-S".into(),
-            "p3=y".into(),
-        ];
-        if let Some(memory) = options.max_memory {
-            args.extend(["-W".into(), format!("max-memory-size={memory}")]);
-        }
-        if let Some(fuel) = options.max_fuel {
-            args.extend(["-W".into(), format!("fuel={fuel}")]);
-        }
-        if let Some(timeout) = options.max_lifetime {
-            args.extend(["-W".into(), format!("timeout={}ms", timeout.as_millis())]);
-        }
-        if options.network.granted() {
-            args.extend(
-                ["-S", "inherit-network=y", "-S", "allow-ip-name-lookup=y"].map(str::to_owned),
-            );
-        }
-        if options.http.granted() {
-            args.extend(["-S", "http=y"].map(str::to_owned));
-        }
-        args.extend(["--dir".into(), format!("{}::/", options.root.display())]);
-        for (name, value) in self.environment(options) {
-            args.extend(["--env".into(), format!("{name}={value}")]);
-        }
-        args.extend(self.arguments(options));
-        Ok(args)
-    }
 }
 
 #[derive(Deserialize)]

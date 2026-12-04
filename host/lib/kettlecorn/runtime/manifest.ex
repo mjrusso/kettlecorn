@@ -12,7 +12,7 @@ defmodule Kettlecorn.Runtime.Manifest do
       (`"beam.wasm"`, `"beam-http.wasm"`): what a host must provide.
     * `tested_wasmtime` - the Wasmtime version embedded in the launcher
       (`"tested_with": {"wasmtime": ...}` in the file; the runtime also
-      writes it to `launch/engine-version` for debugging with the CLI).
+      writes it to `launch/engine-version`).
   """
   @enforce_keys [:kettlecorn, :protocol, :otp, :elixir, :imports, :tested_wasmtime, :platform]
   defstruct @enforce_keys

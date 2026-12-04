@@ -16,14 +16,6 @@ pub use store::CacheLocation;
 pub(crate) use store::{ArtifactKind, ArtifactStore};
 mod store;
 
-/// Whether the environment names a proxy for the HTTP grant.
-#[cfg(feature = "cli")]
-pub(crate) fn http_proxy_configured() -> Result<bool> {
-    #[cfg(feature = "http")]
-    return Ok(outgoing::Proxies::from_env()?.is_some());
-    #[cfg(not(feature = "http"))]
-    Ok(false)
-}
 pub use network::{NetworkAccess, NetworkRule, NetworkRules};
 pub(crate) use root::RootOptions;
 pub use root::WritableDirs;
@@ -497,19 +489,6 @@ mod tests {
         }
         drop(executor);
         assert!(!base.path().join("cache").exists());
-    }
-
-    #[cfg(feature = "cli")]
-    #[test]
-    fn the_wasmtime_command_refuses_allowlists() {
-        let (_base, runtime, mut options) = fixture();
-        assert!(runtime.wasmtime_command(&options).is_ok());
-        let rules = NetworkRules::new(["10.0.0.0/8".parse().unwrap()]).unwrap();
-        options.network = NetworkAccess::Only(rules.clone());
-        assert!(runtime.wasmtime_command(&options).is_err());
-        options.network = NetworkAccess::Any;
-        options.http = NetworkAccess::Only(rules);
-        assert!(runtime.wasmtime_command(&options).is_err());
     }
 
     #[tokio::test]

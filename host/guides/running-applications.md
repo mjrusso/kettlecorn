@@ -132,8 +132,8 @@ kettlecorn-run --http-allow public:443 script.exs
 
 A hostname allowed by its resolved address requires a direct connection.
 
-For debugging with the Wasmtime CLI, see the development guide's
-[equivalent-command instructions](development.md#native-launcher).
+For debugging with the native launcher, see the
+[development guide](development.md#native-launcher).
 
 ## Cooking Mix applications
 

@@ -3,7 +3,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from support import assert_no_instances, instance_environment, prepared_launcher
+from support import assert_no_instances, instance_environment
 
 
 runtime = Path(sys.argv[1])
@@ -57,14 +57,5 @@ with tempfile.TemporaryDirectory() as directory:
         )
         assert result.returncode != 0 and error in result.stderr, result
         assert_no_instances(instances)
-
-    root = work / "root"
-    base = prepared_launcher(runtime, root)
-    result = subprocess.run(
-        base + ["--read-only", "--print-wasmtime-command"],
-        text=True, capture_output=True, timeout=30,
-    )
-    assert result.returncode != 0 and "can't express --read-only" in result.stderr, result
-    assert result.stdout == "", result
 
 print("read-only scripts, evaluation, scratch space, and cleanup: ok")

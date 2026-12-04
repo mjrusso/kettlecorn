@@ -4,7 +4,7 @@ mod terminal;
 
 use crate::engine::{
     CacheLocation, Cancellation, ExecutionOutcome, Filesystem, GuestOptions, Mode, NetworkAccess,
-    NetworkRules, Preload, RootOptions, Runtime, Usage, WASMTIME_VERSION, streams::Streams,
+    NetworkRules, Preload, RootOptions, Runtime, Usage, streams::Streams,
 };
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -126,9 +126,6 @@ struct Args {
     /// Use this private directory for compiled components
     #[arg(long)]
     cache_dir: Option<PathBuf>,
-    /// Print a command for manual debugging with the matching Wasmtime CLI and exit
-    #[arg(long)]
-    print_wasmtime_command: bool,
     /// Guest Elixir arguments, such as -e CODE or a script path
     #[arg(last = true)]
     args: Vec<String>,
@@ -220,19 +217,6 @@ fn watch_port(cancel: Cancellation) -> Watcher {
     Watcher(finished)
 }
 
-/// The Wasmtime CLI has no HTTP proxies. The proxy settings are read only
-/// with the HTTP grant, as when the VM runs.
-fn check_http_proxy(
-    options: &GuestOptions,
-    http_proxy: impl FnOnce() -> Result<bool>,
-) -> Result<()> {
-    anyhow::ensure!(
-        !(options.http.granted() && http_proxy()?),
-        "the Wasmtime command can't send HTTP through the proxy in this environment"
-    );
-    Ok(())
-}
-
 fn access(any: bool, rules: Vec<crate::NetworkRule>) -> NetworkAccess {
     match (any, NetworkRules::new(rules)) {
         (true, _) => NetworkAccess::Any,
@@ -290,20 +274,6 @@ async fn execute(args: Args, usage: Arc<Usage>) -> Result<ExecutionOutcome> {
         options
             .env
             .insert("KETTLECORN_TTY_SIZE".into(), terminal.guest_path.clone());
-    }
-    if args.print_wasmtime_command {
-        let command = runtime.wasmtime_command(&options)?;
-        check_http_proxy(&options, crate::engine::http_proxy_configured)?;
-        println!("# Wasmtime {WASMTIME_VERSION}; root must be a private writable copy");
-        println!(
-            "{}",
-            command
-                .iter()
-                .map(|arg| format!("'{}'", arg.replace('\'', "'\\''")))
-                .collect::<Vec<_>>()
-                .join(" ")
-        );
-        return Ok(ExecutionOutcome::Exited { code: 0 });
     }
     let cancel = Cancellation::default();
     let _watcher = args.framed.then(|| watch_port(cancel.clone()));
@@ -500,18 +470,6 @@ pub fn main() {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn the_wasmtime_command_refuses_an_http_proxy() {
-        use super::{GuestOptions, NetworkAccess, check_http_proxy as check};
-        let mut options = GuestOptions::new("/root");
-        options.http = NetworkAccess::Any;
-        assert!(check(&options, || Ok(false)).is_ok());
-        assert!(check(&options, || Ok(true)).is_err());
-        // Without the grant, the proxy settings aren't read, even if invalid.
-        options.http = NetworkAccess::Denied;
-        assert!(check(&options, || anyhow::bail!("invalid HTTP proxy")).is_ok());
-    }
-
     use super::*;
 
     #[test]

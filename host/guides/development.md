@@ -321,20 +321,14 @@ and run `cargo test --release --manifest-path rust/Cargo.toml --features cli`.
 See [Rust execution API](architecture.md#rust-execution-api) for preparation,
 execution, and cancellation contracts.
 
-For optional debugging with the Wasmtime CLI, prepare a private writable root
-and ask the launcher to print the equivalent command. Install the version in
-`launch/engine-version` yourself for this diagnostic path:
+To debug a guest outside the host library, call `kettlecorn-launch`
+with a private writable root.
 
 ```sh
 runtime=$(nix build .#runtime --no-link --print-out-paths)
-root=$(mktemp -d)
-cp -RL "$runtime/root/." "$root/"
-chmod -R u+w "$root"
-"$runtime/bin/kettlecorn-launch" --runtime "$runtime" --root "$root" \
-  --print-wasmtime-command -- -e 'IO.puts("hello")'
-# Run the printed command, then remove the private root:
-rm -rf "$root"
+work=$(mktemp -d)
+"$runtime/bin/kettlecorn-launch" --prepare-root --runtime "$runtime" --root "$work/root"
+"$runtime/bin/kettlecorn-launch" --runtime "$runtime" --root "$work/root" \
+  -- -e 'IO.puts("hello")'
+rm -rf "$work"
 ```
-
-The printed command is for manual debugging. Port-close cancellation,
-read-only roots, network allowlists, and guest HTTP proxies require the native launcher.
