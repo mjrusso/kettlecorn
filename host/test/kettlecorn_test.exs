@@ -738,11 +738,8 @@ defmodule KettlecornTest do
       code = ~S|IO.write(Process.whereis(:user), String.duplicate("x", 8 * 1024 * 1024)); :ok|
       assert {:ok, %{"value" => :ok}} = Kettlecorn.eval(vm, code, timeout: 30_000)
 
-      # Wait for the port message's handler to finish before measuring retained binaries.
-      :sys.get_state(vm)
-      :erlang.garbage_collect(vm)
-      {:binary, binaries} = Process.info(vm, :binary)
-      assert Enum.sum(for {_, size, _} <- binaries, do: size) < limit + 1024
+      %{output: chunks} = :sys.get_state(vm)
+      assert Enum.sum_by(chunks, &:binary.referenced_byte_size/1) <= limit
       assert Kettlecorn.take_output(vm) == String.duplicate("x", limit)
       assert Kettlecorn.take_output(vm) == ""
     end
