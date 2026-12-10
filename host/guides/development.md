@@ -101,8 +101,8 @@ compile-time cycles. Use `just format` for Nix and Elixir, and
 skips the two setup cells that install the published package and runtime.
 
 `just test` runs the native C stdio regression tests (`just test-stdio`),
-the core host tests (`just test-host`), and the cooked-app tests
-(`just test-apps`). `test-apps` builds the projects under `examples/apps/`
+the core host tests (`just test-host`), the cooked-app tests
+(`just test-apps`), and the fork search tests (`just test-fork-search`). `test-apps` builds the projects under `examples/apps/`
 with the real `mix kettlecorn.cook` task, sets `KETTLECORN_EXAMPLES` to
 `_kettlecorn/examples/`, runs `apps_test.exs`, and checks both `kettlecorn-run`
 and `mix kettlecorn.run` with cooked apps. Kettlecorn is a path dependency
@@ -110,6 +110,9 @@ marked `runtime: false` in each example, so the tasks are available without
 packaging the host library into the guest.
 Adding an example requires its project directory and tests; no flake entry or
 dependency hash is needed.
+
+`just test-fork-search` exercises checkpoint restore and replay in the
+fork search example (`examples/fork_search`).
 
 `just test-unit` runs host tests that need no guest runtime.
 Pass a test file or line selector to `just test-host`.

@@ -754,3 +754,19 @@ to `Kettlecorn.eval/3` runs in the guest.
 
 The [Working with guest VMs notebook](../host/notebooks/working-with-guests.livemd)
 walks through GenServers, messaging, and host calls.
+
+## Fork search: [`fork_search`](fork_search)
+
+Fork search restores VM checkpoints, tries different commands in each copy,
+and saves failures for replay. Run from the repository root inside
+`nix develop`:
+
+```sh
+just fork-search bank      # 1,000 account processes: find a lost credit
+just fork-search cluster   # 3 VMs: find an acknowledged transfer lost in failover
+```
+
+A search that finds a violation saves the starting checkpoint and replay
+commands, then prints the `just fork-search repro DIR` command. The
+[fork-search README](fork_search/README.md) explains the bank and cluster
+searches and shows how they shorten a reproduction.

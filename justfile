@@ -5,7 +5,7 @@
 runtime := 'KETTLECORN_RUNTIME=$(if [ -n "${KETTLECORN_RUNTIME:-}" ]; then cd ' + quote(invocation_directory()) + ' && realpath -- "$KETTLECORN_RUNTIME"; else nix build .#runtime --no-link --print-out-paths; fi) || exit; export KETTLECORN_RUNTIME'
 rust_examples := '--manifest-path examples/rust/Cargo.toml --locked --target-dir rust/target'
 run_rust_example := 'cargo run --quiet ' + rust_examples
-extra_elixir := '../examples/apps/*/mix.exs $(find ../examples/rust -name target -prune -o \( -name "*.exs" -o -path "*/src/attempts/*.ex" \) -print) $(find ../guest/lib -name "*.ex")'
+extra_elixir := '../examples/apps/*/mix.exs $(find ../examples/fork_search -name _build -prune -o \( -name "*.ex" -o -name "*.exs" \) -print) $(find ../examples/rust -name target -prune -o \( -name "*.exs" -o -path "*/src/attempts/*.ex" \) -print) $(find ../guest/lib -name "*.ex")'
 release_targets := 'x86_64-linux aarch64-linux aarch64-darwin'
 
 default:
@@ -67,6 +67,20 @@ example name *args="--iex": (cook-example name)
 demo:
     {{runtime}} && cd host && mix run ../examples/host_demo.exs
 
+# Search forked VM checkpoints for bugs; see examples/fork_search/README.md.
+[positional-arguments]
+fork-search *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{runtime}}
+    export FORK_SEARCH_DIR={{quote(invocation_directory())}}
+    cd host
+    mix run ../examples/fork_search/run.exs "$@"
+
+# Test the fork search example: forks of bank and cluster checkpoints, and a search.
+test-fork-search:
+    {{runtime}} && cd host && mix run ../examples/fork_search/test.exs
+
 # Evaluate a greeting in an embedded VM.
 rust-hello-world:
     @{{runtime}} && {{run_rust_example}} -p hello-world -- "$KETTLECORN_RUNTIME"
@@ -104,8 +118,8 @@ pulse-field setup="cover":
 dev:
     {{runtime}} && cd host && iex -S mix
 
-# All local tests: native stdio, core host tests, and cooked applications.
-test: test-stdio test-host test-apps
+# All local tests: native stdio, core host tests, cooked applications, and fork search.
+test: test-stdio test-host test-apps test-fork-search
 
 # Host tests without a guest runtime.
 test-unit:

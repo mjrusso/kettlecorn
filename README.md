@@ -176,6 +176,7 @@ See the [examples guide](examples/README.md) for setup and commands.
 | [Counter, CSV stats](examples/README.md#cooked-apps) | CLI or Elixir | Mix apps, with and without Hex packages, cooked on the host |
 | [Lua](examples/README.md#appslua), [Dune](examples/README.md#appsdune) | CLI or Elixir | Lua scripts, Dune's allowlist, and time and randomness supplied by the host |
 | [Host demo](examples/README.md#from-a-host-program-host_demoexs) | Elixir | Evaluation, GenServer calls, messages, host calls, and limits |
+| [Fork search](examples/fork_search/README.md) | Elixir | Find and replay OTP failures from live VM checkpoints |
 | [Hello World](examples/README.md#hello-world) | Rust | Start a VM, evaluate Elixir, and shut down |
 | [Device Monitor](examples/README.md#device-monitor) | Rust | Stateful Elixir plugins, guest GenServer calls, and async Rust callbacks |
 | [Curve Plugins](examples/README.md#curve-plugins) | Rust | Mix projects with Hex packages, compiled in the sandbox and checked against an allowlist before they run |

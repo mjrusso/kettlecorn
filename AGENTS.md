@@ -49,7 +49,7 @@ Before finishing a change, run:
   runtime, skipping their two setup cells. Update the notebooks when the API
   they show changes.
 - `just test`: the native C stdio tests, the host library's tests against
-  the runtime, and the cooked example apps.
+  the runtime, the cooked example apps, and the fork search example.
 - `nix flake check`: every build stage, Rust tests, host tests and notebook cells
   in the Nix sandbox, and the `kettlecorn-run` check (scripts, `-e`, IEx). `just test` also
   checks the CLI with cooked apps. Run `nix flake check`

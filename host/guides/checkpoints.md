@@ -190,6 +190,11 @@ Reserve a generation from 0 through 4,194,303 before each restore attempt.
 Use each generation once across all archives descended from the same original
 VM, including checkpoints saved by restored VMs. Record reservations in
 durable storage shared by every host that restores related archives.
+The fork search example's
+[`ForkSearch.Generations`](https://github.com/mjrusso/kettlecorn/blob/main/examples/fork_search/lib/fork_search/generations.ex)
+allocates generations in one process during a search. Replays reserve
+generations with exclusive files in the failure directory, starting at the
+search's recorded watermark.
 
 Restored VMs using distinct generations allocate new BEAM references and
 unique integers from disjoint ranges. Values already in the archive keep their
