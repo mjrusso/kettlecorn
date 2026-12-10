@@ -166,7 +166,8 @@ mix kettlecorn.install
 MIX_ENV=prod mix kettlecorn.cook
 ```
 
-Pass `--runtime` when you install into a project directory.
+Use `--dir` to install the runtime into a project directory and `--runtime`
+to cook against that installation.
 
 ```sh
 mix kettlecorn.install --dir .kettlecorn-runtime

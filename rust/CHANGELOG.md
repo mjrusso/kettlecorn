@@ -7,8 +7,9 @@
 * Install a protocol 3 runtime with `Runtime::install()` (requires the
   `installer` feature) or replace the runtime in your deployment.
   Rebuild existing application bundles for the new runtime.
-* Include `filesystem` in `VmOptions` struct literals or use
-  `..VmOptions::default()`.
+* Start from `VmOptions::default()` and assign public fields such as
+  `filesystem`. The private `functions` field prevents struct literals
+  outside the crate.
 * If you match `Error::Boot` from `Runtime::start`, also handle
   `Error::InvalidOptions` for invalid options such as scratch paths and
   `Error::Preparation` for failures such as component compilation.
