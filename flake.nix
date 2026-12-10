@@ -1,5 +1,5 @@
 {
-  description = "Kettlecorn: sandboxed Elixir on OTP compiled to WASI (wasm32-wasip3), run by an embedded Wasmtime launcher";
+  description = "Run Elixir and Erlang in a WebAssembly sandbox from the CLI, Elixir, or Rust";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
