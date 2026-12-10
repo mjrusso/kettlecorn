@@ -146,10 +146,11 @@ from its monitor. A linked worker instead needs to handle exits or be prepared
 to restart when the VM fails. These links are host process relationships;
 GenServers running inside the guest have their own supervision tree.
 
-The VM also monitors callers of `eval/3`, `call/4`, and `send/4`. Caller exit
-releases request tracking and capacity, even for an infinite timeout. It does
-not cancel guest work already submitted. Use `stop_with` or stop the VM to
-end that work when the caller leaves.
+Caller exit does not cancel guest work already submitted through `eval/3`,
+`call/4`, or `send/4`. Use `stop_with` or stop the VM to end that work when
+the caller leaves. See
+[input and pending requests](#input-and-pending-requests) for how caller exit
+releases request capacity.
 
 ### Rust tasks
 
@@ -199,8 +200,10 @@ an event removes it from accounting, so consume its data before acknowledging.
 
 Host input has a fixed queue budget. Unanswered `eval/3`, `call/4`, and
 `send/4` requests have a separate `max_pending_requests` limit, including
-requests already transmitted. Replies, deadlines, and caller exits release
-request capacity. Request rejection leaves the VM running.
+requests already transmitted. In a checkpointable VM, calls hold their slots
+until the guest replies, even after a timeout or caller exit. Other requests
+release capacity on reply, timeout, or caller exit. Request rejection leaves
+the VM running.
 
 | Budget | Default | When exceeded |
 |---|---|---|
@@ -210,6 +213,16 @@ request capacity. Request rejection leaves the VM running.
 | `max_pending_requests` | 1,024 unanswered requests | Returns `{:error, :request_queue_full}` before transmission |
 | `output_limit` | 1 MiB | Discards additional console buffer data; owner delivery has separate budgets |
 | `max_message_size` | 64 MiB | An oversized frame stops the VM; a term exceeding the decoding budget is dropped |
+
+In checkpointable and restored VMs, the guest checks messages, host calls,
+and proxy replies against an 8 MiB frame limit. Console output follows the
+receiving transport's limits.
+
+A checkpoint drains stdin submitted before the save request. The VM delivers
+later stdin in order after capture or a pause ends. Each new held stdin frame
+is checked against the input queue limits, counting both the held frames and
+the frames already queued for the port. Exceeding those limits stops the VM
+with `:input_queue_full`.
 
 VM termination fails pending requests with `{:error, {:vm_down, reason}}`.
 Use OS-level limits on the host BEAM process for a hard memory cap. See

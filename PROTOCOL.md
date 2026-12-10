@@ -346,7 +346,9 @@ A save runs in this order:
    `failed` with reason `open_resources` (the guest held WASI resources),
    `capture_refused`, `destination_exists`, or `write_failed`. If `settle`
    arrives before the capture produced an image, the launcher sends `failed`
-   with reason `capture_refused`.
+   with reason `capture_refused`. The Elixir host replaces that reason with
+   the guest's `host_calls_pending` or `interrupted_host_call` refusal when
+   the guest replied with one.
 4. Without `hold`, the source resumes after capture and the guest replies
    `:released`. With `hold: true`, the source stays paused after `saved`
    until the host sends `resume` or `abort`; the guest replies `:released`

@@ -260,7 +260,8 @@ Kettlecorn.stop(vm)
 ## Next steps
 
 * [Working with guest VMs](working-with-guests.livemd) covers Erlang,
-  GenServers, messages, host calls, and returned guest values.
+  GenServers, messages, host calls, returned guest values, late-load
+  events, and checkpoints.
 * The [use cases notebook](use-cases.livemd) runs untrusted code in a
   service, exposes operations through host calls, and runs submission tests.
 * [Compiling code in the guest](compiling-code.livemd) compiles source in

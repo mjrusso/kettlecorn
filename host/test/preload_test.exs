@@ -93,6 +93,42 @@ defmodule Kettlecorn.PreloadTest do
     vm = start_vm(app: app, preload: :strict, handlers: %{"loaded" => handler})
     assert_received :loaded
     assert {:ok, %{"value" => 42}} = Kettlecorn.eval(vm, ":on_load_app.answer()")
+
+    archive = Path.join(tmp, "loaded.kc")
+    opts = TestRuntime.opts(app: app, preload: :strict, handlers: %{"loaded" => handler})
+    assert {:ok, digest} = Kettlecorn.save_boot_checkpoint(archive, opts)
+    assert_received :loaded
+
+    restore = Keyword.delete(opts, :app)
+
+    fingerprints =
+      for generation <- 1..2 do
+        assert {:ok, restored} =
+                 Kettlecorn.start([checkpoint: {archive, digest, generation}] ++ restore)
+
+        try do
+          assert TestRuntime.value(restored, ":on_load_app.answer()") == 42
+
+          TestRuntime.value(restored, """
+          for {module, _} <- :code.all_loaded(), do: Atom.to_string(module)
+          """)
+        after
+          Kettlecorn.stop(restored)
+        end
+      end
+
+    assert [same, same] = fingerprints
+    refute_received :loaded
+
+    assert {:error, {:vm_down, {:exit_status, _, diagnostic}}} =
+             Kettlecorn.start(
+               Keyword.merge(restore,
+                 checkpoint: {archive, digest, 3},
+                 max_memory: 256 * 1024 * 1024
+               )
+             )
+
+    assert diagnostic =~ "checkpoint runtime identity differs"
   end
 
   test "preload loads the code path at boot and reports later loads" do

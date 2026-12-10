@@ -32,6 +32,9 @@ defmodule Kettlecorn.VM.HostCalls do
   def owner?(%__MODULE__{functions: nil, handler: nil}), do: true
   def owner?(%__MODULE__{}), do: false
 
+  def idle?(%__MODULE__{calls: calls, busy: busy, queue: queue}),
+    do: map_size(calls) == 0 and busy == nil and :queue.is_empty(queue)
+
   # Kettlecorn.reply/3, for owners. Encoding in the caller keeps an
   # oversized reply from stopping the VM.
   def send_reply(vm, reply_to, result),

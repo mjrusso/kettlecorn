@@ -7,7 +7,7 @@ defmodule Kettlecorn.MixProject do
   @version "VERSION" |> File.read!() |> String.trim()
   @source_url "https://github.com/mjrusso/kettlecorn"
   @notebooks ~w(notebooks/getting-started.livemd notebooks/working-with-guests.livemd notebooks/use-cases.livemd notebooks/compiling-code.livemd notebooks/network.livemd notebooks/guest-data.livemd notebooks/internals.livemd)
-  @user_guides ~w(guides/sandbox.md guides/running-applications.md guides/guest-api.md)
+  @user_guides ~w(guides/sandbox.md guides/running-applications.md guides/checkpoints.md guides/guest-api.md)
   @contributor_guides ~w(guides/architecture.md guides/development.md guides/performance.md)
   @guides @user_guides ++ @contributor_guides
 

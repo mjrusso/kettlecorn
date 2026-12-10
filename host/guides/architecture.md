@@ -37,8 +37,10 @@ holds these resolved values.
 
 ## Elixir VM lifecycle
 
-`Instance.prepare/1` creates the private parent directory and passes selected
-certificate bytes and staging paths to the native `--prepare-root` operation.
+`Instance.prepare/2` creates the private parent directory. For a VM that boots
+from the runtime, it passes selected certificate bytes and staging paths to the
+native `--prepare-root` operation; for a restore, the launcher extracts the
+archive's root instead.
 Rust creates a fresh mode-0700 root, dereferences source symlinks, and makes
 the copies writable. It overlays the cooked app, stages extra code or scripts,
 and installs certificates at the path from `launch/env`. Failed preparation

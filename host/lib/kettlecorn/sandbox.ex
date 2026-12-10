@@ -153,13 +153,20 @@ defmodule Kettlecorn.Sandbox do
                     compile_cache: [
                       type: :boolean,
                       default: true,
-                      doc: "Cache compiled components in the private per-user cache."
+                      doc: """
+                      Cache compiled components and checkpoint images on disk: in `:cache_dir` when
+                      set, otherwise in the private per-user cache. When `false`, `:cache_dir` is
+                      ignored.
+                      """
                     ],
                     cache_dir: [
                       type: {:or, [:string, nil]},
                       default: nil,
-                      doc:
-                        "Override the private component cache directory; unusable caches fall back to compilation."
+                      doc: """
+                      Override the private directory for compiled components and checkpoint images. Ordinary
+                      VMs compile in memory if this directory is unusable. When `:compile_cache` is
+                      `true`, checkpointable starts and restores fail if it is unusable.
+                      """
                     ],
                     emulator_flags: [
                       type: {:list, :string},

@@ -18,9 +18,13 @@ defmodule Kettlecorn.Sandbox.Instance do
   name, accessible only to this OS user, holding the guest's root (`root/`,
   mounted at `/`) and, out of the guest's reach, the launcher's stderr. On
   failure, removes what it created and raises.
+
+  `mode` is `:boot` for a VM that boots from the runtime. With `:checkpoint`,
+  it creates no `root/`: the launcher extracts the root stored in the
+  checkpoint archive.
   """
-  @spec prepare(Sandbox.t()) :: t()
-  def prepare(%Sandbox{} = s) do
+  @spec prepare(Sandbox.t(), :boot | :checkpoint) :: t()
+  def prepare(%Sandbox{} = s, mode \\ :boot) do
     base = s.instances_dir || System.tmp_dir!()
     suffix = 12 |> :crypto.strong_rand_bytes() |> Base.url_encode64(padding: false)
     dir = Path.join(base, "kettlecorn-" <> suffix)
@@ -30,7 +34,7 @@ defmodule Kettlecorn.Sandbox.Instance do
 
     try do
       File.chmod!(dir, 0o700)
-      populate!(s, dir)
+      if mode == :boot, do: populate!(s, dir)
       %__MODULE__{sandbox: s, dir: dir}
     rescue
       e ->
@@ -66,6 +70,7 @@ defmodule Kettlecorn.Sandbox.Instance do
     options =
       if(s.app, do: ["--app-dir", s.app], else: []) ++
         if(s.cacerts != [], do: ["--certificates", certificates], else: []) ++
+        cache_args(s) ++
         Enum.flat_map(code_paths(s), fn {source, guest} ->
           ["--copy-dir", Path.expand(source), "/" <> guest]
         end)
@@ -76,6 +81,9 @@ defmodule Kettlecorn.Sandbox.Instance do
       File.rm(certificates)
     end
   end
+
+  defp cache_args(%Sandbox{cache_dir: nil}), do: []
+  defp cache_args(%Sandbox{cache_dir: dir}), do: ["--cache-dir", Path.expand(dir)]
 
   @doc "The bundled launcher's executable and arguments for this instance."
   @spec command(t()) :: [String.t()]
@@ -115,7 +123,7 @@ defmodule Kettlecorn.Sandbox.Instance do
       grant_args(s.network, "--network"),
       grant_args(s.http, "--http"),
       if(s.compile_cache, do: [], else: ["--no-cache"]),
-      if(s.cache_dir, do: ["--cache-dir", Path.expand(s.cache_dir)], else: []),
+      cache_args(s),
       env,
       Enum.flat_map(code_paths(s), fn {_, guest} -> ["--code-path", "/" <> guest] end),
       Enum.flat_map(s.apps, fn app -> ["--app", to_string(app)] end),

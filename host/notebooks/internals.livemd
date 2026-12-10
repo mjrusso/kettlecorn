@@ -33,6 +33,7 @@ flowchart LR
   end
   vm -- "port: stdin frames" --> wasmtime
   wasmtime -- "local socket: output records" --> vm
+  vm <-->|"optional local socket: checkpoint control"| wasmtime
   subgraph wasmtime [launcher process]
     beam[beam.wasm: BEAM emulator] --- root["/ = a private copy of root/"]
   end
@@ -92,6 +93,8 @@ Kettlecorn.Sandbox.Instance.command(instance)
 The host passes limits, grants and guest options to the bundled launcher.
 `Kettlecorn.VM` adds a private `--output-socket` path when opening the port and
 requests one record of at most 64 KiB at a time, before decoding guest frames.
+For a VM started with `checkpointable: true` or `:checkpoint`, it also adds a
+`--live-control` socket that carries checkpoint requests.
 
 The private directory has an unguessable name and mode 0700. It holds the
 guest's root and, out of the guest's reach, the launcher's stderr:

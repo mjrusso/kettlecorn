@@ -241,7 +241,7 @@ impl Vm {
     /// Capture fails with [`Error::Checkpoint`] and the source keeps running if
     /// linear memory exceeds 128 MiB, the guest holds open files, sockets, or
     /// HTTP requests, or the VM exceeds the other
-    /// parking, transport, or private-root limits.
+    /// [capture limits](https://github.com/mjrusso/kettlecorn/blob/main/host/guides/checkpoints.md#capture-limits).
     /// Set [`VmOptions::max_memory`] to 128 MiB to enforce the memory limit
     /// while the VM runs.
     ///

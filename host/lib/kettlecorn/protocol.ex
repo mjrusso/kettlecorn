@@ -111,6 +111,9 @@ defmodule Kettlecorn.Protocol do
   defp envelope(%{type: :kettlecorn, event: :proxy_reply, id: id, result: result}),
     do: {:proxy_reply, id, proxy_result(result)}
 
+  defp envelope(%{type: :kettlecorn, event: :proxy_timeout, id: id}) when id in 1..0xFFFF_FFFF,
+    do: {:proxy_timeout, id}
+
   defp envelope(%{type: :kettlecorn, event: :late_load, module: module}) when is_binary(module),
     do: {:late_load, module}
 
@@ -160,6 +163,9 @@ defmodule Kettlecorn.Protocol do
     })
     |> frame!()
   end
+
+  def checkpoint_frame(id),
+    do: send_frame(id, call_frame!("kettlecorn_snapshot", {"checkpoint", id}, :infinity))
 
   def cast_frame!(target, request),
     do:

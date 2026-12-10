@@ -343,7 +343,7 @@ take checkpoints; other VMs return `Error::Checkpoint` from checkpoint
 operations. The VM that is captured is the source. `Vm::checkpoint`
 captures the source's memory and private root, resumes the source, and
 prepares the checkpoint for local restores. Start each restored VM with an
-unused restore generation,
+[unused restore generation](https://github.com/mjrusso/kettlecorn/blob/main/host/guides/checkpoints.md#restore-generations),
 including restored VMs started from checkpoints of other restored VMs.
 
 A capture fails if linear memory exceeds 128 MiB. The examples set
@@ -377,7 +377,7 @@ requests drain. Once the host starts sending the checkpoint request to the
 guest, the VM keeps rejecting requests until the guest replies or the VM
 stops, even if the caller stops waiting.
 Capture fails if the VM exceeds the
-capture limits.
+[capture limits](https://github.com/mjrusso/kettlecorn/blob/main/host/guides/checkpoints.md#capture-limits).
 
 `Vm::checkpoint` prepares the image for restores as soon as capture
 finishes; preparation is not limited by the capture timeout.
@@ -429,7 +429,8 @@ let captured = source.capture_checkpoint(std::time::Duration::from_secs(20)).awa
 let digest = captured.export("service.kc").await?;
 ```
 
-On the destination, load the same runtime build on the same platform.
+On the destination, load the same runtime build and follow the
+[restore requirements](https://github.com/mjrusso/kettlecorn/blob/main/host/guides/checkpoints.md#restore-requirements).
 Embedded Rust can import archives whose launch settings `VmOptions` can
 reproduce. `VmOptions` has no equivalent of Elixir's `:schedulers`, `:apps`,
 `:code_paths`, `:env`, or `:emulator_flags`, so Rust cannot import an archive

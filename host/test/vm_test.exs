@@ -104,7 +104,7 @@ defmodule Kettlecorn.VMTest do
     state = %{state | requests: %{state.requests | next_id: 0xFFFF_FFFF}}
     {:noreply, state} = VM.handle_cast({:send, Protocol.message_frame!("missing", "cast")}, state)
     assert_receive {_, {:command, second}}
-    assert <<_length::32, _type, 0::32, _rest::binary>> = IO.iodata_to_binary(second)
+    assert <<_length::32, _type, 1::32, _rest::binary>> = IO.iodata_to_binary(second)
     Requests.fail_all(state.requests, :normal)
   end
 

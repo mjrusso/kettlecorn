@@ -70,7 +70,8 @@ decoders listed in `host/.reach.exs` do no I/O. A new caller
 of one of these changes an invariant: update the rule and its comment with it.
 
 `host/test/property_test.exs` checks ETF and frame decoding and exercises
-reload replies and launcher report parsers with StreamData. Extend those
+reload replies, launcher report parsers, checkpoint control replies, archive
+restore, and proxy timeout events with StreamData. Extend those
 properties when changing the decoders. They must handle malformed input
 without raising or creating atoms.
 
@@ -151,8 +152,19 @@ runs `just lint typecheck docs`, `just test-rust-examples`, and
 - The protocol in `PROTOCOL.md` is shared by `c/src/framing.c`, the bridge in
   `c/nif/kettlecorn_bridge.c`, the guest app and
   `host/lib/kettlecorn/protocol.ex` (Elixir's frames and envelopes), and
-  `rust/src/protocol/mod.rs` (Rust's frames and proxy call payloads). Update
-  the affected owners and `PROTOCOL.md` together.
+  `rust/src/protocol/mod.rs` (Rust's frames and proxy call payloads). The
+  launcher control socket is shared by `rust/src/cli/live_checkpoint.rs`,
+  `Kettlecorn.VM.Checkpoint.Control` (message encoding) and
+  `Kettlecorn.VM.Checkpoint` (when each message is sent). The
+  `{"checkpoint", id}` call and its replies are shared by
+  `guest/lib/kettlecorn/snapshot.ex`, `Kettlecorn.Protocol.checkpoint_frame/1`
+  and `rust/src/protocol/mod.rs`. Update the affected owners and
+  `PROTOCOL.md` together.
+- The checkpoint WIT (`c/snapshot/world.wit`) is shared by `c/src/parking.c`
+  and `rust/src/engine/mod.rs` (the linker imports and the `resume` call);
+  the runtime manifest's `imports` lists its
+  functions. Change the `KCSNAP01` format tag in
+  `rust/src/engine/snapshot/portable.rs` when the archive layout changes.
 
 ## Releases
 

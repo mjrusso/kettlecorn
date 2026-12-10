@@ -30,6 +30,7 @@ defmodule Kettlecorn.VM.Output do
   end
 
   def path(output), do: Path.join(output.dir, "out")
+  def control_path(output), do: Path.join(output.dir, "ctl")
 
   def connect(output) do
     with {:ok, socket} <-

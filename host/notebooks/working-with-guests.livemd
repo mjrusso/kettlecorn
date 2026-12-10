@@ -6,8 +6,9 @@ Mix.install([{:kettlecorn, "~> 0.4.0"}])
 
 ## About this notebook
 
-Use a running VM for Erlang evaluation, GenServer calls, messages, and host
-calls. Examine how returned guest values differ from host values.
+Use a running VM for Erlang evaluation, GenServer calls, messages, host
+calls, late-load events, and checkpoints. Examine how returned guest values
+differ from host values.
 Start with [Getting started](getting-started.livemd) for installation,
 evaluation, isolation, and resource limits.
 
@@ -222,6 +223,49 @@ end
 
 Start a fresh VM to see the event again. See
 [preloading modules](../guides/sandbox.md#preloading-modules) for strict mode.
+
+## Checkpoint a VM
+
+Start a VM with `checkpointable: true` and `max_memory` set to 128 MiB, the
+largest guest memory a checkpoint can capture. Store a value in the guest,
+then save the VM and read the value back from a restored VM.
+
+```elixir
+suffix = 12 |> :crypto.strong_rand_bytes() |> Base.url_encode64(padding: false)
+directory = Path.join(System.tmp_dir!(), "kettlecorn-notebook-#{suffix}")
+File.mkdir!(directory)
+File.chmod!(directory, 0o700)
+
+options = [max_memory: 128 * 1024 * 1024]
+archive = Path.join(directory, "counter.kc")
+
+try do
+  {:ok, source} = Kettlecorn.start_link([checkpointable: true] ++ options)
+
+  try do
+    {:ok, %{"value" => :ok}} =
+      Kettlecorn.eval(source, ":persistent_term.put(:count, 5)")
+
+    {:ok, digest} = Kettlecorn.save_checkpoint(source, archive)
+    {:ok, restored} = Kettlecorn.start_link([checkpoint: {archive, digest, 0}] ++ options)
+
+    try do
+      {:ok, %{"value" => 5}} = Kettlecorn.eval(restored, ":persistent_term.get(:count)")
+    after
+      Kettlecorn.stop(restored)
+    end
+  after
+    Kettlecorn.stop(source)
+  end
+after
+  File.rm_rf!(directory)
+end
+```
+
+This cell creates a new archive and reserves generation 0 for its first restore
+attempt. Reserve a generation before each restore attempt. Use each generation
+once across all archives descended from the same original VM. See
+[Checkpoints](../guides/checkpoints.md) for restore requirements and capture limits.
 
 ## Stop the VM
 

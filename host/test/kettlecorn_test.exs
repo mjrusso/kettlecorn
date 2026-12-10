@@ -11,6 +11,11 @@ defmodule KettlecornTest do
     %{vm: vm}
   end
 
+  test "a VM started without checkpointable: true refuses a guest snapshot request", %{vm: vm} do
+    assert {:ok, %{"value" => {:unavailable, :unavailable}}} =
+             Kettlecorn.eval(vm, "{:wasm.snapshot_request(1), :wasm.snapshot_status()}")
+  end
+
   describe "eval/3" do
     test "guest application version matches the runtime manifest", %{vm: vm} do
       version = Kettlecorn.Runtime.load!(TestRuntime.runtime()).manifest.kettlecorn

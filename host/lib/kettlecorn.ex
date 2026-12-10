@@ -46,15 +46,21 @@ defmodule Kettlecorn do
   bindings and host-call replies, cannot contain functions: sending one raises
   `ArgumentError`, and a handler that returns one replies with an error.
 
+  Start a VM with `checkpointable: true` to save it with `save_checkpoint/3`
+  or `pause_and_save_checkpoint/3`, and start restored VMs with the
+  `:checkpoint` option. See the [Checkpoints guide](checkpoints.html).
+
   Options are keyword lists with unique keys. Unknown keys and invalid
   option values raise `ArgumentError`.
   """
 
+  alias Kettlecorn.LiveCheckpoint
   alias Kettlecorn.Options
   alias Kettlecorn.Protocol
   alias Kettlecorn.Reload
   alias Kettlecorn.Timeout
   alias Kettlecorn.VM
+  alias Kettlecorn.VM.Checkpoint
   alias Kettlecorn.VM.HostCalls
 
   require Options
@@ -99,8 +105,137 @@ defmodule Kettlecorn do
   @spec start(keyword()) :: {:ok, pid()} | {:error, term()}
   def start(opts \\ []), do: start_vm(&GenServer.start/3, opts)
 
+  @doc """
+  Requests capture after startup reports ready, saves the checkpoint to a new
+  file, stops the VM, and returns the archive's SHA-256 digest. Startup uses
+  `:boot_timeout`. Saving the checkpoint then has a 30-second deadline.
+
+  Pass boot options with `:owner`, `:name` and `:checkpoint` omitted; passing
+  any of them raises `ArgumentError`. Set `:handlers` or `:handler` for
+  boot-time host calls. Restore with `:checkpoint`, using the same runtime,
+  guest arguments and environment (`:schedulers`, `:apps`, `:code_paths`,
+  `:env`, `:emulator_flags`), filesystem and network grants, preload mode,
+  and guest memory, fuel, and lifetime limits. The archive supplies the
+  application. See [restore requirements](checkpoints.html#restore-requirements).
+  """
+  @spec save_boot_checkpoint(Path.t(), keyword()) :: {:ok, <<_::256>>} | {:error, term()}
+  def save_boot_checkpoint(path, opts \\ []) do
+    {vm_opts, _sandbox_opts} = VM.split_options!(opts)
+
+    if Enum.any?([:checkpoint, :owner, :name], &vm_opts[&1]),
+      do:
+        raise(ArgumentError, "omit :owner, :name, and :checkpoint when saving a boot checkpoint")
+
+    with {:ok, path} <- Checkpoint.path(path),
+         {:ok, vm} <-
+           opts
+           |> Keyword.put(:checkpointable, true)
+           |> Keyword.put_new(:stop_with, self())
+           |> start() do
+      try do
+        save_checkpoint(vm, path)
+      after
+        stop(vm)
+      end
+    end
+  end
+
+  @doc """
+  Saves a running VM to a new archive and returns its 32-byte SHA-256 digest.
+  The VM must have been started with `checkpointable: true` or restored with
+  `:checkpoint`; other VMs return `{:error, :checkpointing_disabled}`.
+  The source resumes after capture. Restore using the digest from trusted
+  host configuration.
+
+  Other errors:
+
+    * `:checkpoint_in_progress` - another save, a pause, or a resume is in
+      progress, or an earlier save timed out before the guest replied.
+    * `:timeout` - the deadline expired. A write in progress can still
+      publish the archive; retry with a new path. If the guest had not yet
+      replied to the checkpoint request, the VM keeps rejecting requests and
+      saves with `:checkpoint_in_progress` until it replies.
+    * `:requests_unsettled` - the deadline expired while waiting for the guest
+      to reply to pending calls.
+    * `:checkpoint_unavailable` - before or during the save, the host could
+      not decode a guest message: it was malformed, unrecognized, or exceeded
+      the `:max_message_size` decoding budget. Saves fail for the rest of the
+      VM's life.
+    * `:request_ids_exhausted` - the VM has used every request ID.
+    * `:checkpoint_control_too_large` - the path is too long for the launcher's
+      control message.
+    * `{:checkpoint_failed, reason}` - the launcher reported a failure and
+      the source keeps running. `reason` is one of:
+      * `:arm_rejected` - an earlier save's archive write is still running.
+      * `:host_calls_pending` - a guest call to the host was still pending
+        after five seconds. Retry after it finishes.
+      * `:interrupted_host_call` - a guest call to the host timed out,
+        raised, or lost its caller, and no earlier save reported it. The host
+        may still have acted on it: check its outcome, then retry.
+      * `:open_resources` - the guest held open files, sockets, or HTTP
+        requests. Close them, then retry.
+      * `:capture_refused` - the guest exceeded another
+        [capture limit](checkpoints.html#capture-limits).
+      * `:destination_exists` - a file already exists at `path`.
+      * `:write_failed` - the launcher could not write the archive.
+    * `{:vm_down, reason}` - the VM stopped.
+
+  An empty path returns `{:error, message}`. The timeout in milliseconds
+  covers draining requests, capture and writing.
+
+  From the start of the save until it finishes, requests return
+  `{:error, :checkpoint_in_progress}` and casts are discarded. The VM queues
+  `write_stdin/2` and `close_stdin/1` for delivery afterwards. Exceeding the
+  input queue's limits stops the VM with `:input_queue_full`.
+  """
+  @spec save_checkpoint(vm(), Path.t(), pos_integer()) :: {:ok, <<_::256>>} | {:error, term()}
+  def save_checkpoint(vm, path, timeout \\ 30_000) when timeout in 1..0xFFFF_FFFF,
+    do: save_checkpoint(vm, path, timeout, false)
+
+  @doc """
+  Saves a checkpoint and leaves the source paused. Returns the SHA-256
+  digest and a pause handle. The source resumes when the caller calls
+  `resume_checkpoint/1` or exits, or when the save fails. While paused,
+  requests return `{:error, :checkpoint_in_progress}`, casts are discarded,
+  and standard input is held until the VM resumes, subject to the same input
+  queue limits as `save_checkpoint/3`. Returns the same errors as
+  `save_checkpoint/3`.
+  """
+  @spec pause_and_save_checkpoint(vm(), Path.t(), pos_integer()) ::
+          {:ok, <<_::256>>, LiveCheckpoint.t()} | {:error, term()}
+  def pause_and_save_checkpoint(vm, path, timeout \\ 30_000) when timeout in 1..0xFFFF_FFFF,
+    do: save_checkpoint(vm, path, timeout, true)
+
+  defp save_checkpoint(vm, path, timeout, hold) do
+    with {:ok, path} <- Checkpoint.path(path) do
+      VM.checkpoint(vm, {:capture, path, hold}, timeout)
+    end
+  end
+
+  @doc """
+  Resumes the paused source VM and waits for it to accept requests again.
+  The wait lasts up to five seconds. After `{:error, :timeout}`, the VM
+  can still reject requests until the guest replies, and the handle is no
+  longer valid. After `{:error, {:checkpoint_failed, :not_paused}}`, which
+  means the launcher no longer holds the pause, the VM stays paused and the
+  handle remains valid.
+
+  While another resume, a save, or the release of a timed-out operation is
+  in progress, returns `{:error, :checkpoint_in_progress}`. A handle that
+  does not match the paused VM, for example after it resumed, returns
+  `{:error, :unknown_checkpoint}`. A VM that has stopped returns
+  `{:error, {:vm_down, reason}}`.
+  """
+  @spec resume_checkpoint(LiveCheckpoint.t()) :: :ok | {:error, term()}
+  def resume_checkpoint(%LiveCheckpoint{vm: vm, id: id}),
+    do: VM.checkpoint(vm, {:resume, id}, 5_000)
+
   defp start_vm(start, opts) do
     {vm_opts, sandbox_opts} = VM.split_options!(opts)
+
+    sandbox_opts =
+      if vm_opts[:checkpoint], do: Keyword.put(sandbox_opts, :cacerts, []), else: sandbox_opts
+
     vm_opts = [{:sandbox, Kettlecorn.Sandbox.new(sandbox_opts)} | vm_opts]
 
     start.(VM, vm_opts, Keyword.put(Keyword.take(opts, [:name]), :timeout, :infinity))
@@ -164,6 +299,11 @@ defmodule Kettlecorn do
     * `{:error, {:vm_down, reason}}` - the whole VM died.
     * `{:error, :request_queue_full}` - the unanswered request limit was reached;
       the evaluation request was not sent.
+    * `{:error, :checkpoint_in_progress}` - a checkpoint of this VM is being
+      saved or resumed, a timed-out checkpoint operation is being released,
+      or the VM is paused after a save; the request was not sent.
+    * `{:error, :request_ids_exhausted}` - a checkpointable or restored VM
+      has used every request ID; the request was not sent.
     * `{:error, :timeout}` - the proxy received no evaluator reply by
       `:timeout` + #{Timeout.evaluation(0).proxy} milliseconds, or the host received no
       guest reply by `:timeout` + #{Timeout.evaluation(0).host} milliseconds. An evaluator
@@ -233,9 +373,14 @@ defmodule Kettlecorn do
   Calls a GenServer registered as `target` in the guest, like `GenServer.call/3`.
 
   Returns `{:ok, reply}` or `{:error, reason}`. Common reasons are `:noproc`,
-  `:timeout`, `:request_queue_full`, `{:exit, inspected_reason}` and `{:vm_down, reason}`.
+  `:timeout`, `:request_queue_full`, `:checkpoint_in_progress`,
+  `{:exit, inspected_reason}` and `{:vm_down, reason}`.
   `:request_queue_full` means the VM's unanswered request limit was reached;
-  the request was not sent.
+  `:checkpoint_in_progress` means a checkpoint of this VM is being saved or
+  resumed, a timed-out checkpoint operation is being released, or the VM is
+  paused after a save. In both cases the request was not sent.
+  A checkpointable or restored VM that has used every request ID returns
+  `:request_ids_exhausted`.
   The guest can reject delivery with `:bad_payload` or `:bad_request`;
   a malformed proxy reply returns `{:bad_reply, term}`.
   After `timeout`, the host allows another #{Timeout.request(0).host} milliseconds
@@ -250,7 +395,9 @@ defmodule Kettlecorn do
 
   @doc """
   Casts `request` to a GenServer registered as `target` in the guest.
-  Returns `:ok` without confirming delivery.
+  Returns `:ok` without confirming delivery. Casts sent while a checkpoint
+  of this VM is being saved, or while the VM is paused after one, are
+  discarded.
   """
   @spec cast(vm(), atom() | String.t(), term()) :: :ok
   def cast(vm, target, request) do
@@ -264,7 +411,8 @@ defmodule Kettlecorn do
 
   Unlike `Kernel.send/2`, reports whether the target existed: `:ok`, or
   `{:error, reason}` with `:noproc`, `:bad_payload`, `:bad_request`,
-  `:request_queue_full` (rejected before transmission),
+  `:request_queue_full`, `:checkpoint_in_progress` or `:request_ids_exhausted`
+  (rejected before transmission),
   `:timeout` (no answer within `timeout` plus #{Timeout.request(0).host} milliseconds)
   or `{:vm_down, reason}`. A handle from another VM returns `{:error, :wrong_vm}`.
   """
@@ -322,7 +470,7 @@ defmodule Kettlecorn do
   @doc "Writes `data` to the guest's standard input."
   @spec write_stdin(vm(), iodata()) :: :ok
   def write_stdin(vm, data),
-    do: GenServer.cast(vm, {:frame, data |> Protocol.stdin_frame() |> Protocol.frame()})
+    do: GenServer.cast(vm, {:stdin, data |> Protocol.stdin_frame() |> Protocol.frame()})
 
   @doc """
   Signals the end of the guest's standard input.
@@ -330,7 +478,7 @@ defmodule Kettlecorn do
   """
   @spec close_stdin(vm()) :: :ok
   def close_stdin(vm),
-    do: GenServer.cast(vm, {:frame, Protocol.frame(Protocol.stdin_eof_frame())})
+    do: GenServer.cast(vm, {:stdin, Protocol.frame(Protocol.stdin_eof_frame())})
 
   @doc """
   Acknowledges `count` owner events after handling them, releasing their delivery

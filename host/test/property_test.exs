@@ -8,6 +8,7 @@ defmodule Kettlecorn.PropertyTest do
   alias Kettlecorn.{ETF, Pid, Protocol, Runtime}
   alias Kettlecorn.Reload.Reply
   alias Kettlecorn.Source.Report
+  alias Kettlecorn.VM.Checkpoint.Control.Reply, as: CheckpointReply
   alias Kettlecorn.VM.HostCalls
 
   # Loading a module creates atoms: load everything the decoders (and these
@@ -45,6 +46,60 @@ defmodule Kettlecorn.PropertyTest do
   end
 
   defp improper(list), do: Enum.reduce(Enum.drop(list, 1), hd(list), &[&1 | &2])
+
+  property "rejects malformed live checkpoint control replies without creating atoms" do
+    check all(
+            id <-
+              one_of([integer(-1000..-1), integer(0x1_0000_0000..0x1_0000_1000), string(:ascii)]),
+            unknown <- string(?0..?9, min_length: 1),
+            hex <- string(?0..?9, length: 63),
+            bytes <- binary(),
+            event <- member_of(["armed", "ready"])
+          ) do
+      wrong_id = JSON.encode!(%{"type" => event, "id" => id})
+      wrong_type = JSON.encode!(%{"type" => unknown, "id" => 1})
+      wrong_reason = JSON.encode!(%{"type" => "failed", "id" => 1, "reason" => unknown})
+
+      wrong_digest = JSON.encode!(%{"type" => "saved", "id" => 1, "digest" => "z" <> hex})
+
+      before = :erlang.system_info(:atom_count)
+      assert {:error, :invalid_checkpoint_reply} = CheckpointReply.decode(wrong_digest)
+      assert {:error, :invalid_checkpoint_reply} = CheckpointReply.decode(wrong_id)
+      assert {:error, :invalid_checkpoint_reply} = CheckpointReply.decode(wrong_type)
+      assert {:error, :invalid_checkpoint_reply} = CheckpointReply.decode(wrong_reason)
+      assert {:error, :invalid_checkpoint_reply} = CheckpointReply.decode(<<0, bytes::binary>>)
+      assert :erlang.system_info(:atom_count) == before
+    end
+  end
+
+  @tag :integration
+  @tag :tmp_dir
+  @tag timeout: 120_000
+  property "restore rejects malformed snapshots without booting a VM", %{tmp_dir: tmp} do
+    opts = TestRuntime.opts()
+    valid = Path.join(tmp, "valid.kc")
+    corrupt = Path.join(tmp, "corrupt.kc")
+    assert {:ok, digest} = Kettlecorn.save_boot_checkpoint(valid, opts)
+    assert {:ok, vm} = Kettlecorn.start([checkpoint: {valid, digest, 1}] ++ opts)
+    Kettlecorn.stop(vm)
+    size = File.stat!(valid).size
+    restore = [checkpoint: {corrupt, digest, 2}] ++ opts
+
+    check all(
+            offset <- one_of([integer(0..57), integer(58..(size - 1))]),
+            mask <- integer(1..255),
+            max_runs: 12
+          ) do
+      File.cp!(valid, corrupt)
+      File.chmod!(corrupt, 0o600)
+      {:ok, file} = :file.open(corrupt, [:binary, :read, :write])
+      {:ok, <<byte>>} = :file.pread(file, offset, 1)
+      :ok = :file.pwrite(file, offset, <<Bitwise.bxor(byte, mask)>>)
+      :ok = :file.close(file)
+
+      assert {:error, {:vm_down, {:exit_status, _, _diagnostic}}} = Kettlecorn.start(restore)
+    end
+  end
 
   property "decodes plain data exactly as binary_to_term does" do
     check all(term <- plain_term(), compressed <- boolean()) do
@@ -345,6 +400,15 @@ defmodule Kettlecorn.PropertyTest do
       envelope = %{type: :kettlecorn, event: :proxy_reply, id: id, result: result}
       frame = <<3, :erlang.term_to_binary(envelope)::binary>>
       assert Protocol.decode(frame, 64 * 1024 * 1024) == {:proxy_reply, id, result}
+    end
+  end
+
+  property "proxy timeout events only accept nonzero request IDs" do
+    check all(id <- one_of([integer(1..0xFFFFFFFF), plain_term()])) do
+      envelope = %{type: :kettlecorn, event: :proxy_timeout, id: id}
+      frame = <<3, :erlang.term_to_binary(envelope)::binary>>
+      expected = if id in 1..0xFFFFFFFF, do: {:proxy_timeout, id}, else: :unknown
+      assert Protocol.decode(frame, 1024 * 1024) == expected
     end
   end
 
