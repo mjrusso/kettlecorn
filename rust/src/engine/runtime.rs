@@ -97,7 +97,24 @@ pub(crate) struct GuestOptions {
     pub usage: Arc<Usage>,
 }
 
+pub(super) struct GuestSettings {
+    pub environment: Vec<(String, String)>,
+    pub arguments: Vec<String>,
+}
+
 impl GuestOptions {
+    pub(crate) fn use_guest_frame_limit(&mut self) {
+        self.env.insert(
+            "KETTLECORN_MAX_GUEST_FRAME_BYTES".into(),
+            crate::protocol::MAX_FRAME_BYTES.to_string(),
+        );
+    }
+
+    pub(super) fn checkpoint_transport(&mut self) {
+        self.use_guest_frame_limit();
+        self.blocking_filesystem = false;
+    }
+
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
             root: root.into(),
@@ -195,6 +212,7 @@ impl Runtime {
             !root.starts_with(&self.directory),
             "private root must be outside the runtime"
         );
+        let excluded = options.cache.checkpoint_staging_exclusions()?;
         root::populate(
             &self.directory.join("root"),
             &root,
@@ -203,6 +221,7 @@ impl Runtime {
                 .env
                 .get("KETTLECORN_CACERTFILE")
                 .map(String::as_str),
+            &excluded,
         )
     }
 
@@ -269,6 +288,10 @@ impl Runtime {
         })
     }
 
+    pub(super) fn snapshot_manifest(&self) -> Result<Vec<u8>> {
+        Ok(fs::read(self.directory.join("manifest.json"))?)
+    }
+
     pub(crate) fn runtime_applications(&self) -> Result<&RuntimeApplications, Error> {
         self.application
             .installed(&self.directory)
@@ -284,6 +307,13 @@ impl Runtime {
             "guest root must be a writable copy outside the runtime"
         );
         Ok(())
+    }
+
+    pub(super) fn guest_settings(&self, options: &GuestOptions) -> GuestSettings {
+        GuestSettings {
+            environment: self.environment(options),
+            arguments: self.arguments(options),
+        }
     }
 
     pub(crate) fn environment(&self, options: &GuestOptions) -> Vec<(String, String)> {

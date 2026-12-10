@@ -102,11 +102,15 @@ runs `just lint typecheck docs`, `just test-rust-examples`, and
   (`network: true`, `http: true`, `--network`, `--http` opt in). `beam.wasm` doesn't
   import `wasi:http`; only `beam-http.wasm` does.
 - Private-root population is implemented in the Rust launcher and invoked by
-  both entrypoints. Certificate selection stays at the host/CLI boundary;
-  only native code reads the guest certificate destination from launch config.
+  both entrypoints. It skips the checkpoint image cache directories (the
+  configured location and the per-user default) inside copied directories
+  and refuses a copy source inside one. The host and CLI select
+  certificates. Only native code reads the guest certificate destination
+  from launch config.
 - Each VM runs on a private copy of the runtime's root. Make the host's
   staging copy writable explicitly because the Nix store is read-only for
-  non-root users. A VM can mount that copy read-only.
+  non-root users. A VM can mount that copy read-only. A restored VM runs on a
+  private copy of the root stored in its archive.
 - Rust runtime preparation owns reusable engines and compiled components, and
   serializes compilation across clones. Executions own their stores and
   cancellation state; running a guest submits no compilation work.
@@ -174,7 +178,7 @@ change: the library refuses runtimes with another one.
   `nix flake check` after each. A new OTP release must match the host Erlang
   in nixpkgs, and every patch must still apply. An updated wasi-libc must
   still accept `c/snapshot/wasi-libc.patch`.
-- To update Wasmtime, edit the three exact `=` pins in `rust/Cargo.toml`,
+- To update Wasmtime, edit the four exact `=` pins in `rust/Cargo.toml`,
   run `cargo update -p wasmtime` with each manifest
   (`rust/Cargo.toml` and `examples/rust/Cargo.toml`), refresh the
   source hash in `flake.nix`, run `just docs-versions`, then run

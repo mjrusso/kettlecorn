@@ -1,11 +1,124 @@
 use super::*;
+use crate::engine::snapshot::gate::Release;
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+#[tokio::test]
+async fn closing_the_snapshot_transport_ends_a_live_preflight_wait() {
+    let gate = Arc::<CaptureGate>::default();
+    let _image = gate.arm(NonZeroU32::MIN, Release::Immediately);
+    let position = FramePosition::default();
+    let transport = SnapshotTransport {
+        gate: Some(gate.clone()),
+        position,
+    };
+    let mut wait = std::pin::pin!(gate.wait_and_approve(position, NonZeroU32::MIN));
+    assert!(futures_util::poll!(&mut wait).is_pending());
+
+    drop(transport);
+    assert!(matches!(
+        futures_util::poll!(&mut wait),
+        std::task::Poll::Ready(false)
+    ));
+}
+
+#[tokio::test]
+async fn checkpoint_admission_drains_requests_and_waits_for_guest_settlement() {
+    let (mut guest, peer) = tokio::io::duplex(64);
+    let (client, inbox) = Client::new(1, None, 0, Some(Arc::default()));
+    let (ready, _boot) = oneshot::channel();
+    let (_exit, exited) = oneshot::channel();
+    let session = tokio::spawn(run(
+        peer,
+        inbox,
+        ready,
+        Callbacks {
+            functions: HashMap::new(),
+            deadline: Duration::from_secs(1),
+            capacity: 1,
+        },
+        Duration::from_secs(5),
+        Output::default(),
+        exited,
+    ));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let (attempt, response) = {
+        let mut earlier =
+            std::pin::pin!(client.request(deadline, Duration::ZERO, true, |_| { Ok(vec![6; 4]) }));
+        assert!(futures_util::poll!(&mut earlier).is_pending());
+        let mut previous_frame = [0; 4];
+        timeout_at(deadline, guest.read_exact(&mut previous_frame))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(previous_frame, [6; 4]);
+
+        let mut checkpoint = std::pin::pin!(client.checkpoint(deadline, Release::Immediately));
+        assert!(futures_util::poll!(&mut checkpoint).is_pending());
+        assert!(matches!(
+            client
+                .request(deadline, Duration::ZERO, true, |_| unreachable!())
+                .await,
+            Err(Error::CheckpointInProgress)
+        ));
+        acknowledge(&mut guest, 1_u32.to_be_bytes()).await;
+        earlier.await.unwrap();
+
+        checkpoint.await.unwrap()
+    };
+    let expected = protocol::checkpoint_call(attempt.id.get()).unwrap();
+    let mut written = vec![0; expected.len()];
+    timeout_at(deadline, guest.read_exact(&mut written))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(written, expected);
+    drop(attempt);
+    drop(response);
+    assert!(matches!(
+        client
+            .request(deadline, Duration::ZERO, true, |_| unreachable!())
+            .await,
+        Err(Error::CheckpointInProgress)
+    ));
+
+    let settled = protocol::message_frame(vec![
+        (Value::atom("type"), Value::atom("kettlecorn")),
+        (Value::atom("event"), Value::atom("proxy_reply")),
+        (Value::atom("id"), Value::from(2)),
+        (Value::atom("result"), Value::atom("available")),
+    ]);
+    guest.write_all(&settled).await.unwrap();
+    let request = async {
+        loop {
+            match client
+                .request(deadline, Duration::ZERO, true, |_| Ok(vec![7; 4]))
+                .await
+            {
+                Err(Error::CheckpointInProgress) => tokio::task::yield_now().await,
+                result => break result.unwrap(),
+            }
+        }
+    };
+    let acknowledge_request = async {
+        let mut written = [0; 4];
+        guest.read_exact(&mut written).await.unwrap();
+        assert_eq!(written, [7; 4]);
+        acknowledge(&mut guest, 3_u32.to_be_bytes()).await;
+    };
+    timeout_at(deadline, async {
+        tokio::join!(request, acknowledge_request)
+    })
+    .await
+    .unwrap();
+    drop(client);
+    session.await.unwrap().unwrap();
+}
 
 #[tokio::test]
 async fn cancellation_discards_a_selected_frame_before_its_first_byte() {
     let (mut guest, mut peer) = tokio::io::duplex(64);
     peer.write_all(&[9; 64]).await.unwrap();
-    let (client, inbox) = Client::new(16, None);
+    let (client, inbox) = Client::new(16, None, 0, None);
     let (ready, _boot) = oneshot::channel();
     let (_exit, exited) = oneshot::channel();
     let session = run(
@@ -44,7 +157,7 @@ async fn cancellation_discards_a_selected_frame_before_its_first_byte() {
 #[tokio::test]
 async fn a_boot_reply_without_the_embedded_api_does_not_open_a_session() {
     let (mut guest, peer) = tokio::io::duplex(128);
-    let (_client, inbox) = Client::new(16, None);
+    let (_client, inbox) = Client::new(16, None, 0, None);
     let (ready, boot) = oneshot::channel();
     let (_exit, exited) = oneshot::channel();
     guest
@@ -85,7 +198,7 @@ async fn writer_runs_before_reader_drains_a_backlog() {
     let (mut guest, peer) = tokio::io::duplex(frame.len() * BACKLOG);
     guest.write_all(&frame.repeat(BACKLOG)).await.unwrap();
 
-    let (_client, inbox) = Client::new(16, None);
+    let (_client, inbox) = Client::new(16, None, 0, None);
     let (ready, _boot) = oneshot::channel();
     let (_exit, exited) = oneshot::channel();
     let served = Arc::new(AtomicUsize::new(0));
@@ -119,6 +232,7 @@ async fn writer_runs_before_reader_drains_a_backlog() {
         .now_or_never()
         .unwrap()
         .unwrap()
+        .1
         .unwrap();
     let expected = protocol::reply(&[0], Ok(Value::atom("ok"))).unwrap();
     assert_eq!(reply, expected[4..]);
@@ -126,26 +240,48 @@ async fn writer_runs_before_reader_drains_a_backlog() {
 
 #[test]
 fn request_ids_stop_at_exhaustion() {
-    let (client, _inbox) = Client::new(3, None);
-    assert_eq!(client.next_id().unwrap(), 1);
+    let (client, _inbox) = Client::new(3, None, 0, None);
+    assert_eq!(client.next_id().unwrap().get(), 1);
     client.last_id.store(u32::MAX - 1, Ordering::Relaxed);
-    assert_eq!(client.next_id().unwrap(), u32::MAX);
+    assert_eq!(client.next_id().unwrap().get(), u32::MAX);
     assert!(matches!(client.next_id(), Err(Error::RequestIdsExhausted)));
     assert!(matches!(client.next_id(), Err(Error::RequestIdsExhausted)));
 }
 
 #[tokio::test]
 async fn rejects_truncated_frames_and_lengths_above_the_drain_limit() {
-    let oversized = ((protocol::MAX_FRAME_BYTES + 1) as u32).to_be_bytes();
-    let above_drain = ((MAX_DRAIN_BYTES + 1) as u32).to_be_bytes();
+    let mut oversized = ((protocol::MAX_FRAME_BYTES + 1) as u32)
+        .to_be_bytes()
+        .to_vec();
+    oversized.push(protocol::MESSAGE_TAG);
     let truncated = read_frame(&mut oversized.as_slice()).await.unwrap_err();
-    let above_drain = read_frame(&mut above_drain.as_slice()).await.unwrap_err();
     assert_eq!(truncated.to_string(), "truncated oversized guest frame");
+
+    let (mut guest, mut reader) = tokio::io::duplex(8);
+    guest
+        .write_all(&((MAX_DRAIN_BYTES + 1) as u32).to_be_bytes())
+        .await
+        .unwrap();
+    let above_drain = timeout(Duration::from_secs(5), read_frame(&mut reader))
+        .await
+        .expect("reject the length while the guest stream is still open")
+        .unwrap_err();
     assert!(above_drain.to_string().contains("exceeds drain limit"));
 }
 
 async fn acknowledge(guest: &mut DuplexStream, id: [u8; 4]) {
-    let frame = [0, 0, 0, 6, 5, id[0], id[1], id[2], id[3], 0];
+    let frame = [
+        0,
+        0,
+        0,
+        6,
+        protocol::SEND_RESULT_TAG,
+        id[0],
+        id[1],
+        id[2],
+        id[3],
+        0,
+    ];
     guest.write_all(&frame).await.unwrap();
 }
 
@@ -154,7 +290,7 @@ async fn host_replies_stay_bounded_while_the_guest_stops_reading() {
     timeout(Duration::from_secs(10), async {
         let host_capacity = 6;
         let (mut guest, peer) = tokio::io::duplex(64);
-        let (client, inbox) = Client::new(16, None);
+        let (client, inbox) = Client::new(16, None, 0, None);
         let client = Arc::new(client);
         let (ready, _boot) = oneshot::channel();
         let (_exit, exited) = oneshot::channel();
@@ -243,7 +379,7 @@ async fn host_replies_stay_bounded_while_the_guest_stops_reading() {
         guest.read_exact(&mut body).await.unwrap();
         for index in 0..reply_count {
             if index > 0 {
-                body = read_frame(&mut guest).await.unwrap().unwrap();
+                body = read_frame(&mut guest).await.unwrap().1.unwrap();
             }
             let token = body[10];
             assert!(!std::mem::replace(&mut seen[usize::from(token)], true));
@@ -274,7 +410,7 @@ async fn host_replies_stay_bounded_while_the_guest_stops_reading() {
 #[tokio::test]
 async fn a_full_writer_keeps_reply_dispatch_and_deadlines_running() {
     let (mut guest, peer) = tokio::io::duplex(4 * 1024);
-    let (client, inbox) = Client::new(16, None);
+    let (client, inbox) = Client::new(16, None, 0, None);
     let client = Arc::new(client);
     let (ready, _boot) = oneshot::channel();
     let (_exit, exited) = oneshot::channel();
@@ -392,7 +528,7 @@ async fn after_the_guest_exits_forwards_buffered_output_and_ignores_requests_for
         .await
         .unwrap();
     drop(guest);
-    let (client, inbox) = Client::new(16, None);
+    let (client, inbox) = Client::new(16, None, 0, None);
     let (ready, boot) = oneshot::channel();
     let served = Arc::new(AtomicUsize::new(0));
     let calls = served.clone();
@@ -447,7 +583,7 @@ async fn guest_exit_aborts_pending_callbacks() {
         }
     }
     let (mut guest, peer) = tokio::io::duplex(1024);
-    let (_client, inbox) = Client::new(16, None);
+    let (_client, inbox) = Client::new(16, None, 0, None);
     let (ready, _boot) = oneshot::channel();
     let (exit, exited) = oneshot::channel();
     let started = Arc::new(AtomicUsize::new(0));
@@ -510,7 +646,7 @@ async fn a_cancel_notice_aborts_its_callback_and_frees_its_slot() {
         }
     }
     let (mut guest, peer) = tokio::io::duplex(1024);
-    let (_client, inbox) = Client::new(16, None);
+    let (_client, inbox) = Client::new(16, None, 0, None);
     let (ready, _boot) = oneshot::channel();
     let (_exit, exited) = oneshot::channel();
     let started = Arc::new(AtomicUsize::new(0));
@@ -581,7 +717,7 @@ async fn a_cancel_notice_aborts_its_callback_and_frees_its_slot() {
 #[tokio::test]
 async fn a_call_reusing_a_live_token_is_dropped() {
     let (mut guest, peer) = tokio::io::duplex(1024);
-    let (_client, inbox) = Client::new(16, None);
+    let (_client, inbox) = Client::new(16, None, 0, None);
     let (ready, _boot) = oneshot::channel();
     let (_exit, exited) = oneshot::channel();
     let counter = |count: Arc<AtomicUsize>| -> HostFunction {
@@ -655,10 +791,10 @@ async fn after_the_guest_exits_a_buffered_fatal_frame_ends_the_session_with_its_
         .write_all(&(1 + reason.len() as u32).to_be_bytes())
         .await
         .unwrap();
-    guest.write_all(&[4]).await.unwrap();
+    guest.write_all(&[protocol::FATAL_TAG]).await.unwrap();
     guest.write_all(reason).await.unwrap();
     drop(guest);
-    let (_client, inbox) = Client::new(16, None);
+    let (_client, inbox) = Client::new(16, None, 0, None);
     let (ready, _boot) = oneshot::channel();
     let (exit, exited) = oneshot::channel();
     exit.send(()).unwrap();
@@ -681,4 +817,91 @@ async fn after_the_guest_exits_a_buffered_fatal_frame_ends_the_session_with_its_
         error.to_string().contains("kettlecorn-fatal-test"),
         "{error:#}"
     );
+}
+
+#[tokio::test]
+async fn snapshot_preflight_requires_boot_and_a_settled_transport() {
+    fn approves(gate: &CaptureGate, position: FramePosition) -> bool {
+        gate.wait_and_approve(position, NonZeroU32::MIN)
+            .now_or_never()
+            == Some(true)
+    }
+
+    let gate = Arc::<CaptureGate>::default();
+    let _image = gate.arm(NonZeroU32::MIN, Release::Immediately);
+    let (streams, peer) = crate::engine::streams::Streams::memory_with_gate(
+        std::num::NonZeroUsize::new(128).unwrap(),
+        Some(gate.clone()),
+    );
+    let mut guest_input = Box::into_pin(streams.stdin.async_stream());
+    let mut guest_output = Box::into_pin(streams.stdout.async_stream());
+    let (_client, inbox) = Client::new(1, None, 0, Some(gate.clone()));
+    let (ready, boot) = oneshot::channel();
+    let (_exit, exited) = oneshot::channel();
+    let release = Arc::new(tokio::sync::Notify::new());
+    let callback: HostFunction = {
+        let release = release.clone();
+        Arc::new(move |_| {
+            let release = release.clone();
+            Box::pin(async move {
+                release.notified().await;
+                Ok(Value::atom("ok"))
+            })
+        })
+    };
+    let session = run(
+        peer,
+        inbox,
+        ready,
+        Callbacks {
+            functions: [("hold".into(), callback)].into(),
+            deadline: Duration::from_secs(5),
+            capacity: 1,
+        },
+        Duration::from_secs(5),
+        Output::default(),
+        exited,
+    );
+    pin_mut!(session);
+    let message = protocol::host_call_frame("hold", 0);
+    let reply = protocol::reply(&[0], Ok(Value::atom("ok"))).unwrap();
+    let boot_ready = protocol::message_frame(vec![
+        (Value::atom("type"), Value::atom("kettlecorn")),
+        (Value::atom("event"), Value::atom("boot_ready")),
+        (
+            Value::atom("embedded_api"),
+            Value::from(protocol::EMBEDDED_API),
+        ),
+    ]);
+    let mut position = FramePosition {
+        from_guest: (message.len() + boot_ready.len()) as u64,
+        to_guest: 0,
+    };
+
+    guest_output.write_all(&boot_ready).await.unwrap();
+    guest_output.write_all(&message[..6]).await.unwrap();
+    assert!(session.as_mut().now_or_never().is_none());
+    boot.await.unwrap();
+    assert!(!approves(&gate, position));
+
+    guest_output.write_all(&message[6..]).await.unwrap();
+    assert!(session.as_mut().now_or_never().is_none());
+    assert!(!approves(&gate, position));
+
+    release.notify_one();
+    let mut bytes = vec![0; reply.len()];
+    timeout(Duration::from_secs(5), async {
+        tokio::select! {
+            result = &mut session => panic!("transport stopped: {result:?}"),
+            result = guest_input.read_exact(&mut bytes) => result.unwrap(),
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(bytes, reply);
+    assert!(session.as_mut().now_or_never().is_none());
+    assert!(!approves(&gate, position));
+
+    position.to_guest = reply.len() as u64;
+    assert!(approves(&gate, position));
 }

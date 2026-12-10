@@ -15,6 +15,14 @@ pub enum Error {
     Preparation(anyhow::Error),
     Boot(anyhow::Error),
     BootDeadline,
+    /// A checkpoint capture, export, import, or restore failed.
+    Checkpoint(anyhow::Error),
+    /// The VM rejected the request because a checkpoint is in progress or the
+    /// VM is paused.
+    CheckpointInProgress,
+    /// The checkpoint deadline expired while earlier calls to the guest were
+    /// pending.
+    RequestsUnsettled,
     InvalidRequest(anyhow::Error),
     Backpressure,
     RequestIdsExhausted,
@@ -61,6 +69,13 @@ impl fmt::Display for Error {
             }
             Self::Boot(error) => contextual(formatter, "guest boot failed: ", error),
             Self::BootDeadline => formatter.write_str("guest boot deadline exceeded"),
+            Self::Checkpoint(error) => contextual(formatter, "VM checkpoint failed: ", error),
+            Self::CheckpointInProgress => {
+                formatter.write_str("guest requests are closed during a checkpoint")
+            }
+            Self::RequestsUnsettled => {
+                formatter.write_str("guest requests did not settle before the checkpoint deadline")
+            }
             Self::InvalidRequest(error) => contextual(formatter, "invalid request: ", error),
             Self::Backpressure => formatter.write_str("guest request capacity deadline exceeded"),
             Self::RequestIdsExhausted => {
@@ -110,6 +125,7 @@ impl std::error::Error for Error {
             | Self::InvalidOptions(error)
             | Self::Preparation(error)
             | Self::Boot(error)
+            | Self::Checkpoint(error)
             | Self::InvalidRequest(error)
             | Self::Execution(error)
             | Self::Application(error)

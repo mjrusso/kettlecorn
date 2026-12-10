@@ -2,6 +2,7 @@ mod application;
 mod project;
 mod reload;
 mod scripting;
+mod snapshot;
 mod support;
 
 #[cfg(feature = "cli")]

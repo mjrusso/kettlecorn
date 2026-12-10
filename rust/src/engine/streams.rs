@@ -1,5 +1,6 @@
 //! Bounded byte streams for embedding. No framing is added or removed.
 
+use super::snapshot::gate::CaptureGate;
 use std::io;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -30,13 +31,21 @@ impl Streams {
     /// Returns guest stdio and its host peer. Capacity bounds each direction;
     /// stderr is discarded. Closing the peer delivers stdin EOF without
     /// implicitly cancelling the guest.
+    #[cfg(test)]
     pub fn memory(capacity: std::num::NonZeroUsize) -> (Self, DuplexStream) {
+        Self::memory_with_gate(capacity, None)
+    }
+
+    pub(crate) fn memory_with_gate(
+        capacity: std::num::NonZeroUsize,
+        gate: Option<Arc<CaptureGate>>,
+    ) -> (Self, DuplexStream) {
         let (guest, peer) = tokio::io::duplex(capacity.get());
         let (reader, writer) = tokio::io::split(guest);
         (
             Self::new(
                 MemoryInput(Arc::new(Mutex::new(reader))),
-                MemoryOutput(Arc::new(Mutex::new(writer))),
+                MemoryOutput(Arc::new(Mutex::new(writer)), gate),
                 tokio::io::empty(),
             ),
             peer,
@@ -47,7 +56,10 @@ impl Streams {
 #[derive(Clone)]
 struct MemoryInput(Arc<Mutex<ReadHalf<DuplexStream>>>);
 #[derive(Clone)]
-struct MemoryOutput(Arc<Mutex<WriteHalf<DuplexStream>>>);
+struct MemoryOutput(
+    Arc<Mutex<WriteHalf<DuplexStream>>>,
+    Option<Arc<CaptureGate>>,
+);
 
 impl IsTerminal for MemoryInput {
     fn is_terminal(&self) -> bool {
@@ -84,7 +96,14 @@ impl AsyncWrite for MemoryOutput {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut *self.0.lock().unwrap()).poll_write(cx, buf)
+        let mut stream = self.0.lock().unwrap();
+        let result = Pin::new(&mut *stream).poll_write(cx, buf);
+        if let Poll::Ready(Ok(bytes)) = result
+            && let Some(gate) = &self.1
+        {
+            gate.record_guest_output(bytes);
+        }
+        result
     }
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut *self.0.lock().unwrap()).poll_flush(cx)

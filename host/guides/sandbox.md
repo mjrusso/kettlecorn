@@ -552,8 +552,9 @@ remain valid after eviction.
 In Elixir, use `compile_cache: false` to disable persistent caching or
 `cache_dir: path` to choose a private directory. `bin/kettlecorn-launch`
 accepts `--no-cache` and `--cache-dir`. In Rust, set `VmOptions::cache`.
-If the selected cache directory is unavailable or the component is too large
-to cache, the launcher compiles it in memory.
+Ordinary components compile in memory if the cache directory is unavailable
+or the component is too large to cache. Checkpointable starts, restores, and
+imports fail if an explicitly configured cache directory is unusable.
 
 The launcher populates the cache on first use. Release archives ship portable
 `.wasm`, since native artifacts also depend on CPU and engine settings.

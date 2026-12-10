@@ -8,6 +8,12 @@ pub(crate) const EMBEDDED_API: u32 = 1;
 pub(crate) const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 #[cfg(feature = "cli")]
 pub(crate) const MAX_HOST_FRAME_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const NO_HOST_HANDLER: &str = "no host handler";
+pub(crate) const STDOUT_TAG: u8 = 1;
+pub(crate) const STDERR_TAG: u8 = 2;
+pub(crate) const MESSAGE_TAG: u8 = 3;
+pub(crate) const FATAL_TAG: u8 = 4;
+pub(crate) const SEND_RESULT_TAG: u8 = 5;
 
 pub(crate) fn evaluation_value_limits() -> Value {
     // The event map, proxy reply, evaluation reply, and field map add four levels.
@@ -35,6 +41,7 @@ pub(crate) enum Event<'a> {
         id: u32,
         result: Result<Value>,
     },
+    ProxyTimeout(u32),
     HostCall {
         name: String,
         args: Value,
@@ -48,15 +55,15 @@ pub(crate) enum Event<'a> {
 
 pub(crate) fn event(frame: &[u8]) -> Result<Option<Event<'_>>> {
     match frame {
-        [3, payload @ ..] => {
+        [MESSAGE_TAG, payload @ ..] => {
             Ok(message(payload).unwrap_or_else(|error| Some(Event::Undecodable(error))))
         }
-        [fd @ (1 | 2), body @ ..] => Ok(Some(Event::Output {
-            stderr: *fd == 2,
+        [tag @ (STDOUT_TAG | STDERR_TAG), body @ ..] => Ok(Some(Event::Output {
+            stderr: *tag == STDERR_TAG,
             bytes: body,
         })),
-        [4, reason @ ..] => bail!("guest fatal error: {}", String::from_utf8_lossy(reason)),
-        [5, a, b, c, d, status] => Ok(Some(Event::SendResult {
+        [FATAL_TAG, reason @ ..] => bail!("guest fatal error: {}", String::from_utf8_lossy(reason)),
+        [SEND_RESULT_TAG, a, b, c, d, status] => Ok(Some(Event::SendResult {
             id: u32::from_be_bytes([*a, *b, *c, *d]),
             status: *status,
         })),
@@ -109,6 +116,11 @@ fn message(payload: &[u8]) -> Result<Option<Event<'static>>> {
                     .context("missing proxy reply result")
                     .and_then(etf::Term::value),
             }),
+            "proxy_timeout" => {
+                let id = id.context("missing proxy timeout ID")?.unsigned()?;
+                ensure!(id != 0, "zero proxy timeout ID");
+                Some(Event::ProxyTimeout(id))
+            }
             _ => None,
         },
         "host_call" => {
@@ -180,6 +192,19 @@ pub(crate) fn call(id: u32, target: &str, request: Value, proxy_timeout: u32) ->
         2,
         PROXY,
         call_payload(target, request, Value::Integer(proxy_timeout.into())),
+    )
+}
+
+pub(crate) fn checkpoint_call(id: u32) -> Result<Vec<u8>> {
+    send(
+        id,
+        2,
+        PROXY,
+        call_payload(
+            "kettlecorn_snapshot",
+            Value::Tuple(vec![Value::binary("checkpoint"), Value::from(id)]),
+            Value::atom("infinity"),
+        ),
     )
 }
 
@@ -260,7 +285,7 @@ pub(crate) fn host_call_frame(name: &str, token: u8) -> Vec<u8> {
 
 #[cfg(test)]
 pub(crate) fn message_frame(fields: Vec<(Value, Value)>) -> Vec<u8> {
-    let mut frame = vec![0, 0, 0, 0, 3];
+    let mut frame = vec![0, 0, 0, 0, MESSAGE_TAG];
     etf::encode(&Value::map(fields), &mut frame, 4 + MAX_FRAME_BYTES).unwrap();
     let len = (frame.len() - 4) as u32;
     frame[..4].copy_from_slice(&len.to_be_bytes());

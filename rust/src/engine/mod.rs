@@ -9,6 +9,7 @@ mod outgoing;
 mod root;
 mod runtime;
 pub(crate) mod runtime_applications;
+pub(crate) mod snapshot;
 pub(crate) mod streams;
 mod usage;
 
@@ -25,8 +26,10 @@ pub use runtime::{Filesystem, Preload, Runtime};
 pub(crate) use tokio_util::sync::CancellationToken as Cancellation;
 pub(crate) use usage::Usage;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use epoch::EpochClock;
+use sha2::Digest;
+use snapshot::gate::FramePosition;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
@@ -63,10 +66,51 @@ pub(crate) struct PreparedComponent {
     component: Component,
 }
 
+/// The BEAM component file that was compiled, and its SHA-256 digest.
+/// Checkpoint preparation rewrites a copy of these bytes, and the digest is
+/// part of an archive's compatibility identity.
+pub(crate) struct ComponentSource {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) digest: [u8; 32],
+}
+
 #[derive(Default)]
 pub(crate) struct Preparation {
     engines: [Option<Arc<EngineState>>; 2],
-    components: [Option<Arc<PreparedComponent>>; 4],
+    variants: [ComponentVariant; 2],
+}
+
+#[derive(Default)]
+struct ComponentVariant {
+    components: [Option<Arc<PreparedComponent>>; 2],
+    digest: Option<[u8; 32]>,
+    source: Option<Arc<ComponentSource>>,
+}
+
+impl ComponentVariant {
+    fn record_digest(&mut self, digest: [u8; 32]) -> Result<()> {
+        let recorded = self.digest.get_or_insert(digest);
+        anyhow::ensure!(
+            *recorded == digest,
+            "the BEAM component changed after it was compiled"
+        );
+        Ok(())
+    }
+}
+
+impl Preparation {
+    fn source(&mut self, runtime: &Runtime, http: bool) -> Result<Arc<ComponentSource>> {
+        let variant = &mut self.variants[usize::from(http)];
+        if let Some(source) = &variant.source {
+            return Ok(source.clone());
+        }
+        let bytes = std::fs::read(runtime.component(http)).context("read BEAM component")?;
+        let digest = sha2::Sha256::digest(&bytes).into();
+        variant.record_digest(digest)?;
+        let source = Arc::new(ComponentSource { bytes, digest });
+        variant.source = Some(source.clone());
+        Ok(source)
+    }
 }
 
 #[derive(Clone)]
@@ -110,6 +154,10 @@ impl wasmtime_wasi_http::WasiHttpView for State {
 }
 
 fn engine(fuel: bool) -> Result<Engine> {
+    Ok(Engine::new(&engine_config(fuel))?)
+}
+
+fn engine_config(fuel: bool) -> Config {
     let mut config = Config::new();
     config
         .wasm_component_model_async(true)
@@ -118,18 +166,13 @@ fn engine(fuel: bool) -> Result<Engine> {
         .parallel_compilation(true)
         .epoch_interruption(true)
         .consume_fuel(fuel);
-    Ok(Engine::new(&config)?)
+    config
 }
 
 impl Runtime {
     pub(crate) fn prepare(&self, options: GuestOptions) -> Result<PreparedRuntime, crate::Error> {
-        self.validate(&options)
+        self.stage_guest_root(&options)
             .map_err(crate::Error::InvalidOptions)?;
-        if let Filesystem::ReadOnly { writable_dirs } = &options.filesystem {
-            writable_dirs
-                .stage(&options.root)
-                .map_err(crate::Error::InvalidOptions)?;
-        }
         let compiled = self.prepare_variant(
             options.http.granted(),
             options.max_fuel.is_some(),
@@ -141,6 +184,25 @@ impl Runtime {
             compiled,
             options,
         })
+    }
+
+    /// Returns the bytes and digest of the BEAM component for the `http`
+    /// variant. The first call reads the file and keeps it.
+    pub(crate) fn component_source(&self, http: bool) -> Result<Arc<ComponentSource>> {
+        #[cfg(not(feature = "http"))]
+        anyhow::ensure!(!http, "this launcher was built without HTTP support");
+        self.preparation
+            .lock()
+            .map_err(|_| anyhow::anyhow!("runtime preparation panicked"))?
+            .source(self, http)
+    }
+
+    pub(crate) fn stage_guest_root(&self, options: &GuestOptions) -> Result<()> {
+        self.validate(options)?;
+        if let Filesystem::ReadOnly { writable_dirs } = &options.filesystem {
+            writable_dirs.stage(&options.root)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn prepare_variant(
@@ -156,67 +218,239 @@ impl Runtime {
                 "this launcher was built without HTTP support"
             )));
         }
-        let index = usize::from(http) * 2 + usize::from(fuel);
+        let index = usize::from(fuel);
+        let variant_index = usize::from(http);
         let mut preparation = self.preparation.lock().map_err(|_| {
             crate::Error::Preparation(anyhow::anyhow!("runtime preparation panicked"))
         })?;
-        if preparation.components[index].is_none() {
-            let engine_index = usize::from(fuel);
-            if preparation.engines[engine_index].is_none() {
+        if preparation.variants[variant_index].components[index].is_none() {
+            if preparation.engines[index].is_none() {
                 let engine = engine(fuel).map_err(crate::Error::Preparation)?;
                 let clock = EpochClock::start(engine.clone());
-                preparation.engines[engine_index] = Some(Arc::new(EngineState { engine, clock }));
+                preparation.engines[index] = Some(Arc::new(EngineState { engine, clock }));
             }
-            let engine = preparation.engines[engine_index].as_ref().unwrap().clone();
-            let component = cache.compile(&engine.engine, &self.component(http), guest_root)?;
-            preparation.components[index] = Some(Arc::new(PreparedComponent { engine, component }));
+            let engine = preparation.engines[index].as_ref().unwrap().clone();
+            let (component, digest) =
+                cache.compile(&engine.engine, &self.component(http), guest_root)?;
+            preparation.variants[variant_index]
+                .record_digest(digest)
+                .map_err(crate::Error::Preparation)?;
+            preparation.variants[variant_index].components[index] =
+                Some(Arc::new(PreparedComponent { engine, component }));
         }
-        Ok(preparation.components[index].as_ref().unwrap().clone())
+        Ok(preparation.variants[variant_index].components[index]
+            .as_ref()
+            .unwrap()
+            .clone())
     }
 }
 
+#[cfg(test)]
+type WallClockSetup = dyn Fn(&mut wasmtime_wasi::WasiCtxBuilder) + Send + Sync;
+
+pub(crate) struct Start {
+    prepared: PreparedRuntime,
+    mode: StartMode,
+    clock: snapshot::Clock,
+    owned_root: Option<tempfile::TempDir>,
+    lifetime_deadline: Option<Instant>,
+    #[cfg(test)]
+    wall_clock: Option<Box<WallClockSetup>>,
+}
+
+pub(crate) struct CheckpointCapture {
+    pub(crate) live: snapshot::live::LiveCapture,
+    pub(crate) inputs: Arc<snapshot::live::Inputs>,
+}
+
+enum StartMode {
+    Boot,
+    Restore {
+        point: snapshot::ResumePoint,
+        generation: snapshot::RestoreGeneration,
+    },
+}
+
 impl PreparedRuntime {
+    pub(crate) fn options(&self) -> &GuestOptions {
+        &self.options
+    }
+
+    pub(crate) fn supports_live_checkpoint(&self) -> bool {
+        self.compiled
+            .component
+            .component_type()
+            .get_import(&self.compiled.engine.engine, "snapshot-live-preflight")
+            .is_some()
+    }
+
+    pub(crate) fn boot(self) -> Start {
+        self.start(StartMode::Boot)
+    }
+
+    fn restore(
+        self,
+        point: snapshot::ResumePoint,
+        generation: snapshot::RestoreGeneration,
+    ) -> Start {
+        self.start(StartMode::Restore { point, generation })
+    }
+
+    fn start(self, mode: StartMode) -> Start {
+        let clock = snapshot::Clock::new(mode.monotonic_offset());
+        Start {
+            prepared: self,
+            mode,
+            clock,
+            owned_root: None,
+            lifetime_deadline: None,
+            #[cfg(test)]
+            wall_clock: None,
+        }
+    }
+
     pub(crate) async fn run(
         self,
         streams: streams::Streams,
         cancel: Cancellation,
     ) -> ExecutionOutcome {
-        self.execute(streams, cancel)
+        self.boot().run(streams, cancel).await
+    }
+}
+
+impl StartMode {
+    fn monotonic_offset(&self) -> u64 {
+        match self {
+            Self::Boot => 0,
+            Self::Restore { point, .. } => point.monotonic_ns,
+        }
+    }
+}
+
+impl Start {
+    pub(crate) fn options(&self) -> &GuestOptions {
+        self.prepared.options()
+    }
+
+    pub(crate) fn checkpointable(
+        self,
+        inputs: Arc<snapshot::live::Inputs>,
+    ) -> (Self, CheckpointCapture) {
+        let live =
+            snapshot::live::LiveCapture::new(self.options().root.clone(), self.clock.clone());
+        (self, CheckpointCapture { live, inputs })
+    }
+
+    #[cfg(test)]
+    fn with_wall_clock(
+        mut self,
+        clock: impl wasmtime_wasi::HostWallClock + Clone + Sync + 'static,
+    ) -> Self {
+        self.wall_clock = Some(Box::new(move |builder| {
+            builder.wall_clock(clock.clone());
+        }));
+        self
+    }
+
+    pub(crate) fn with_owned_root(mut self, root: tempfile::TempDir) -> Self {
+        self.owned_root = Some(root);
+        self
+    }
+
+    pub(crate) fn into_owned_root(self) -> Option<tempfile::TempDir> {
+        self.owned_root
+    }
+
+    pub(crate) fn last_request(&self) -> u32 {
+        match &self.mode {
+            StartMode::Boot => 0,
+            StartMode::Restore { point, .. } => point.last_request.get(),
+        }
+    }
+
+    pub(crate) async fn run(
+        self,
+        streams: streams::Streams,
+        cancel: Cancellation,
+    ) -> ExecutionOutcome {
+        self.execute(streams, cancel, None)
             .await
             .unwrap_or_else(|error| ExecutionOutcome::Failed { error })
     }
 
-    async fn execute(
+    pub(crate) async fn execute(
         &self,
         streams: streams::Streams,
         cancel: Cancellation,
+        capture: Option<snapshot::live::LiveCapture>,
     ) -> Result<ExecutionOutcome> {
         if cancel.is_cancelled() {
             return Ok(ExecutionOutcome::Cancelled);
         }
-        let options = &self.options;
-        let deadline = options
-            .max_lifetime
-            .map(|duration| {
-                Instant::now()
-                    .checked_add(duration)
-                    .ok_or_else(|| anyhow::anyhow!("guest lifetime is too large"))
-            })
-            .transpose()?;
-        let engine = &self.compiled.engine.engine;
-        let component = &self.compiled.component;
+        let options = self.options();
+        let deadline = match self.lifetime_deadline {
+            Some(deadline) => Some(deadline),
+            None => lifetime_deadline(options.max_lifetime)?,
+        };
+        let engine = &self.prepared.compiled.engine.engine;
+        let component = &self.prepared.compiled.component;
+        let checkpointable = capture.is_some();
+        let capture = capture.map(Arc::new);
+        let live_preflight = capture.as_ref().map(|capture| capture.gate.clone());
+        let metered = options.max_fuel.is_some();
         let mut linker = Linker::<State>::new(engine);
         wasmtime_wasi::p3::add_to_linker(&mut linker)?;
         linker
             .root()
-            .func_wrap("snapshot-enabled", |_, (): ()| Ok((false,)))?;
-        linker.root().func_wrap(
+            .func_wrap("snapshot-enabled", move |_, (): ()| Ok((checkpointable,)))?;
+        linker.root().func_wrap_async(
             "snapshot-live-preflight",
-            |_, (_, _, _): (u64, u64, u32)| Ok((false,)),
+            move |_, (to_guest, from_guest, attempt): (u64, u64, u32)| {
+                let live_preflight = live_preflight.clone();
+                Box::new(async move {
+                    let Some(gate) = live_preflight else {
+                        return Ok((false,));
+                    };
+                    let Some(attempt) = std::num::NonZeroU32::new(attempt) else {
+                        return Ok((false,));
+                    };
+                    Ok((gate
+                        .preflight(
+                            FramePosition {
+                                to_guest,
+                                from_guest,
+                            },
+                            attempt,
+                        )
+                        .await,))
+                })
+            },
         )?;
-        linker.root().func_wrap(
+        linker.root().func_wrap_async(
             "snapshot-point",
-            |_, (_, _, _): (WasmList<u8>, u64, u64)| Ok((Err::<(), ()>(()),)),
+            move |store, (image, to_guest, from_guest): (WasmList<u8>, u64, u64)| {
+                let capture_point = capture.clone();
+                Box::new(async move {
+                    let empty = store.data().table.is_empty();
+                    let position = FramePosition {
+                        to_guest,
+                        from_guest,
+                    };
+                    let fuel = metered.then(|| store.get_fuel()).transpose()?;
+                    let accepted = if let Some(capture) = capture_point {
+                        let bytes = if empty {
+                            Ok(image.as_le_slice(&store))
+                        } else {
+                            Err(snapshot::live::OpenResources)
+                        };
+                        capture.capture(bytes, position, fuel, deadline).await
+                    } else {
+                        false
+                    };
+                    let result = if accepted { Ok(()) } else { Err(()) };
+                    Ok((result,))
+                })
+            },
         )?;
         let sockets = match &options.network {
             NetworkAccess::Only(rules) => {
@@ -238,14 +472,20 @@ impl PreparedRuntime {
             wasmtime_wasi_http::p3::add_to_linker(&mut linker)?;
         }
 
+        let guest = self.prepared.runtime.guest_settings(options);
         let mut builder = WasiCtx::builder();
         builder
             .stdin(streams.stdin)
             .stdout(streams.stdout)
             .stderr(streams.stderr)
-            .envs(&self.runtime.environment(options))
-            .args(&self.runtime.arguments(options))
+            .envs(&guest.environment)
+            .args(&guest.arguments)
             .allow_blocking_current_thread(options.blocking_filesystem);
+        builder.monotonic_clock(self.clock.clone());
+        #[cfg(test)]
+        if let Some(configure) = &self.wall_clock {
+            configure(&mut builder);
+        }
         for (host, guest, permissions) in options.filesystem.preopens(&options.root) {
             builder.preopened_dir(host, guest, permissions)?;
         }
@@ -321,7 +561,20 @@ impl PreparedRuntime {
         });
         store.set_epoch_deadline(1);
         let usage = options.usage.clone();
-        let execution = self.compiled.engine.clock.drive(async {
+        let execution = self.prepared.compiled.engine.clock.drive(async {
+            if let StartMode::Restore { generation, .. } = &self.mode {
+                let instance = linker.instantiate_async(&mut *store, component).await?;
+                let resume = instance.get_typed_func::<(u32, bool), ()>(&mut *store, "resume")?;
+                usage.instantiated();
+                store
+                    .run_concurrent(async move |store| {
+                        resume
+                            .call_concurrent(store, (generation.ordinal(), checkpointable))
+                            .await
+                    })
+                    .await??;
+                return Ok(ExecutionOutcome::Exited { code: 0 });
+            }
             let command = Command::instantiate_async(&mut *store, component, &linker).await?;
             usage.instantiated();
             let result = store
@@ -351,6 +604,16 @@ impl PreparedRuntime {
             other => other,
         }
     }
+}
+
+pub(crate) fn lifetime_deadline(lifetime: Option<std::time::Duration>) -> Result<Option<Instant>> {
+    lifetime
+        .map(|duration| {
+            Instant::now()
+                .checked_add(duration)
+                .ok_or_else(|| anyhow::anyhow!("guest lifetime is too large"))
+        })
+        .transpose()
 }
 
 pub(crate) async fn expiration(deadline: Option<tokio::time::Instant>) {
@@ -500,6 +763,17 @@ mod tests {
         }
         drop(executor);
         assert!(!base.path().join("cache").exists());
+    }
+
+    #[test]
+    fn a_source_read_after_compiling_must_match_the_compiled_digest() {
+        let (_base, runtime, options) = fixture();
+        runtime.prepare(options).unwrap();
+        let path = runtime.component(false);
+        let mut changed = fs::read(&path).unwrap();
+        changed.push(0);
+        fs::write(&path, changed).unwrap();
+        assert!(runtime.component_source(false).is_err());
     }
 
     #[tokio::test]

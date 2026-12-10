@@ -16,6 +16,9 @@
 //! [`Runtime::compile_project`] for Mix projects. Both build the application
 //! in a separate guest. Boot the resulting [`ApplicationBundle`] with
 //! [`VmOptions::app_dir`].
+//! Use [`Runtime::start_checkpointable`] and [`Vm::checkpoint`] to capture a
+//! running VM and restore copies, or [`CapturedCheckpoint::export`] and
+//! [`Runtime::import_checkpoint`] to move a checkpoint between hosts.
 
 mod application;
 #[cfg(feature = "cli")]
@@ -43,5 +46,6 @@ pub use error::Error;
 pub use num_bigint::BigInt;
 pub use protocol::Value;
 pub use vm::{
-    EvalOptions, EvalValue, Evaluation, Language, ScriptError, Shutdown, Stats, Vm, VmOptions,
+    CapturedCheckpoint, EvalOptions, EvalValue, Evaluation, Language, PausedVm, PreparedCheckpoint,
+    ScriptError, Shutdown, Stats, Vm, VmOptions,
 };

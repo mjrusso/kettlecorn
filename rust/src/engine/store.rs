@@ -5,9 +5,11 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+const CHECKPOINT_CACHE: &str = "live-checkpoints";
 
 pub(super) const CACHE_BYTES: u64 = 256 * 1024 * 1024;
 
@@ -23,27 +25,54 @@ pub enum CacheLocation {
     Disabled,
     /// Use a private directory owned by the current user.
     ///
-    /// If the directory is unusable, component compilation falls back to
-    /// in-memory compilation. Application and package builds return
-    /// [`crate::Error::InvalidOptions`].
+    /// If the directory is unusable, ordinary runtime components compile in
+    /// memory. Checkpointable starts and checkpoint imports return an error.
+    /// Application and package builds return [`crate::Error::InvalidOptions`].
     Directory(PathBuf),
 }
 
 impl CacheLocation {
+    pub(super) fn checkpoint_staging_exclusions(&self) -> Result<Vec<PathBuf>> {
+        let configured = match self {
+            Self::Directory(path) if !path.as_os_str().is_empty() => Some(path.clone()),
+            _ => None,
+        };
+        [configured, per_user_directory(CHECKPOINT_CACHE)]
+            .into_iter()
+            .flatten()
+            .map(cache_staging_path)
+            .collect()
+    }
+
+    pub(crate) fn open_checkpoint_cache(
+        &self,
+        root: Option<&Path>,
+    ) -> Result<Option<File>, crate::Error> {
+        self.open_directory(CHECKPOINT_CACHE, root)
+    }
+
+    fn path(&self, namespace: &str) -> Option<PathBuf> {
+        match self {
+            Self::Disabled => None,
+            Self::PerUser => per_user_directory(namespace),
+            Self::Directory(path) => Some(path.clone()),
+        }
+    }
+
     pub(crate) fn open_directory(
         &self,
         namespace: &str,
         guest_root: Option<&Path>,
     ) -> Result<Option<File>, crate::Error> {
-        match self {
-            Self::Disabled => Ok(None),
-            Self::PerUser => Ok(per_user_directory(namespace)
-                .and_then(|path| trusted_directory(&path, guest_root).ok())),
-            Self::Directory(path) => trusted_directory(path, guest_root)
-                .with_context(|| format!("open {namespace} cache at {}", path.display()))
-                .map(Some)
-                .map_err(crate::Error::InvalidOptions),
-        }
+        self.path(namespace)
+            .map(|path| match trusted_directory(&path, guest_root) {
+                Ok(directory) => Ok(Some(directory)),
+                Err(_) if matches!(self, Self::PerUser) => Ok(None),
+                Err(error) => Err(crate::Error::InvalidOptions(
+                    error.context(format!("open {namespace} cache at {}", path.display())),
+                )),
+            })
+            .unwrap_or(Ok(None))
     }
 }
 
@@ -269,6 +298,24 @@ pub(super) fn staged_target<'a>(name: &'a str, suffix: &str) -> Option<&'a str> 
 pub(super) fn staging_name(target: &str, suffix: &str) -> Result<String> {
     let time = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     Ok(format!(".{target}.{}.{time}{suffix}", std::process::id()))
+}
+
+fn cache_staging_path(path: PathBuf) -> Result<PathBuf> {
+    let path = std::path::absolute(path)?;
+    // The cache may not exist yet. Canonicalize its deepest existing ancestor and
+    // append the rest, so the exclusion still matches after another VM creates it.
+    let (ancestor, mut canonical) = path
+        .ancestors()
+        .find_map(|ancestor| ancestor.canonicalize().ok().map(|path| (ancestor, path)))
+        .context("resolve checkpoint cache parent")?;
+    for component in path.strip_prefix(ancestor)?.components() {
+        if component == Component::ParentDir {
+            canonical.pop();
+        } else {
+            canonical.push(component);
+        }
+    }
+    Ok(canonical)
 }
 
 fn per_user_directory(namespace: &str) -> Option<PathBuf> {

@@ -1,7 +1,9 @@
-mod transport;
+mod checkpoint;
+pub use checkpoint::{CapturedCheckpoint, PausedVm, PreparedCheckpoint};
+pub(crate) mod transport;
 
 use crate::engine::{
-    CacheLocation, Cancellation, ExecutionOutcome, GuestOptions, RootOptions, Usage,
+    CacheLocation, Cancellation, ExecutionOutcome, GuestOptions, RootOptions, Start, Usage,
     streams::Streams,
 };
 use crate::protocol::{self, Value};
@@ -31,6 +33,7 @@ const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Guest configuration, limits, and host callbacks for [`Runtime::start`].
 /// Create with [`VmOptions::default`] and set the public fields before starting a VM.
+#[derive(Clone)]
 pub struct VmOptions {
     /// Maximum wait for preparation, private-root copying, and guest boot. Defaults to 60 seconds.
     /// Expiry does not interrupt blocking preparation already in progress.
@@ -60,11 +63,14 @@ pub struct VmOptions {
     pub filesystem: Filesystem,
     /// Cooked Mix bundle copied into the guest at `/app`. Defaults to none.
     pub app_dir: Option<PathBuf>,
-    /// Cache for compiled runtime components. Defaults to
-    /// [`CacheLocation::PerUser`].
+    /// Cache for runtime components and compiled checkpoint images. Defaults
+    /// to [`CacheLocation::PerUser`].
     ///
     /// Each HTTP and fuel variant uses this setting when first prepared. Later
     /// starts on the same `Runtime` reuse that variant.
+    ///
+    /// Checkpointable starts and imports fail if an explicitly configured
+    /// cache directory is unusable.
     pub cache: CacheLocation,
     /// Timeout for waiting on an async Rust callback. Defaults to five seconds.
     /// Independent of the guest's host-call timeout. It cannot interrupt blocking work.
@@ -78,7 +84,9 @@ pub struct VmOptions {
     /// or after any part of a frame has been written, closes the VM.
     pub frame_write_timeout: Duration,
     /// Maximum in-flight requests to the guest, including queued writes. Defaults to 16.
-    /// A written request can retain its slot after the caller stops waiting.
+    /// A written request keeps its slot until the guest replies or its deadline
+    /// passes, even if the caller stops waiting. In checkpointable and restored VMs,
+    /// a delivered call keeps its slot until the guest replies.
     pub max_pending_requests: NonZeroUsize,
     /// Maximum calls from the guest, including replies waiting to be written. Defaults to four.
     /// Excess calls get an error while the rejection queue has room and can time out when it fills.
@@ -130,6 +138,35 @@ impl Default for VmOptions {
 }
 
 impl VmOptions {
+    fn validate(&self) -> Result<(), Error> {
+        if self.frame_write_timeout.is_zero() {
+            return Err(Error::InvalidOptions(anyhow!(
+                "frame_write_timeout must be positive"
+            )));
+        }
+        if Instant::now()
+            .checked_add(self.frame_write_timeout)
+            .is_none()
+        {
+            return Err(Error::InvalidOptions(anyhow!(
+                "frame_write_timeout exceeds the clock range"
+            )));
+        }
+        let max_requests = Semaphore::MAX_PERMITS.min(u32::MAX as usize);
+        if self.max_pending_requests.get() > max_requests {
+            return Err(Error::InvalidOptions(anyhow!(
+                "max_pending_requests exceeds {max_requests}"
+            )));
+        }
+        if self.max_host_calls.get() > Semaphore::MAX_PERMITS {
+            return Err(Error::InvalidOptions(anyhow!(
+                "max_host_calls exceeds {}",
+                Semaphore::MAX_PERMITS
+            )));
+        }
+        Ok(())
+    }
+
     /// Registers an async function callable through `Kettlecorn.Host.call/3`.
     /// Arguments arrive as a [`Value::Map`]. Success returns `{:ok, value}` to the guest;
     /// an error string returns `{:error, binary_reason}`. Registering a name again replaces it.
@@ -253,12 +290,18 @@ pub struct Stats {
 
 /// A running Kettlecorn VM.
 ///
-/// A VM allocates up to `u32::MAX` request IDs for evals, calls, and casts.
-/// Request IDs are never reused. Host replies do not consume these IDs. When the
-/// IDs run out, further requests return [`Error::RequestIdsExhausted`].
-/// Start a new VM to submit more requests.
+/// A VM allocates up to `u32::MAX` request IDs for evals, calls, casts, and
+/// checkpoint captures. A restored VM allocates IDs above the last one saved
+/// in its checkpoint. Host replies use a separate ID. Further requests return
+/// [`Error::RequestIdsExhausted`] when IDs run out. Start a new VM to continue.
+///
+/// In a VM that supports checkpoints, [`Vm::eval`], [`Vm::call`], and
+/// [`Vm::cast`] return [`Error::CheckpointInProgress`] without sending
+/// anything while a capture is in progress or the VM is paused. Casts are
+/// rejected, not discarded as in the Elixir API.
 pub struct Vm {
     pub(crate) runtime: Runtime,
+    checkpoint: Option<checkpoint::CheckpointSource>,
     client: transport::Client,
     task: JoinHandle<Result<()>>,
     cancel: Cancellation,
@@ -298,31 +341,7 @@ impl Runtime {
     /// Execution runs as a Tokio task without a dedicated OS thread. Dropping the
     /// returned [`Vm`] cancels it; [`Vm::shutdown`] also waits for cleanup.
     pub async fn start(&self, options: VmOptions) -> Result<Vm, Error> {
-        if options.frame_write_timeout.is_zero() {
-            return Err(Error::InvalidOptions(anyhow!(
-                "frame_write_timeout must be positive"
-            )));
-        }
-        if Instant::now()
-            .checked_add(options.frame_write_timeout)
-            .is_none()
-        {
-            return Err(Error::InvalidOptions(anyhow!(
-                "frame_write_timeout exceeds the clock range"
-            )));
-        }
-        let max_requests = Semaphore::MAX_PERMITS.min(u32::MAX as usize);
-        if options.max_pending_requests.get() > max_requests {
-            return Err(Error::InvalidOptions(anyhow!(
-                "max_pending_requests exceeds {max_requests}"
-            )));
-        }
-        if options.max_host_calls.get() > Semaphore::MAX_PERMITS {
-            return Err(Error::InvalidOptions(anyhow!(
-                "max_host_calls exceeds {}",
-                Semaphore::MAX_PERMITS
-            )));
-        }
+        options.validate()?;
         tokio::time::timeout(options.boot_timeout, self.start_vm(options))
             .await
             .map_err(|_| Error::BootDeadline)?
@@ -330,47 +349,65 @@ impl Runtime {
 
     async fn start_vm(&self, options: VmOptions) -> Result<Vm, Error> {
         let runtime = self.clone();
-        let usage = Arc::<Usage>::default();
-        let metered = options.max_fuel.is_some();
-        let guest_usage = usage.clone();
-        let (root, prepared) = tokio::task::spawn_blocking(move || {
-            let (root, directory) = (|| {
-                let root = tempfile::tempdir().context("create private VM directory")?;
-                let directory = root.path().join("root");
-                runtime.populate_root(
-                    &directory,
-                    &RootOptions {
-                        app: options.app_dir,
-                        ..RootOptions::default()
-                    },
-                )?;
-                Ok((root, directory))
-            })()
-            .map_err(Error::Boot)?;
-            let guest = GuestOptions {
-                max_memory: options.max_memory,
-                max_fuel: options.max_fuel,
-                max_lifetime: options.max_lifetime,
-                network: options.network,
-                http: options.http,
-                filesystem: options.filesystem,
-                env: [(
-                    "KETTLECORN_MAX_GUEST_FRAME_BYTES".into(),
-                    protocol::MAX_FRAME_BYTES.to_string(),
-                )]
-                .into(),
-                usage: guest_usage,
-                preload: options.preload,
-                cache: options.cache,
-                ..GuestOptions::new(directory)
-            };
+        let startup = options.clone();
+        let start = tokio::task::spawn_blocking(move || {
+            let (root, guest) = runtime.vm_root(&startup)?;
             let prepared = runtime.prepare(guest)?;
-            Ok::<_, Error>((root, prepared))
+            Ok::<_, Error>(prepared.boot().with_owned_root(root))
         })
         .await
         .map_err(|error| Error::Boot(error.into()))??;
+        self.start_prepared(options, start, None).await
+    }
 
-        let (mut streams, peer) = Streams::memory(NonZeroUsize::new(STREAM_BYTES).unwrap());
+    fn vm_root(&self, options: &VmOptions) -> Result<(tempfile::TempDir, GuestOptions), Error> {
+        let root = tempfile::tempdir()
+            .context("create private VM directory")
+            .map_err(Error::Boot)?;
+        let directory = root.path().join("root");
+        self.populate_root(
+            &directory,
+            &RootOptions {
+                app: options.app_dir.clone(),
+                cache: options.cache.clone(),
+                ..RootOptions::default()
+            },
+        )
+        .map_err(Error::Boot)?;
+        Ok((root, Self::guest_options(options, directory)))
+    }
+
+    fn guest_options(options: &VmOptions, root: PathBuf) -> GuestOptions {
+        let mut guest = GuestOptions {
+            max_memory: options.max_memory,
+            max_fuel: options.max_fuel,
+            max_lifetime: options.max_lifetime,
+            network: options.network.clone(),
+            http: options.http.clone(),
+            filesystem: options.filesystem.clone(),
+            preload: options.preload,
+            cache: options.cache.clone(),
+            ..GuestOptions::new(root)
+        };
+        guest.use_guest_frame_limit();
+        guest
+    }
+
+    pub(crate) async fn start_prepared(
+        &self,
+        options: VmOptions,
+        start: Start,
+        capture: Option<crate::engine::CheckpointCapture>,
+    ) -> Result<Vm, Error> {
+        let metered = start.options().max_fuel.is_some();
+        let usage = start.options().usage.clone();
+        let last_request = start.last_request();
+        let gate = capture.as_ref().map(|capture| capture.live.gate.clone());
+        let checkpoint = capture.as_ref().map(|capture| {
+            checkpoint::CheckpointSource::new(capture.inputs.clone(), options.clone())
+        });
+        let (mut streams, peer) =
+            Streams::memory_with_gate(NonZeroUsize::new(STREAM_BYTES).unwrap(), gate.clone());
         let stdout = options.stdout;
         let stderr = options.stderr;
         let raw_stderr = stderr.as_ref().map(|_| {
@@ -378,8 +415,12 @@ impl Runtime {
             streams.stderr = Box::new(AsyncStdoutStream::new(STREAM_BYTES, writer));
             reader
         });
-        let (client, inbox) =
-            transport::Client::new(options.max_pending_requests.get(), options.events);
+        let (client, inbox) = transport::Client::new(
+            options.max_pending_requests.get(),
+            options.events,
+            last_request,
+            gate,
+        );
         let (accepting, ready) = oneshot::channel();
         let cancel = Cancellation::default();
         let stop = cancel.clone();
@@ -407,16 +448,19 @@ impl Runtime {
                     exited,
                 );
                 tokio::pin!(transport);
+                let execute =
+                    start.execute(streams, stop.clone(), capture.map(|capture| capture.live));
                 let result = tokio::select! {
                     biased;
                     _ = stop.cancelled() => Ok(()),
-                    outcome = prepared.run(streams, stop.clone()) => {
+                    outcome = execute => {
                         // The guest's last frames and stderr can still be buffered.
                         let _ = exit.send(());
                         // A frame the transport has read is kept even if stderr is still draining.
                         let deadline = Instant::now() + DRAIN_TIMEOUT;
                         let drained = tokio::time::timeout_at(deadline, &mut transport).await;
                         let _ = tokio::time::timeout_at(deadline, &mut relay).await;
+                        let outcome = outcome.unwrap_or_else(|error| ExecutionOutcome::Failed { error });
                         Err(exit_error(outcome, drained.unwrap_or(Ok(()))))
                     }
                     result = &mut transport => result,
@@ -424,11 +468,15 @@ impl Runtime {
                 relay.abort();
                 result
             };
+            let Some(root) = start.into_owned_root() else {
+                return result;
+            };
             let cleanup = tokio::task::spawn_blocking(move || root.close()).await;
             result.and_then(|()| Ok(cleanup??))
         });
         let mut vm = Vm {
             runtime: self.clone(),
+            checkpoint,
             client,
             task,
             cancel,

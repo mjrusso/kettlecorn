@@ -430,6 +430,10 @@ pub fn main() {
                     .iter()
                     .map(|pair| (pair[0].clone(), pair[1].clone()))
                     .collect(),
+                cache: args
+                    .cache_dir
+                    .map(CacheLocation::Directory)
+                    .unwrap_or_default(),
             };
             Runtime::load(&args.runtime)?.populate_root(&args.root, &root_options)?;
             return Ok(ExecutionOutcome::Exited { code: 0 });

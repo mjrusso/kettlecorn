@@ -307,6 +307,13 @@ Reuse a loaded `Runtime` across VMs to share prepared components. Call
 VM. Preparation is reused when the HTTP setting and the presence of a fuel
 limit match.
 
+`VmOptions::cache` selects where compiled components and checkpoint images
+are stored: `CacheLocation::PerUser` (the default), `Directory(path)` for a
+private host directory outside guest roots, or `Disabled`. Ordinary VMs
+compile in memory if an explicit directory is unusable. The first preparation
+of each HTTP and fuel variant uses the selected cache. Later starts on the same
+`Runtime` reuse the prepared variant.
+
 ### Preload and evaluation budgets
 
 Set `VmOptions::preload` to `Preload::Strict` to stop the VM on an on-demand
@@ -328,6 +335,125 @@ let evaluation = vm.eval("Enum.sum(1..10)", EvalOptions {
 `max_reductions` limits one evaluation and its descendants. Read the
 charged count from `evaluation.reductions`. If a scheduler charge exceeds
 the limit, `evaluation.result` holds an error with kind `reductions`.
+
+## Live checkpoints
+
+Start the VM with `Runtime::start_checkpointable`. Restored VMs can also
+take checkpoints; other VMs return `Error::Checkpoint` from checkpoint
+operations. The VM that is captured is the source. `Vm::checkpoint`
+captures the source's memory and private root, resumes the source, and
+prepares the checkpoint for local restores. Start each restored VM with an
+unused restore generation,
+including restored VMs started from checkpoints of other restored VMs.
+
+A capture fails if linear memory exceeds 128 MiB. The examples set
+`max_memory` to 128 MiB so the VM cannot grow past the size a capture
+accepts. `first_generation`, `second_generation`, and `generation` stand for
+unused `u32` values from 0 through 4,194,303 that your application reserves.
+
+```rust
+use kettlecorn::VmOptions;
+
+let mut options = VmOptions::default();
+options.max_memory = Some(128 * 1024 * 1024);
+let source = runtime.start_checkpointable(options).await?;
+let checkpoint = source.checkpoint(std::time::Duration::from_secs(20)).await?;
+let (first, second) = tokio::try_join!(
+    checkpoint.start(first_generation),
+    checkpoint.start(second_generation),
+)?;
+```
+
+The capture timeout covers waiting for other checkpoints, waiting for
+requests to the guest and callbacks to the host to finish, copying memory
+and the private root, and waiting for the guest's checkpoint reply. A
+timeout while waiting to capture can return `Error::RequestsUnsettled` or
+`Error::Deadline`. `RequestsUnsettled` usually means earlier requests did
+not drain. Concurrent checkpoints can also affect which error is returned.
+
+From the time the checkpoint call starts waiting to capture, the VM rejects
+new requests with `Error::CheckpointInProgress`, including while earlier
+requests drain. Once the host starts sending the checkpoint request to the
+guest, the VM keeps rejecting requests until the guest replies or the VM
+stops, even if the caller stops waiting.
+Capture fails if the VM exceeds the
+capture limits.
+
+`Vm::checkpoint` prepares the image for restores as soon as capture
+finishes; preparation is not limited by the capture timeout.
+`Vm::capture_checkpoint` returns a `CapturedCheckpoint` without preparing
+it; call `prepare` or `export` on it. Neither counts against the capture
+timeout.
+
+Compiled checkpoint images are stored in the cache that `VmOptions::cache`
+selects. If an explicit cache directory is unusable, `start_checkpointable`
+and `import_checkpoint` return `Error::Checkpoint`.
+
+The prepared handle can outlive the source. Each restored VM gets its own
+root and the fuel and lifetime remaining at capture. It uses the source's
+`VmOptions`, including host functions and the `events`, `stdout`, `stderr`,
+and `late_loads` channels, so output from all restored VMs arrives on the
+same channels. To use different options, export the checkpoint and import
+it with `Runtime::import_checkpoint`. Both the
+source and VMs restored through the Rust API can take further checkpoints.
+
+### Pausing the source
+
+`Vm::pause_checkpoint` returns the captured checkpoint and a `PausedVm`
+handle. While paused, the source rejects new requests with
+`Error::CheckpointInProgress`. Guest timers and monotonic time pause, but
+the host lifetime limit continues. After resume, Erlang system time catches
+up when ERTS next checks its time offset.
+
+```rust
+let (captured, paused) = source.pause_checkpoint(std::time::Duration::from_secs(20)).await?;
+let restored = captured.prepare().await?.start(generation).await?;
+paused.resume().await?;
+```
+
+`resume` waits up to five seconds for the source to accept requests again.
+If that wait expires, `resume` returns `Error::Deadline` and the source keeps rejecting requests until the guest
+replies or the VM stops. Dropping the handle also releases the source.
+To stop it at the capture point, hold the handle while awaiting
+`source.shutdown()`.
+
+### Portable checkpoints
+
+`Vm::capture_checkpoint` captures the source and resumes it.
+`CapturedCheckpoint::export` writes the archive to a path that must not
+exist and returns its SHA-256 digest. Keep the archive private and provide
+the expected digest through trusted host configuration at each destination.
+
+```rust
+let captured = source.capture_checkpoint(std::time::Duration::from_secs(20)).await?;
+let digest = captured.export("service.kc").await?;
+```
+
+On the destination, load the same runtime build on the same platform.
+Embedded Rust can import archives whose launch settings `VmOptions` can
+reproduce. `VmOptions` has no equivalent of Elixir's `:schedulers`, `:apps`,
+`:code_paths`, `:env`, or `:emulator_flags`, so Rust cannot import an archive
+captured with any of them changed from their defaults; restore it with the Elixir
+API using the same options.
+
+Set `destination_options` to match the source's preload mode, grants,
+filesystem access, and guest memory, fuel, and lifetime limits. Leave
+`app_dir` unset because the archive supplies the application. The destination
+can choose its boot timeout, pending-request limit, cache path, output
+routing, and host callbacks.
+
+```rust
+let mut destination_options = VmOptions::default();
+destination_options.max_memory = Some(128 * 1024 * 1024);
+let prepared = runtime
+    .import_checkpoint(destination_options, "service.kc", digest)
+    .await?;
+let vm = prepared.start(generation).await?;
+```
+
+On a cache miss, concurrent restores using the same cache can share one
+image build. On Linux, restored VMs using the same cached image share
+unchanged pages through copy-on-write mappings.
 
 ## Examples and API reference
 

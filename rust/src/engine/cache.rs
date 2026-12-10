@@ -16,15 +16,18 @@ use wasmtime::component::Component;
 const COMPONENT_SUFFIX: &str = ".cwasm-v2";
 const ENTRY_SUFFIX: &str = ".entry-v2";
 const STAGING_SUFFIX: &str = ".tmp-v2";
+const BUILD_LOCK_SHARDS: u8 = 64;
 const PUBLICATION_LOCK: &str = "component-v2-publication.lock";
 
 impl CacheLocation {
+    /// Compiles the component at `source` through this cache location and
+    /// returns it with the SHA-256 of the bytes it was compiled from.
     pub(crate) fn compile(
         &self,
         engine: &Engine,
         source: &Path,
         guest_root: Option<&Path>,
-    ) -> Result<Component, crate::Error> {
+    ) -> Result<(Component, [u8; 32]), crate::Error> {
         let directory = self
             .open_directory("components", guest_root)
             .unwrap_or_default();
@@ -32,33 +35,77 @@ impl CacheLocation {
     }
 }
 
-fn compile(engine: &Engine, source: &Path, directory: Option<File>) -> Result<Component> {
+fn compile(
+    engine: &Engine,
+    source: &Path,
+    directory: Option<File>,
+) -> Result<(Component, [u8; 32])> {
     let mut source = File::open(source)?;
-    let Some(directory) = directory else {
-        return Ok(Component::new(engine, read(&mut source)?)?);
-    };
+    if let Some(directory) = &directory {
+        let digest = sha256(&mut source)?;
+        if let Some(component) = load(engine, directory, &cache_key(engine, &digest_hex(&digest))) {
+            return Ok((component, digest));
+        }
+        source.rewind()?;
+    }
+    // Key the entry by the bytes compiled: the file may have changed since
+    // it was hashed above.
+    let bytes = read(&mut source)?;
+    let digest = Sha256::digest(&bytes).into();
+    Ok((
+        compile_bytes(engine, &bytes, &digest, directory.as_ref())?,
+        digest,
+    ))
+}
+
+fn cache_key(engine: &Engine, digest: &str) -> String {
     let mut compatibility = std::collections::hash_map::DefaultHasher::new();
     engine
         .precompile_compatibility_hash()
         .hash(&mut compatibility);
-    let compatibility = format!("{:x}", compatibility.finish());
-    let key = format!("{}-{compatibility}", digest(&mut source)?);
-    if let Some(component) = load(engine, &directory, &key) {
+    format!("{digest}-{:x}", compatibility.finish())
+}
+
+fn compile_bytes(
+    engine: &Engine,
+    source: &[u8],
+    digest: &[u8; 32],
+    directory: Option<&File>,
+) -> Result<Component> {
+    let Some(directory) = directory else {
+        return Ok(Component::new(engine, source)?);
+    };
+    let key = cache_key(engine, &digest_hex(digest));
+    if let Some(component) = load(engine, directory, &key) {
         return Ok(component);
     }
-    source.rewind()?;
-    let source = read(&mut source)?;
-    // Key the entry by the bytes compiled: the file may have changed since
-    // it was hashed above.
-    let key = format!("{:x}-{compatibility}", Sha256::digest(&source));
-    let component = Component::new(engine, &source)?;
+    let component = Component::new(engine, source)?;
     if let Ok(bytes) = component.serialize()
-        && let Ok(published) = save(&directory, &key, &bytes)
+        && let Ok(published) = save(directory, &key, &bytes)
         && let Some(mapped) = map(engine, &published)
     {
         return Ok(mapped);
     }
     Ok(component)
+}
+
+pub(super) fn prepare_mapped(
+    engine: &Engine,
+    digest: &str,
+    directory: &File,
+    rewrite: impl FnOnce() -> Result<Vec<u8>>,
+) -> Result<Component> {
+    let key = cache_key(engine, digest);
+    if let Some(component) = load(engine, directory, &key) {
+        return Ok(component);
+    }
+    let shard = Sha256::digest(key.as_bytes())[0] % BUILD_LOCK_SHARDS;
+    let _preparation = lock(directory, &format!("checkpoint-build-{shard}.lock"))?;
+    if let Some(component) = load(engine, directory, &key) {
+        return Ok(component);
+    }
+    let published = save(directory, &key, &engine.precompile_component(&rewrite()?)?)?;
+    map(engine, &published).ok_or_else(|| anyhow::anyhow!("could not map the prepared checkpoint"))
 }
 
 fn artifact_name(key: &str, digest: &str) -> String {
@@ -137,6 +184,7 @@ fn save(directory: &File, key: &str, code: &[u8]) -> Result<File> {
 
 // The publication lock covers this scan and removal so a writer cannot
 // replace an entry while the sweep is using its previous size and digest.
+// Leave shard lock files in place while other launchers may hold them.
 fn evict(directory: &File) {
     let mut pointed = std::collections::HashMap::new();
     let mut artifacts = std::collections::HashMap::new();
@@ -175,16 +223,24 @@ fn evict(directory: &File) {
     });
 }
 
-fn digest(file: &mut File) -> Result<String> {
-    let mut hasher = Sha256::new();
-    std::io::copy(file, &mut hasher)?;
-    Ok(format!("{:x}", hasher.finalize()))
+pub(crate) fn digest_hex(digest: &[u8; 32]) -> String {
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn read(file: &mut File) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
     Ok(bytes)
+}
+
+fn sha256(file: &mut File) -> Result<[u8; 32]> {
+    let mut hasher = Sha256::new();
+    std::io::copy(file, &mut hasher)?;
+    Ok(hasher.finalize().into())
+}
+
+fn digest(file: &mut File) -> Result<String> {
+    Ok(digest_hex(&sha256(file)?))
 }
 
 fn load(engine: &Engine, directory: &File, key: &str) -> Option<Component> {
@@ -339,7 +395,7 @@ mod tests {
     fn a_published_artifact_maps_after_its_entry_is_evicted() {
         let (base, engine, source, root) = fixture();
         let directory = trusted_directory(&base.path().join("cache"), Some(&root)).unwrap();
-        let key = component_key('c');
+        let key = cache_key(&engine, &"c".repeat(64));
         let code = engine
             .precompile_component(&fs::read(&source).unwrap())
             .unwrap();

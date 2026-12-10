@@ -1,3 +1,4 @@
+use super::CacheLocation;
 use anyhow::{Context, Result, ensure};
 use std::collections::HashSet;
 use std::fs;
@@ -10,6 +11,7 @@ pub struct RootOptions {
     pub certificates: Option<PathBuf>,
     pub directories: Vec<(PathBuf, PathBuf)>,
     pub files: Vec<(PathBuf, PathBuf)>,
+    pub cache: CacheLocation,
 }
 
 pub(crate) fn populate(
@@ -17,28 +19,34 @@ pub(crate) fn populate(
     root: &Path,
     options: &RootOptions,
     certificate_path: Option<&str>,
+    excluded: &[PathBuf],
 ) -> Result<()> {
     fs::DirBuilder::new()
         .mode(0o700)
         .create(root)
         .with_context(|| format!("create private root {}", root.display()))?;
     let result = (|| {
-        copy_contents(source, root, &mut HashSet::new())?;
+        copy_contents(source, root, &mut HashSet::new(), excluded)?;
         if let Some(app) = &options.app {
-            copy_directory(app, &root.join("app"), &mut HashSet::new())?;
+            copy_directory(app, &root.join("app"), &mut HashSet::new(), excluded)?;
         }
         for (source, destination) in &options.directories {
             let destination = root.join(guest_relative_path(destination)?);
-            copy_directory(source, &destination, &mut HashSet::new())?;
+            copy_directory(source, &destination, &mut HashSet::new(), excluded)?;
         }
         for (source, destination) in &options.files {
-            copy_file(source, &root.join(guest_relative_path(destination)?))?;
+            copy_file(
+                &resolve_source(source)?,
+                &root.join(guest_relative_path(destination)?),
+                excluded,
+            )?;
         }
         if let Some(certificates) = &options.certificates {
             let path = certificate_path.context("runtime does not define KETTLECORN_CACERTFILE")?;
             copy_file(
-                certificates,
+                &resolve_source(certificates)?,
                 &root.join(guest_relative_path(Path::new(path))?),
+                excluded,
             )?;
         }
         Ok(())
@@ -144,6 +152,7 @@ fn copy_directory(
     source: &Path,
     destination: &Path,
     ancestors: &mut HashSet<PathBuf>,
+    excluded: &[PathBuf],
 ) -> Result<()> {
     let metadata = fs::metadata(source).with_context(|| format!("read {}", source.display()))?;
     ensure!(metadata.is_dir(), "not a directory: {}", source.display());
@@ -152,17 +161,17 @@ fn copy_directory(
         destination,
         fs::Permissions::from_mode(metadata.permissions().mode() & 0o777 | 0o700),
     )?;
-    copy_contents(source, destination, ancestors)
+    copy_contents(source, destination, ancestors, excluded)
 }
 
 fn copy_contents(
     source: &Path,
     destination: &Path,
     ancestors: &mut HashSet<PathBuf>,
+    excluded: &[PathBuf],
 ) -> Result<()> {
-    let canonical = source
-        .canonicalize()
-        .with_context(|| format!("read {}", source.display()))?;
+    let canonical = resolve_source(source)?;
+    check_excluded(&canonical, excluded)?;
     ensure!(
         !destination.canonicalize()?.starts_with(&canonical),
         "cannot copy a directory into itself: {}",
@@ -177,11 +186,18 @@ fn copy_contents(
         for entry in fs::read_dir(&canonical)? {
             let entry = entry?;
             let target = destination.join(entry.file_name());
-            let metadata = fs::metadata(entry.path())?;
-            if metadata.is_dir() {
-                copy_directory(&entry.path(), &target, ancestors)?;
+            let path = if entry.file_type()?.is_symlink() {
+                resolve_source(&entry.path())?
             } else {
-                copy_file(&entry.path(), &target)?;
+                entry.path()
+            };
+            if is_excluded(&path, excluded) {
+                continue;
+            }
+            if fs::metadata(&path)?.is_dir() {
+                copy_directory(&path, &target, ancestors, excluded)?;
+            } else {
+                copy_file(&path, &target, excluded)?;
             }
         }
         Ok(())
@@ -190,7 +206,26 @@ fn copy_contents(
     result
 }
 
-fn copy_file(source: &Path, destination: &Path) -> Result<()> {
+fn resolve_source(source: &Path) -> Result<PathBuf> {
+    source
+        .canonicalize()
+        .with_context(|| format!("read {}", source.display()))
+}
+
+fn is_excluded(source: &Path, excluded: &[PathBuf]) -> bool {
+    excluded.iter().any(|path| source.starts_with(path))
+}
+
+fn check_excluded(source: &Path, excluded: &[PathBuf]) -> Result<()> {
+    ensure!(
+        !is_excluded(source, excluded),
+        "the checkpoint cache cannot be copied into a guest root"
+    );
+    Ok(())
+}
+
+fn copy_file(source: &Path, destination: &Path, excluded: &[PathBuf]) -> Result<()> {
+    check_excluded(source, excluded)?;
     let metadata = fs::metadata(source).with_context(|| format!("read {}", source.display()))?;
     ensure!(
         metadata.is_file(),
@@ -295,8 +330,10 @@ mod tests {
                 certificates: Some(certs),
                 directories: vec![(shared.clone(), PathBuf::from("/code/0"))],
                 files: vec![(script, PathBuf::from("/work/script.exs"))],
+                ..RootOptions::default()
             },
             Some("/custom/trust/roots.pem"),
+            &[],
         )
         .unwrap();
         assert_eq!(fs::read(root.join("app/app")).unwrap(), b"entrypoint");
@@ -350,11 +387,11 @@ mod tests {
             app: Some(base.path().join("missing")),
             ..RootOptions::default()
         };
-        assert!(populate(&source, &root, &options, None).is_err());
+        assert!(populate(&source, &root, &options, None, &[]).is_err());
         assert!(!root.exists());
         fs::create_dir(&root).unwrap();
         fs::write(root.join("keep"), "original").unwrap();
-        assert!(populate(&source, &root, &RootOptions::default(), None).is_err());
+        assert!(populate(&source, &root, &RootOptions::default(), None, &[]).is_err());
         assert_eq!(fs::read(root.join("keep")).unwrap(), b"original");
     }
 
@@ -370,11 +407,11 @@ mod tests {
             ..RootOptions::default()
         };
         let root = base.path().join("root");
-        assert!(populate(&source, &root, &options, Some("/../escaped")).is_err());
+        assert!(populate(&source, &root, &options, Some("/../escaped"), &[]).is_err());
         assert!(!root.exists());
         assert!(!base.path().join("escaped").exists());
         symlink(&source, source.join("cycle")).unwrap();
-        assert!(populate(&source, &root, &RootOptions::default(), None).is_err());
+        assert!(populate(&source, &root, &RootOptions::default(), None, &[]).is_err());
         assert!(!root.exists());
         fs::remove_file(source.join("cycle")).unwrap();
         assert!(
@@ -382,7 +419,8 @@ mod tests {
                 &source,
                 &source.join("child"),
                 &RootOptions::default(),
-                None
+                None,
+                &[],
             )
             .is_err()
         );

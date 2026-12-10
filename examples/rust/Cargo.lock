@@ -1765,9 +1765,11 @@ dependencies = [
  "tokio-rustls",
  "tokio-util",
  "toml",
+ "wasmparser",
  "wasmtime",
  "wasmtime-wasi",
  "wasmtime-wasi-http",
+ "wasmtime-wizer",
  "webpki-roots",
 ]
 
@@ -3890,6 +3892,18 @@ dependencies = [
  "bytes",
  "futures",
  "tracing",
+ "wasmtime",
+]
+
+[[package]]
+name = "wasmtime-wizer"
+version = "50.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee138ae2f34c48d1094a92773204389c94e5e6f3d80b4169e0424e69397d1e99"
+dependencies = [
+ "log",
+ "wasm-encoder",
+ "wasmparser",
  "wasmtime",
 ]
 

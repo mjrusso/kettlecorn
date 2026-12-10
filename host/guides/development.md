@@ -246,7 +246,7 @@ to Popcorn's latest commit, and `just update` updates every input. Each one
 rewrites this table; run `nix flake check` afterwards, because a new Popcorn
 or OTP can make a patch stop applying.
 
-To update Wasmtime, edit the three exact `=` pins in `rust/Cargo.toml`,
+To update Wasmtime, edit the four exact `=` pins in `rust/Cargo.toml`,
 then refresh the lockfiles for the library and the examples workspace:
 
 ```sh
