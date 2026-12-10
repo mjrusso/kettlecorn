@@ -87,9 +87,9 @@ LICENSE                Apache-2.0; third-party components have separate notices
 
 Run `just check` from the development shell after setting up dependencies with
 `just deps`. It runs the flake checks, lint, type checks, docs, cooked-app
-tests, Rust example tests, and `just test-network`. The network tests need
-access to `repo.hex.pm`. Use `just flake-check` to run `nix flake check -L`
-on its own.
+tests, fork search tests, Rust example tests, and `just test-network`. The
+network tests need access to `repo.hex.pm`. Use `just flake-check` to run
+`nix flake check -L` on its own.
 
 `lint` checks Rust, Nix and Elixir formatting, unused dependencies, Credo with
 ExSlop and ExDNA, and the host's architecture rules. `typecheck` compiles
@@ -152,10 +152,10 @@ on Linux. Both platforms run
 `just test-runtime-cache ARCHIVE` against a locally built release archive.
 The recipe runs the Rust installer tests and verifies publication and cache
 loading in both languages without a download. The Linux checks job also runs
-`just test-rust-examples`, which runs Pulse Field with the current runtime
-and without a display, and `just test-network`, which runs the dependency
-resolver's tests against repo.hex.pm. To run the Pulse Field tests directly,
-use `just test-pulse-field`.
+`just test-fork-search`; `just test-rust-examples`, which runs Pulse Field
+with the current runtime and without a display; and `just test-network`,
+which runs the dependency resolver's tests against repo.hex.pm. To run the
+Pulse Field tests directly, use `just test-pulse-field`.
 
 See [AGENTS.md](https://github.com/mjrusso/kettlecorn/blob/main/AGENTS.md)
 for code invariants and required validation when changing the project, and

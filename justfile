@@ -166,7 +166,7 @@ notebooks:
 check: flake-check ci
 
 [private]
-ci: lint typecheck docs test-apps test-rust-examples test-network
+ci: lint typecheck docs test-apps test-fork-search test-rust-examples test-network
 
 # Run the flake's sandboxed checks.
 flake-check:
