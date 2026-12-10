@@ -97,6 +97,15 @@ path to the bundle.
 
 See the [package documentation](host/README.md) for the API and deployment.
 
+#### Checkpoints
+
+A [live checkpoint](host/guides/checkpoints.md#live-checkpoints) saves a
+running VM's memory and private filesystem. A
+[boot checkpoint](host/guides/checkpoints.md#boot-checkpoints) captures the VM
+after startup reports ready. The Elixir API and `kettlecorn-run` can
+restore each other's boot checkpoints when they meet the
+[restore requirements](host/guides/checkpoints.md#restore-requirements).
+
 ### In a Rust application
 
 Requires x86_64 or ARM64 Linux, or Apple silicon macOS. Add `kettlecorn` with
@@ -136,6 +145,11 @@ the full program and its dependencies. See
 [runtime setup and deployment](rust/README.md#runtime-setup-and-deployment)
 for offline installation and the [Rust API reference][kettlecorn-rust-docs]
 for embedding options.
+
+Embedded Rust VMs can also take live checkpoints and export them in the
+archive format that the Elixir API and CLI use. Import an archive on another
+host with the same runtime build, platform, and launch settings; see
+[portable checkpoints](rust/README.md#portable-checkpoints).
 
 ### In Livebook
 
@@ -189,10 +203,11 @@ See the [examples guide](examples/README.md) for setup and commands.
 |---|---|
 | [Sandbox and resource limits](host/guides/sandbox.md) | Read-only filesystems, VM limits and stats, evaluation budgets, and network allowlists |
 | [Running applications](host/guides/running-applications.md) | CLI and IEx, compiling and cooking applications, code reloads, and offline deployment |
+| [Checkpoints](host/guides/checkpoints.md) | Live and boot checkpoints, restore requirements, capture limits, and moving archives between Elixir, Rust, and the CLI |
 | [Guest API](host/guides/guest-api.md) | Guest messages, host calls, process reduction budgets, and HTTP requests |
-| [Architecture](host/guides/architecture.md) | Host and guest processes, threads, OTP patches, framing, and Popcorn |
+| [Architecture](host/guides/architecture.md) | Host and guest processes, threads, OTP patches, framing, checkpoint capture and restore, and Popcorn |
 | [Development](host/guides/development.md) | Nix setup, binary cache, build stages, checks, and pinned versions |
-| [Performance](host/guides/performance.md) | Startup behavior and local benchmark instructions |
+| [Performance](host/guides/performance.md) | Startup behavior and local benchmark instructions, including checkpoint capture and restore |
 
 The [internals notebook](host/notebooks/internals.livemd) walks through the
 launcher command, guest filesystem, and message frames.

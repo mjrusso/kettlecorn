@@ -387,7 +387,11 @@ timeout.
 
 Compiled checkpoint images are stored in the cache that `VmOptions::cache`
 selects. If an explicit cache directory is unusable, `start_checkpointable`
-and `import_checkpoint` return `Error::Checkpoint`.
+and `import_checkpoint` return `Error::Checkpoint`. The images contain the
+captured guest memory, and the cache can retain them after the VM stops or
+the archive is deleted. Use `CacheLocation::Disabled` to keep them out of the
+persistent cache. See the
+[component cache](https://github.com/mjrusso/kettlecorn/blob/main/host/guides/sandbox.md#component-cache).
 
 The prepared handle can outlive the source. Each restored VM gets its own
 root and the fuel and lifetime remaining at capture. It uses the source's

@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased
+
+### Upgrading
+
+* Deploy the new Elixir package with its protocol 4 runtime. Use
+  `mix kettlecorn.install` or deploy the runtime archive for the same release.
+  Rebuild application bundles before starting them on the new runtime.
+* `kettlecorn-launch` no longer accepts `--print-wasmtime-command`. The
+  runtime's components now need host functions for checkpoints that the
+  Wasmtime CLI does not provide. Use the
+  [direct launcher debugging procedure](guides/development.md#native-launcher).
+
+### New capabilities
+
+* Use `Kettlecorn.save_checkpoint/3` to save a running VM started with
+  `checkpointable: true`. Use `pause_and_save_checkpoint/3` and
+  `resume_checkpoint/1` to hold and release the source. Restore with the
+  `:checkpoint` option to `Kettlecorn.start_link/1`.
+* Use `Kettlecorn.save_boot_checkpoint/2`, `kettlecorn-run`, or
+  `mix kettlecorn.run` to save boot checkpoints. The Elixir API and CLI
+  can exchange archives when the launch settings match. See
+  [Checkpoints](guides/checkpoints.md) for restore requirements, limits,
+  and CLI options.
+* In checkpointable and restored VMs, a delivered call keeps its pending
+  slot until the guest replies. During capture and pauses, requests return
+  `{:error, :checkpoint_in_progress}`, casts are dropped, and stdin is queued.
+  An unknown or malformed message or one that exceeds the decoder's memory
+  budget disables further saves on that VM. See
+  [capture behavior](guides/checkpoints.md#during-capture) and
+  [troubleshooting](guides/checkpoints.md#troubleshooting).
+
 ## 0.4.0
 
 ### Upgrading

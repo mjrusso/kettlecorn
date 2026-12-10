@@ -24,10 +24,17 @@ Keep `host/VERSION` and the crate version in `rust/Cargo.toml` in sync.
 The runtime's `manifest.json` records the version,
 along with the protocol version (`host/PROTOCOL_VERSION`). The library refuses
 a runtime with another protocol version. Bump the protocol version for any
-incompatible change to frames, envelopes, guest events, or proxy messages
-(`PROTOCOL.md`). Also bump it for incompatible changes to the contract
+incompatible change to frames, envelopes, guest events, proxy messages, the
+`{"checkpoint", id}` call, or the launcher control socket (`PROTOCOL.md`).
+Also bump it for incompatible changes to the contract
 between launchers and `Kettlecorn.Boot`, including Boot's arguments and a
 cooked app's `/app` layout.
+
+Checkpoint archives require the runtime build that captured them. Keep that
+build available if operators still need to restore its archives. To use
+checkpoints with a new runtime, start the application bundles on that
+runtime, re-cooking them if the protocol, OTP, or Elixir version changed,
+and capture new archives.
 
 Run release commands in `nix develop` from the repository root unless a step
 specifies another directory.

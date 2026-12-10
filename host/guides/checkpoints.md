@@ -157,7 +157,9 @@ API, see
 
 ### Restore requirements
 
-Keep archives private because they contain guest memory and files. Supply
+Keep archives private because they contain guest memory and files. The
+[component cache](sandbox.md#component-cache) can retain compiled images of
+that memory after a restore. Supply
 the expected SHA-256 digest through trusted host configuration. Restore
 with the same settings as capture:
 

@@ -67,9 +67,20 @@ to `[]`. `args` must be a map. The `:timeout` option is in milliseconds and
 defaults to 5000. If the deadline expires, the call returns
 `{:error, :timeout}`. Pass `:infinity` to wait without a deadline. A request
 that fails the [frame size check](#frame-size-checks) returns
-`{:error, :frame_too_large}` before sending. In a checkpointable VM, the call
-returns `{:error, :checkpoint_preparing}` without contacting the host while a
-checkpoint is in progress.
+`{:error, :frame_too_large}` before sending. After the guest receives a
+checkpoint request, new host calls return `{:error, :checkpoint_preparing}`
+until the attempt finishes. The guest waits up to five seconds for pending
+calls and refuses the checkpoint if any are still pending. If a call times out,
+is interrupted, raises, or loses its caller, the host may still be handling
+it. The next checkpoint attempt that finishes waiting for pending calls then
+fails with `:interrupted_host_call`, and the attempt after it can succeed.
+
+Under `kettlecorn-run`, the CLI discards messages from
+`Kettlecorn.Host.send/1`. In checkpoint runs, a message over the frame size
+limit returns `{:error, :frame_too_large}` instead. Host calls wait
+until their timeout expires, except with `--save-checkpoint` or
+`--restore-checkpoint`, where they return `{:error, "no host handler"}`
+immediately.
 
 ### Elixir host
 
@@ -159,9 +170,6 @@ The guest decodes host payloads without creating atoms. A reply containing
 an atom absent from the guest is rejected and can cause the call to time
 out. Prefer strings for application-defined names and error reasons.
 
-Under `kettlecorn-run`, `Kettlecorn.Host.send/1` is a no-op and host calls
-wait until their timeout expires.
-
 ## Frame size checks
 
 When a host advertises a frame limit, `send/1` and `call/3` estimate the
@@ -170,7 +178,9 @@ reject a term whose actual encoding would fit. The check also rejects
 closures and native records because it cannot traverse their contents.
 Rejected requests return `{:error, :frame_too_large}`.
 
-The Rust client advertises an 8 MiB limit. See the
+Embedded Rust VMs, checkpointable launcher boots, and checkpoint restores
+use an 8 MiB limit for messages, host calls, and proxy replies. Console
+output follows the receiving transport's limits. See the
 [protocol specification](https://github.com/mjrusso/kettlecorn/blob/main/PROTOCOL.md)
 for frame limits and oversized-reply behavior.
 

@@ -133,7 +133,9 @@ mix kettlecorn.run script.exs arg1 arg2
 ```
 
 See the [CLI guide](guides/running-applications.md#command-line) for installation,
-expressions, IEx, and runtime selection.
+expressions, IEx, and runtime selection. `kettlecorn-run` and
+`mix kettlecorn.run` can also
+[save and restore headless boot checkpoints](guides/checkpoints.md#boot-checkpoints).
 
 `mix kettlecorn.eval 'Enum.sum(1..10)'` uses the host evaluation API and
 prints the inspected result. Pass `--erlang` to evaluate Erlang.
@@ -179,6 +181,9 @@ API reference:
   messages, and answer host calls.
 * `Kettlecorn.start_link/1` - start a VM and configure boot and event delivery.
 * `Kettlecorn.Source` - compile, compose, and inspect application bundles.
+* `Kettlecorn.save_checkpoint/3` and `Kettlecorn.save_boot_checkpoint/2` -
+  capture a running VM or request capture after startup reports ready.
+  Start restored VMs with the `:checkpoint` option. See [Checkpoints](guides/checkpoints.md).
 * `Kettlecorn.reload/3` - replace application code and migrate process state.
 * `Kettlecorn.Sandbox` - resource limits, filesystem access, network grants,
   guest code, and caching.

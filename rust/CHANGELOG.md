@@ -1,5 +1,38 @@
 # Changelog
 
+## Unreleased
+
+### Upgrading
+
+* Deploy applications built with the new crate alongside its protocol 4
+  runtime. Use `Runtime::install()` with the `installer` feature or deploy the
+  runtime archive for the same release. Rebuild application bundles before
+  starting them on the new runtime.
+* `kettlecorn-launch` no longer accepts `--print-wasmtime-command`. The
+  runtime's components now need host functions for checkpoints that the
+  Wasmtime CLI does not provide. Use the
+  [direct launcher debugging procedure](https://github.com/mjrusso/kettlecorn/blob/main/host/guides/development.md#native-launcher).
+
+### New capabilities
+
+* Start a VM with `Runtime::start_checkpointable` and capture it with
+  `Vm::checkpoint` or `Vm::pause_checkpoint`. Restore with
+  `PreparedCheckpoint::start`. Use `CapturedCheckpoint::export` and
+  `Runtime::import_checkpoint` to move archives between hosts. See
+  [live checkpoints](https://github.com/mjrusso/kettlecorn/blob/main/rust/README.md#live-checkpoints)
+  for restore requirements and checkpoint errors.
+* `VmOptions` implements `Clone`. Its `cache` field selects the persistent
+  cache for compiled components and checkpoint images. `Runtime::warm_up`
+  uses the same setting. `ApplicationCache` remains an alias for the newly
+  exported `CacheLocation`.
+* During capture or a pause, the VM rejects requests with
+  `Error::CheckpointInProgress`. In checkpointable and restored VMs, a
+  delivered call keeps its pending slot until the guest replies.
+* The launcher supports headless boot checkpoints and a control socket
+  for Elixir-managed VMs. See
+  [CLI options](https://github.com/mjrusso/kettlecorn/blob/main/host/guides/checkpoints.md#headless-cli)
+  and the [control protocol](https://github.com/mjrusso/kettlecorn/blob/main/PROTOCOL.md#elixir-launcher-control).
+
 ## 0.4.0
 
 ### Upgrading

@@ -200,10 +200,8 @@ an event removes it from accounting, so consume its data before acknowledging.
 
 Host input has a fixed queue budget. Unanswered `eval/3`, `call/4`, and
 `send/4` requests have a separate `max_pending_requests` limit, including
-requests already transmitted. In a checkpointable VM, calls hold their slots
-until the guest replies, even after a timeout or caller exit. Other requests
-release capacity on reply, timeout, or caller exit. Request rejection leaves
-the VM running.
+requests already transmitted. Requests release capacity on reply, timeout,
+or caller exit. Request rejection leaves the VM running.
 
 | Budget | Default | When exceeded |
 |---|---|---|
@@ -212,17 +210,19 @@ the VM running.
 | Input queue (fixed) | 1,024 frames or 64 MiB plus a frame-length prefix, in addition to the port buffer | Stops the VM with `:input_queue_full` |
 | `max_pending_requests` | 1,024 unanswered requests | Returns `{:error, :request_queue_full}` before transmission |
 | `output_limit` | 1 MiB | Discards additional console buffer data; owner delivery has separate budgets |
-| `max_message_size` | 64 MiB | An oversized frame stops the VM; a term exceeding the decoding budget is dropped |
+| `max_message_size` | 64 MiB | An oversized frame stops the VM; a term exceeding the decoding budget is dropped and disables checkpoint saves |
 
-In checkpointable and restored VMs, the guest checks messages, host calls,
-and proxy replies against an 8 MiB frame limit. Console output follows the
-receiving transport's limits.
+In checkpointable and restored VMs, a `call/4` request keeps its slot until
+the guest replies. The guest checks messages, host calls, and proxy replies
+against an 8 MiB frame limit. Console output follows the receiving
+transport's limits. See
+[differences in checkpointable VMs](checkpoints.md#differences-in-checkpointable-vms).
 
-A checkpoint drains stdin submitted before the save request. The VM delivers
-later stdin in order after capture or a pause ends. Each new held stdin frame
-is checked against the input queue limits, counting both the held frames and
-the frames already queued for the port. Exceeding those limits stops the VM
-with `:input_queue_full`.
+Stdin written before a save starts reaches the guest before capture. Stdin
+written during capture or a pause is queued and delivered in order
+afterwards. It counts against the input queue limits together with frames
+already queued for the port, and exceeding them stops the VM with
+`:input_queue_full`.
 
 VM termination fails pending requests with `{:error, {:vm_down, reason}}`.
 Use OS-level limits on the host BEAM process for a hard memory cap. See
@@ -250,6 +250,14 @@ Guest writes have no disk quota. Put `instances_dir` on a size-limited
 filesystem to prevent guests from filling the host's disk. Rust VMs create
 their private filesystems under the system temporary directory; put that
 directory on a size-limited filesystem when disk use must be bounded.
+
+Checkpoints also use disk outside the VM's directory. Saving a checkpoint
+copies the private root, up to 256 MiB, to the system temporary directory
+(`TMPDIR`) before writing the archive. Restores extract the archive's root
+into the VM's private directory: in Elixir under `instances_dir`, or the
+system temporary directory when it isn't set, and in `kettlecorn-run` under
+`${TMPDIR:-/tmp}`. Embedded Rust imports extract the root under `TMPDIR`, and
+each VM started from the import gets its own copy of the root there.
 
 ## Network grants
 
@@ -568,6 +576,19 @@ accepts `--no-cache` and `--cache-dir`. In Rust, set `VmOptions::cache`.
 Ordinary components compile in memory if the cache directory is unavailable
 or the component is too large to cache. Checkpointable starts, restores, and
 imports fail if an explicitly configured cache directory is unusable.
+
+Checkpointable VMs and restores also cache compiled checkpoint images, in
+`kettlecorn/live-checkpoints` next to `kettlecorn/components`. With
+`cache_dir`, components and checkpoint images share that directory. The
+same ownership and permission rules apply. `kettlecorn-run` has no cache
+options and always uses the per-user cache.
+
+Compiled checkpoint images contain the captured guest memory. The persistent
+cache can retain that memory after the VM stops or the archive is deleted,
+including images prepared by `kettlecorn-run` restores. To keep checkpoint
+images out of the persistent cache, use `compile_cache: false` in Elixir,
+`CacheLocation::Disabled` in Rust, or `--no-cache` with
+`bin/kettlecorn-launch`.
 
 The launcher populates the cache on first use. Release archives ship portable
 `.wasm`, since native artifacts also depend on CPU and engine settings.

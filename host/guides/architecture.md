@@ -98,9 +98,19 @@ Host input is queued within fixed count and byte budgets and sent without
 suspending the VM process on a busy port. Shutdown discards queued input.
 The [request registry](https://github.com/mjrusso/kettlecorn/blob/main/host/lib/kettlecorn/vm/requests.ex)
 separately bounds unanswered requests, allocates IDs
-for all sends, and owns caller monitors and deadline timers. Replies, deadlines,
-caller exits, and VM failures release entries and their resources. Requests
-above `max_pending_requests` are rejected before transmission.
+for all sends, and owns caller monitors and deadline timers. On checkpointable
+VMs, a timeout or caller exit releases the monitor and timer while the entry
+continues to track the guest call. The guest reply or VM shutdown releases
+that entry. Requests above `max_pending_requests` are rejected before transmission.
+
+The VM holds stdin submitted during capture or a pause in a separate queue.
+Before capturing, the VM delivers stdin frames that were queued before the
+save request. When adding held stdin, the VM checks both queues against the
+port queue's limit of 1,024 frames or 64 MiB plus a frame-length prefix.
+Requests, host-call replies and the checkpoint call frame use the port queue
+directly and count only against the port queue's limit. Together the queues
+can hold up to 2,048 frames or about 128 MiB, in addition to the port buffer.
+
 The [protocol specification](https://github.com/mjrusso/kettlecorn/blob/main/PROTOCOL.md#native-launcher-output-transport)
 defines the socket records; [sandbox limits](sandbox.md#output-and-messages)
 document the input and owner-event budgets.
@@ -146,16 +156,22 @@ queued writes. One session loop tracks the queued requests, current write
 offset, and requests awaiting replies. Host-call replies have their own
 budget and take priority between frames.
 
+On a checkpointable VM, the transport client closes admission to new
+requests while it waits for admitted calls to settle. It arms the capture before
+enqueueing the checkpoint request. Once the request starts writing,
+admission stays closed until the guest replies or the transport ends,
+even if the caller stops waiting.
+
 `Error::Backpressure` means the request timed out while waiting for queue
 capacity. `Error::Deadline` means delivery or the guest reply timed out.
 Dropping the request future skips the write if it hasn't started.
 `VmOptions::frame_write_timeout` must be positive and defaults to five
 seconds. The caller's deadline can shorten it for requests. A stalled
-host reply or partial frame closes the session. Once a request has been
-written, it counts toward `max_pending_requests` until the guest
-replies or a separate timer expires. That timer starts when the write
-finishes and uses the request's full timeout budget. The request continues
-to occupy a pending-request slot after the caller stops waiting.
+host reply or partial frame closes the session. Written requests count toward
+`max_pending_requests` until the guest replies or a separate timer expires.
+That timer starts when the write finishes and uses the request's full timeout
+budget. In checkpointable VMs, written calls hold their slots until the guest
+replies, even after the timer expires or the caller drops the request.
 
 `Vm::shutdown` cancels the VM and waits for private-root cleanup.
 
@@ -248,8 +264,8 @@ connects the engine to file descriptors and handles signals, terminal
 dimensions, diagnostics, termination records, and process exit.
 
 All execution modes read the guest environment and arguments from the
-runtime's launch files. Embedded Rust VMs also set
-`KETTLECORN_MAX_GUEST_FRAME_BYTES` to advertise the frame size limit to the guest.
+runtime's launch files. Embedded Rust VMs, checkpointable launcher boots,
+and checkpoint restores set `KETTLECORN_MAX_GUEST_FRAME_BYTES` to 8 MiB.
 `Kettlecorn.Boot.start/0` reads the applications from the `-kettlecorn_apps`
 init argument and applies the cooked configuration before starting them.
 With `-kettlecorn_preload on` or `strict`, `Kettlecorn.Preload` lists unloaded
@@ -267,11 +283,16 @@ every late load, so a strict-mode report can't be lost when the CLI halts.
 The engine's internal API separates preparation from execution.
 `Runtime::prepare` is synchronous and serializes compilation across clones
 of a loaded runtime. It retains up to two engines (with and without fuel
-instrumentation) and four HTTP/fuel component variants. The CLI and embedded
-Rust VMs submit preparation to Tokio's blocking executor.
-`PreparedRuntime::run` reuses that code and owns only its store, limits, streams,
-and cancellation state. The launcher creates a private host-side copy of the
-runtime root with `Runtime::populate_root` and `RootOptions`. VM options
+instrumentation), four HTTP/fuel component variants, and the digest of each
+component source they were compiled from. Checkpointable VMs use the same
+variants. Preparing the first checkpointable VM reads and retains the
+component source for rewriting, after checking that it matches the digest.
+The CLI and embedded Rust VMs submit preparation to Tokio's blocking executor.
+Each execution reuses the compiled component and has its own store, limits,
+streams, and cancellation state. A `Start` owns any temporary root supplied
+with it, including a root extracted from a checkpoint archive. On a fresh
+launcher boot, `bin/kettlecorn-run` or the Elixir host stages the root with
+`--prepare-root` and removes the instance directory at shutdown. VM options
 determine which paths the guest can write.
 The launcher validates the scratch paths in the VM options. Before
 compiling the component, it checks and creates the scratch directories in the
@@ -449,6 +470,115 @@ on the engine is being polled. Host requests, guest timers, and I/O can still
 wake the guest task. Tokio's next execution poll wakes the epoch thread.
 A poll that reaches its epoch deadline yields back to Tokio
 or interrupts the guest if cancelled or past its lifetime.
+
+## Checkpoints
+
+See [Checkpoints](checkpoints.md) for the API and restore requirements.
+`Kettlecorn.VM` coordinates capture, archive writes and pauses over the
+[launcher control socket](https://github.com/mjrusso/kettlecorn/blob/main/PROTOCOL.md#elixir-launcher-control).
+
+### Boot checkpoints
+
+`Kettlecorn.save_boot_checkpoint/2` and `kettlecorn-run --save-checkpoint` request
+a live checkpoint as soon as startup returns. In Rust, the equivalent is
+to call `Vm::capture_checkpoint` right after `Runtime::start_checkpointable`
+returns. CLI restore bridges standard I/O to guest frames.
+
+### Checkpoint archive
+
+The `KCSNAP01` archive stores the nonzero capture request ID, runtime
+identity, monotonic clock and remaining execution budgets, followed by the
+memory image and private-root entries. The runtime identity is a SHA-256
+over the runtime and component digests, the runtime's `manifest.json`, the Wasmtime
+version, and the launch settings that restore must match. Those settings
+include guest arguments and environment, grants, preopens, and guest memory,
+fuel, and lifetime limits. Restore refuses an archive whose identity differs
+from the destination's.
+
+The digest is the SHA-256 of the whole archive file. Import reads the whole
+file and verifies the digest before using the image. Before creating a
+store, restore checks the archive size, image alignment, remaining budgets
+and private-root entry limits. Restore creates each private-root entry with
+its recorded permissions under a private directory.
+
+To prepare a restore, the launcher rewrites the component so its initial
+linear memory is the captured image, then compiles it. With persistent
+caching enabled, restores can reuse the compiled image when the component
+source, captured memory, and engine settings match.
+
+### Guest capture and restore
+
+The launcher's `snapshot-enabled` import decides whether the guest supports
+checkpoints. When it does, ERTS workers register for parking and
+`Kettlecorn.Boot` starts the checkpoint controller, the `kettlecorn_snapshot`
+GenServer (`guest/lib/kettlecorn/snapshot.ex`). The controller tracks guest
+calls to the host. Before parking, it stops accepting new calls to the host
+and waits up to five seconds for pending calls. If that wait expires or a
+tracked call was interrupted, capture fails.
+
+Parking suspends each registered ERTS worker at a hook in its loop (a
+scheduler after saving its state, other workers after leaving their waits)
+and records the entry point and argument to resume from. The guest's main
+thread (the WASI command thread) waits up to about one second for the
+registered workers to park and checks their count against libc's live
+pthread count. The thread-parking patch splits each ERTS worker's setup
+from its main loop, so a restored thread reenters the loop without
+repeating setup. The parking hooks compile to no-ops on native builds. The
+framed bridge parks only between complete frames. The main thread checks
+that it can rebind stdio and that no pipe has an outstanding wait.
+
+The `snapshot-live-preflight` import reports input bytes handled and output
+bytes emitted in complete frames. While a capture is armed, the host
+publishes its positions once callbacks, queues and writes have settled.
+The checkpoint request itself can still be awaiting its reply. Preflight
+waits up to 250 ms for the host's positions. The input counts must match.
+The output counts from the guest, the host, and the launcher (guest stdout
+bytes) must also match. An input mismatch, a host or launcher output count ahead of
+the guest's, cancellation or transport shutdown ends the wait.
+
+Capture is refused and the workers are released if a worker role is
+missing, the clock is not ready, the worker count differs from libc's,
+workers do not park in time, linear memory exceeds 128 MiB, a write failure
+has made the frame positions unusable, stdio or pipes cannot be captured,
+or preflight fails.
+If preflight succeeds, the main thread releases WASI stdio, preopens and pipe
+notification streams before passing the page-aligned linear memory to
+`snapshot-point`. At `snapshot-point`, the launcher checks again that the
+preflight it accepted is still current. The saved
+image holds the workers parked. When the import returns to the source VM,
+its result distinguishes release after capture from refusal. Pipe buffers
+and descriptor numbers remain in the image.
+
+The async `resume` export restarts workers with their saved stacks, TLS and
+arguments. It binds the pthread and parking records to the new thread IDs.
+Streams and preopens reopen as needed, and frame byte counts start from zero.
+The `resume` export's `checkpointable` argument decides whether the restored
+guest keeps its checkpoint controller. Elixir and Rust restores keep it.
+Headless `kettlecorn-run` restores do not.
+
+Before starting workers, restore reseeds OpenSSL's primary random generator
+from the new store's entropy. OpenSSL reseeds its child generators on use.
+Restore also uses the generation passed to `resume` to give the BEAM
+reference and unique-integer counters new ranges of 2⁴⁰ values per counter.
+Exhausting a range stops the VM. Values already in memory retain their
+identities. Copies restored from one archive
+contain the same PIDs, so treat a PID as meaningful only for the VM that
+returned it.
+
+Capture uses ERTS multi-time-warp mode with the WASI monotonic clock as its
+time base. The new store resumes that clock from the captured reading, so
+timers pause between capture and restore. Before starting workers, resume
+rebases ERTS system time to the new store's wall clock and queues the
+standard time-offset monitor notification. The WASI wall clock provides
+current time directly to `:os.system_time/0`.
+
+During capture-enabled execution, `:rand` marks automatically generated
+process-dictionary seeds with the current seed epoch, which is zero before
+any restore and the restore generation plus one after it. It reseeds
+them on first use or export in a new generation, using the original algorithm
+and fresh VM inputs. Restore preserves explicit seeds and application-owned
+generator state.
+See [Controlled inputs](sandbox.md#controlled-inputs) for replay.
 
 ## OTP patches
 
@@ -708,8 +838,10 @@ Every runtime's `manifest.json` records:
 - the protocol version (`host/PROTOCOL_VERSION`). The Elixir library checks
   it for every VM (`Kettlecorn.Runtime.load!/1`) and refuses a runtime with a
   different protocol version;
-- `imports`: the WASI interfaces each emulator imports, read from the
-  components at build time. This is what a host must provide.
+- `imports`: the interfaces and functions each emulator imports, read from
+  the components at build time. Both emulators require the checkpoint
+  functions `snapshot-enabled`, `snapshot-live-preflight`, and
+  `snapshot-point`.
   `beam.wasm` has `wasi:cli`, `wasi:clocks`, `wasi:filesystem`,
   `wasi:random` and `wasi:sockets` at 0.3.2 (from wasi-libc), and
   `beam-http.wasm` adds `wasi:http` at 0.3.0 (from wasmtime's WIT files);

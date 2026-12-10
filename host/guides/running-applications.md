@@ -2,6 +2,7 @@
 
 Start with the [package installation instructions](../README.md#installation).
 Read [sandbox and resource limits](sandbox.md) before running untrusted code.
+See [Checkpoints](checkpoints.md) to save or restore a VM.
 
 ## Command line
 

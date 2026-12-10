@@ -272,8 +272,10 @@ outer proxy request's nonzero `u32` ID. Hosts set `proxy_timeout_ms` to
 `:infinity` so the proxy waits for the guest's reply even if the host
 caller times out.
 
-The guest stops accepting new guest-to-host calls and passes the ID to
-`snapshot-live-preflight`. The launcher accepts only the active request ID
+The guest stops accepting new guest-to-host calls: `Kettlecorn.Host.call/3`
+returns `{:error, :checkpoint_preparing}` without sending a frame. It then
+passes the ID to the launcher through the `snapshot-live-preflight` import in
+`c/snapshot/world.wit`. The launcher accepts only the active request ID
 at an idle frame boundary. The guest refuses capture if a write failure has
 made its frame positions unusable. After a successful capture, the
 controller replies when the VM resumes.
@@ -285,9 +287,9 @@ controller replies when the VM resumes.
 | `:restored_checkpointable` | The controller is running in a restored copy that can take checkpoints |
 | `{:error, :capture_refused}` | Parking or capture failed |
 | `{:error, :checkpoint_busy}` | Another checkpoint is in progress, or the ID is invalid |
-| `{:error, :host_calls_pending}` | The wait for guest-to-host calls to finish expired |
-| `{:error, :interrupted_host_call}` | A guest-to-host call was interrupted |
-| `:unavailable` | `:wasm.snapshot_request/1` could not start parking |
+| `{:error, :host_calls_pending}` | Guest-to-host calls did not finish within 5 seconds |
+| `{:error, :interrupted_host_call}` | A guest-to-host call timed out, was interrupted, or lost its caller, and no earlier reply reported it. The next request can succeed |
+| `:unavailable` | The VM cannot take checkpoints: `:wasm.snapshot_request/1` could not start parking (for example, the VM is unframed), or the worker roster exceeded capacity |
 
 A VM whose worker roster exceeds capacity keeps running and reports
 `:unavailable` from `:wasm.snapshot_status/0`. The controller is the
