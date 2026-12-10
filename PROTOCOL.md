@@ -3,11 +3,13 @@
 Protocol version 4.
 Runtimes and libraries with different protocol versions cannot be used together.
 
-The guest exchanges frames over its stdin and stdout. The native launcher
-transports guest output to the host over a private local socket.
-Set `KETTLECORN_FRAMED=1` in the guest environment to enable framing.
-Without it, stdout and stderr are raw, stdin supplies guest input, and
-bridge messages are dropped. To run a script without framing:
+The guest exchanges frames over its stdin and stdout. For Elixir-managed
+VMs, the native launcher transports guest output to the host over a
+private local socket.
+
+The launcher enables framing for `--framed` by setting
+`KETTLECORN_FRAMED=1` in the guest environment. Ordinary script and IEx runs use raw stdio.
+The launcher removes that variable, and the guest drops bridge messages. For example:
 
 ```bash
 echo world | nix run .#kettlecorn-run -- -e 'IO.puts("hello " <> IO.gets(""))'
@@ -19,7 +21,7 @@ do not become guest stdin EOF.
 
 The launcher reads the runtime's `launch/` files for the guest environment
 and emulator arguments. [`nix/runtime.nix`](nix/runtime.nix) defines those
-files; the host launcher additionally forces `KETTLECORN_FRAMED=1`.
+files. The launcher's framing mode determines `KETTLECORN_FRAMED`.
 
 ## Framing
 
@@ -38,9 +40,9 @@ splits the stream into frames itself so it can enforce `:max_message_size`
 The embedded Rust client accepts guest frames up to 8 MiB. For frames larger
 than 8 MiB and up to 64 MiB, it reads and discards the remaining bytes in
 fixed-size chunks, then continues with the next frame. Truncated frames
-and lengths above 64 MiB stop the session. The Rust client sets
-`KETTLECORN_MAX_GUEST_FRAME_BYTES` so guest code can check the limit. The
-limit counts the type byte and payload.
+and lengths above 64 MiB stop the session. Embedded Rust VMs, checkpointable
+launcher boots, and checkpoint restores set `KETTLECORN_MAX_GUEST_FRAME_BYTES`
+to 8 MiB so guest code can check the same limit. The limit counts the type byte and payload.
 
 ## Native launcher output transport
 
@@ -59,8 +61,7 @@ event budgets and whether an owner exists. Partial guest frames remain subject
 to `:max_message_size`.
 
 The host drains socket output through EOF before reporting the launcher's exit
-status. The script CLI uses raw stdio without this socket transport. Runtimes
-with another protocol version are rejected.
+status. The script CLI uses raw stdio without this socket transport.
 
 ## VM → host
 
@@ -136,7 +137,7 @@ for them:
 
 | `event` | fields | sent by |
 |---|---|---|
-| `:boot_ready` | `embedded_api` | `Kettlecorn.Boot`, once the applications have started |
+| `:boot_ready` | `embedded_api` | `Kettlecorn.Boot`, once the applications have started; `Kettlecorn.Snapshot`, again after a restore |
 | `:boot_failed` | | `Kettlecorn.Boot`; the reason goes to stderr and the VM exits |
 | `:proxy_reply` | `id`, `result` | `Kettlecorn.Proxy`, answering a call (see below) |
 | `:proxy_timeout` | `id` (nonzero u32) | `Kettlecorn.Proxy`, when the wait expires before a call settles in a checkpointable VM |
@@ -258,6 +259,105 @@ confirms delivery to the proxy. A cast uses this payload.
 
 Unread stdin never blocks delivery of other host frames. See the
 [architecture guide](host/guides/architecture.md#framed-stdio) for details.
+
+## Live checkpoint requests
+
+The Elixir and Rust hosts request capture through
+a proxy call to the registered `kettlecorn_snapshot` process. The request
+is `{"checkpoint", id}`. The first element is a binary, and `id` is the
+outer proxy request's nonzero `u32` ID. Hosts set `proxy_timeout_ms` to
+`:infinity` so the proxy waits for the guest's reply even if the host
+caller times out.
+
+The guest stops accepting new guest-to-host calls and passes the ID to
+`snapshot-live-preflight`. The launcher accepts only the active request ID
+at an idle frame boundary. The guest refuses capture if a write failure has
+made its frame positions unusable. After a successful capture, the
+controller replies when the VM resumes.
+
+| Reply | Meaning |
+|---|---|
+| `:released` | Capture succeeded and the source resumed |
+| `:restored` | The controller is running in a restored copy that cannot take checkpoints; the controller then stops |
+| `:restored_checkpointable` | The controller is running in a restored copy that can take checkpoints |
+| `{:error, :capture_refused}` | Parking or capture failed |
+| `{:error, :checkpoint_busy}` | Another checkpoint is in progress, or the ID is invalid |
+| `{:error, :host_calls_pending}` | The wait for guest-to-host calls to finish expired |
+| `{:error, :interrupted_host_call}` | A guest-to-host call was interrupted |
+| `:unavailable` | `:wasm.snapshot_request/1` could not start parking |
+
+A VM whose worker roster exceeds capacity keeps running and reports
+`:unavailable` from `:wasm.snapshot_status/0`. The controller is the
+`kettlecorn_snapshot` GenServer (`guest/lib/kettlecorn/snapshot.ex`). After
+either restored reply it sends `:boot_ready` again. Elixir and embedded Rust
+clients ignore the reply to the capture request in a restored copy and
+allocate new request IDs above the captured ID. The Elixir host reads that
+ID from `ready`; embedded Rust reads it from the archive.
+
+### Elixir launcher control
+
+A framed launcher started with `--live-control PATH` binds a second Unix
+socket before announcing output readiness. The path is in the same private
+mode-0700 host directory as the output socket. The launcher accepts the
+output socket first and then exactly one control connection; the guest
+starts only after both are accepted.
+
+The socket carries big-endian 32-bit lengths followed by JSON objects of at
+most 8 KiB. Each object has a string `type`. `id`, `input` and `output` are
+JSON integers, `hold` is a boolean, and `path`, `digest` and `reason` are
+strings. Every message except `ack` carries an `id`; only `ready` may carry
+zero. The launcher stops the VM if the control connection closes or a
+command is malformed, for example a zero ID, a missing or unknown field, an
+unknown type, or a body over 8 KiB. Guest frames continue to use
+the normal transport.
+
+| Type | Sender | Fields | Meaning |
+|---|---|---|---|
+| `ready` | launcher | `id` | Sent once the guest is prepared, including archive import and compilation for a restore. `id` is the last captured request ID, or zero for an ordinary boot. Do not bound the wait for it by a connection timeout: a restore can take as long as compilation |
+| `arm` | host | `id`, `path`, `hold` | Prepare to capture for the checkpoint call with proxy request ID `id` and write the archive to the absolute `path` |
+| `armed` | launcher | `id` | The launcher accepted `arm` |
+| `ack` | host | `input`, `output` | The host's frame positions: `input` counts bytes of complete frames the host has written to guest stdin, and `output` bytes of complete frames it has read from guest stdout, both including length prefixes |
+| `settle` | host | `id` | The guest's reply to the checkpoint call, or a delivery failure, arrived before an archive result |
+| `saved` | launcher | `id`, `digest` | The archive is written; `digest` is its SHA-256 as 64 hexadecimal digits |
+| `failed` | launcher | `id`, `reason` | `arm`, capture, the write, or `resume` failed |
+| `resume` | host | `id` | Release a source paused with `hold: true` |
+| `abort` | host | `id` | Cancel the save with this ID and release any matching pause |
+
+The launcher rejects `arm` with `failed` and reason `arm_rejected` unless
+`id` is greater than the `ready` ID and every earlier accepted `arm` ID, no
+capture, write, or pause is active, and `path` is absolute.
+
+The launcher ignores `ack` unless a capture is armed. `arm` clears earlier
+positions. The host may send `ack` more than once; each replaces the last,
+and a change cancels an approval that the launcher has not yet used. Socket
+record headers and control messages are outside the positions.
+
+A save runs in this order:
+
+1. The host stops admitting new requests, waits for admitted requests to
+   settle, and sends `arm`.
+2. The launcher replies `armed`. The host sends the `{"checkpoint", id}`
+   call over the normal transport and sends `ack` once frame parsing,
+   input, and host calls have settled. From then on the host admits no new
+   requests until the guest replies to that call or the transport ends,
+   even if the caller of the save times out or exits.
+3. The launcher captures when the guest's positions match the host's. It
+   then writes the archive and sends one result for the `arm`: `saved`, or
+   `failed` with reason `open_resources` (the guest held WASI resources),
+   `capture_refused`, `destination_exists`, or `write_failed`. If `settle`
+   arrives before the capture produced an image, the launcher sends `failed`
+   with reason `capture_refused`.
+4. Without `hold`, the source resumes after capture and the guest replies
+   `:released`. With `hold: true`, the source stays paused after `saved`
+   until the host sends `resume` or `abort`; the guest replies `:released`
+   once it resumes. A failed write releases the source.
+
+`resume` for an ID that is not paused gets `failed` with reason
+`not_paused`. A successful `resume` gets no reply. `abort` gets no reply:
+during capture it cancels the attempt, releases any pause, and suppresses
+the result; during the write it suppresses the result and releases any
+pause, but the write can still publish the archive and the launcher rejects
+`arm` until that write finishes.
 
 ## Reloading application code
 

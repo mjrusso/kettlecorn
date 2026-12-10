@@ -1,4 +1,6 @@
 mod cache;
+#[cfg(feature = "cli")]
+pub(crate) use cache::digest_hex;
 #[cfg(test)]
 mod embedding_tests;
 mod epoch;

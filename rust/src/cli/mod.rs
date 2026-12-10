@@ -1,10 +1,15 @@
+mod allocator;
 mod application;
+mod checkpoint;
 mod fd;
+mod live_checkpoint;
 mod terminal;
 
+use crate::engine::digest_hex;
 use crate::engine::{
     CacheLocation, Cancellation, ExecutionOutcome, Filesystem, GuestOptions, Mode, NetworkAccess,
-    NetworkRules, Preload, RootOptions, Runtime, Usage, streams::Streams,
+    NetworkRules, Preload, RootOptions, Runtime, Usage, snapshot::RestoreGeneration,
+    streams::Streams,
 };
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -19,6 +24,12 @@ use std::sync::{
     atomic::{AtomicBool, AtomicI32, Ordering},
 };
 use std::time::Duration;
+
+struct CheckpointImport {
+    path: PathBuf,
+    digest: [u8; 32],
+    generation: RestoreGeneration,
+}
 
 #[derive(Parser)]
 #[command(
@@ -49,6 +60,18 @@ struct Args {
     /// Copy a host file to an absolute guest path in the new root
     #[arg(long, num_args = 2, value_names = ["SOURCE", "GUEST_PATH"], requires = "prepare_root")]
     copy_file: Vec<PathBuf>,
+    /// Accept checkpoint commands on this private Unix socket
+    #[arg(long, requires_all = ["framed", "output_socket"], conflicts_with = "prepare_root")]
+    live_control: Option<PathBuf>,
+    /// Restore a VM from a checkpoint archive
+    #[arg(long, requires_all = ["checkpoint_digest", "checkpoint_generation"], conflicts_with_all = ["prepare_root", "iex", "args"])]
+    restore_checkpoint: Option<PathBuf>,
+    /// Trusted SHA-256 of the checkpoint archive, as 64 hexadecimal digits
+    #[arg(long, requires = "restore_checkpoint", value_parser = parse_digest)]
+    checkpoint_digest: Option<[u8; 32]>,
+    /// Restore generation not used before in the archive's lineage (0 to 4194303)
+    #[arg(long, requires = "restore_checkpoint", value_parser = parse_generation)]
+    checkpoint_generation: Option<RestoreGeneration>,
     /// Use the framed host protocol; closing stdin cancels the guest
     #[arg(long, conflicts_with = "iex")]
     framed: bool,
@@ -120,15 +143,76 @@ struct Args {
     /// Add an emulator argument with a dash in place of erl's plus sign; may be repeated
     #[arg(long = "emulator-arg", allow_hyphen_values = true)]
     emulator_flags: Vec<String>,
-    /// Compile without reading or writing the persistent component cache
+    /// Do not read or write the persistent cache of compiled components and
+    /// checkpoint images
     #[arg(long)]
     no_cache: bool,
-    /// Use this private directory for compiled components
+    /// Use this private directory for compiled components and checkpoint images
     #[arg(long)]
     cache_dir: Option<PathBuf>,
     /// Guest Elixir arguments, such as -e CODE or a script path
     #[arg(last = true)]
     args: Vec<String>,
+}
+
+enum ExecutionMode {
+    Run,
+    Live {
+        socket: PathBuf,
+        import: Option<CheckpointImport>,
+    },
+}
+
+impl ExecutionMode {
+    fn restores(&self) -> bool {
+        matches!(self, Self::Live { import: Some(_), .. })
+    }
+}
+
+impl Args {
+    fn execution_mode(&mut self) -> Result<ExecutionMode> {
+        anyhow::ensure!(
+            self.restore_checkpoint.is_none() || self.live_control.is_some(),
+            "framed checkpoint restores require --live-control"
+        );
+        let import = self
+            .restore_checkpoint
+            .take()
+            .map(|path| -> Result<CheckpointImport> {
+                Ok(CheckpointImport {
+                    path,
+                    digest: self
+                        .checkpoint_digest
+                        .context("missing checkpoint digest")?,
+                    generation: self
+                        .checkpoint_generation
+                        .context("missing checkpoint generation")?,
+                })
+            })
+            .transpose()?;
+        Ok(if let Some(socket) = self.live_control.take() {
+            ExecutionMode::Live { socket, import }
+        } else {
+            ExecutionMode::Run
+        })
+    }
+}
+
+fn parse_generation(value: &str) -> Result<RestoreGeneration, String> {
+    let ordinal = value.parse::<u32>().map_err(|error| error.to_string())?;
+    RestoreGeneration::new(ordinal).map_err(|error| error.to_string())
+}
+
+fn parse_digest(value: &str) -> Result<[u8; 32], String> {
+    let invalid = || "expected 64 hexadecimal digits".to_owned();
+    if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(invalid());
+    }
+    let mut digest = [0; 32];
+    for (index, byte) in digest.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&value[index * 2..index * 2 + 2], 16).map_err(|_| invalid())?;
+    }
+    Ok(digest)
 }
 
 fn preload(value: &str) -> Result<Preload, String> {
@@ -225,12 +309,12 @@ fn access(any: bool, rules: Vec<crate::NetworkRule>) -> NetworkAccess {
     }
 }
 
-async fn execute(args: Args, usage: Arc<Usage>) -> Result<ExecutionOutcome> {
+async fn execute(args: Args, mode: ExecutionMode, usage: Arc<Usage>) -> Result<ExecutionOutcome> {
     let runtime = Runtime::load(&args.runtime)?;
     let mut options = GuestOptions::new(&args.root);
     options.usage = usage;
     options.framed = args.framed;
-    options.mode = if args.framed {
+    options.mode = if options.framed {
         Mode::Boot
     } else {
         Mode::Cli {
@@ -264,8 +348,10 @@ async fn execute(args: Args, usage: Arc<Usage>) -> Result<ExecutionOutcome> {
     } else if let Some(directory) = args.cache_dir {
         options.cache = CacheLocation::Directory(directory);
     }
-    runtime.validate(&options)?;
-    let terminal = if !args.framed {
+    if !mode.restores() {
+        runtime.validate(&options)?;
+    }
+    let terminal = if !options.framed {
         terminal::Terminal::new(&options.root)?
     } else {
         None
@@ -300,19 +386,50 @@ async fn execute(args: Args, usage: Arc<Usage>) -> Result<ExecutionOutcome> {
         signal_value.store(status, Ordering::Release);
         stopped.cancel();
     });
-    let output = if let Some(path) = args.output_socket {
-        use std::io::Write;
+    let result = async {
+        let live = match mode {
+            ExecutionMode::Live { socket, import } => {
+                Some((tokio::net::UnixListener::bind(socket)?, import))
+            }
+            ExecutionMode::Run => None,
+        };
+        execute_streams(runtime, options, args.output_socket, live, &cancel).await
+    }
+    .await;
+    signals.abort();
+    resizing.abort();
+    result.map(|outcome| signal_outcome(&signal_status, outcome))
+}
+
+async fn execute_streams(
+    runtime: Runtime,
+    options: GuestOptions,
+    output_socket: Option<PathBuf>,
+    live: Option<(tokio::net::UnixListener, Option<CheckpointImport>)>,
+    cancel: &Cancellation,
+) -> Result<ExecutionOutcome> {
+    let output = if let Some(path) = output_socket {
+        use tokio::io::AsyncWriteExt;
+
         let listener = tokio::net::UnixListener::bind(path)?;
-        let mut ready = std::io::stdout().lock();
-        ready.write_all(&[0])?;
-        ready.flush()?;
-        drop(ready);
         let (socket, _) = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Ok(ExecutionOutcome::Cancelled),
-            result = listener.accept() => result?,
+            result = async {
+                fd::FdStream::new(1)?.write_all(&[0]).await?;
+                listener.accept().await
+            } => result?,
         };
         Some(socket.into_std()?)
+    } else {
+        None
+    };
+    let live = if let Some((listener, import)) = live {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Ok(ExecutionOutcome::Cancelled),
+            result = listener.accept() => Some((result?.0, import)),
+        }
     } else {
         None
     };
@@ -321,22 +438,19 @@ async fn execute(args: Args, usage: Arc<Usage>) -> Result<ExecutionOutcome> {
         output.is_some(),
     )?;
     let streams = Streams::new(fd::FdStream::new(0)?, stdout, fd::FdStream::new(2)?);
-    let deadline = options
-        .max_lifetime
-        .map(|duration| tokio::time::Instant::now() + duration);
+    let deadline = crate::engine::lifetime_deadline(options.max_lifetime)?.map(Into::into);
     let execution = async {
         if cancel.is_cancelled() {
             return Ok(ExecutionOutcome::Cancelled);
         }
-        let prepared = tokio::task::spawn_blocking(move || runtime.prepare(options)).await??;
-        Ok(prepared.run(streams, cancel.clone()).await)
-    };
-    let deadline = async {
-        match deadline {
-            Some(end) => tokio::time::sleep_until(end).await,
-            None => std::future::pending::<()>().await,
+        if let Some((control, import)) = live {
+            live_checkpoint::run(runtime, options, import, streams, control, cancel.clone()).await
+        } else {
+            let prepared = tokio::task::spawn_blocking(move || runtime.prepare(options)).await??;
+            Ok(prepared.run(streams, cancel.clone()).await)
         }
     };
+    let deadline = crate::engine::expiration(deadline);
     tokio::pin!(pump, deadline);
     let result = tokio::select! {
         biased;
@@ -345,7 +459,7 @@ async fn execute(args: Args, usage: Arc<Usage>) -> Result<ExecutionOutcome> {
         result = execution => result,
         ended = &mut pump => { ended?; anyhow::bail!("stdout closed before guest exit"); }
     };
-    let result = match result {
+    match result {
         Ok(outcome @ ExecutionOutcome::Exited { .. }) => tokio::select! {
             biased;
             _ = cancel.cancelled() => Ok(ExecutionOutcome::Cancelled),
@@ -353,14 +467,23 @@ async fn execute(args: Args, usage: Arc<Usage>) -> Result<ExecutionOutcome> {
             drained = &mut pump => drained.map(|()| outcome).map_err(Into::into),
         },
         other => other,
-    };
-    signals.abort();
-    resizing.abort();
-    let status = signal_status.load(Ordering::Acquire);
-    if status != 0 {
-        Ok(ExecutionOutcome::Exited { code: status })
-    } else {
-        result
+    }
+}
+
+fn signal_outcome(signal_status: &AtomicI32, outcome: ExecutionOutcome) -> ExecutionOutcome {
+    match signal_status.load(Ordering::Acquire) {
+        0 => outcome,
+        code => ExecutionOutcome::Exited { code },
+    }
+}
+
+fn exit_report(outcome: &ExecutionOutcome) -> (i32, Option<String>) {
+    match outcome {
+        ExecutionOutcome::Exited { code } => (*code, None),
+        ExecutionOutcome::Cancelled => (0, None),
+        ExecutionOutcome::Timeout => (1, Some("guest execution timed out".into())),
+        ExecutionOutcome::OutOfFuel => (1, Some("guest exhausted its fuel".into())),
+        ExecutionOutcome::Failed { error } => (1, Some(format!("{error:#}"))),
     }
 }
 
@@ -397,6 +520,9 @@ pub fn main() {
         usage: Arc::default(),
         metered: false,
     };
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build();
     let result = (|| -> Result<ExecutionOutcome> {
         if let Some(path) = &stderr {
             let file = File::create(path).context("stderr file")?;
@@ -404,7 +530,7 @@ pub fn main() {
                 return Err(std::io::Error::last_os_error().into());
             }
         }
-        let args = match Args::try_parse_from(raw) {
+        let mut args = match Args::try_parse_from(raw) {
             Ok(args) => args,
             Err(error) => {
                 let status = error.exit_code();
@@ -442,32 +568,41 @@ pub fn main() {
             marker.usage = Arc::new(Usage::published(path)?);
         }
         marker.metered = args.fuel.is_some();
+        let mode = args.execution_mode()?;
         let _stdio_flags = fd::StatusFlags::capture(&[0, 1, 2])?;
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
-        let result = runtime.block_on(execute(args, marker.usage.clone()));
-        // Cold compilation is blocking work; port closure must not wait for it.
-        runtime.shutdown_background();
-        result
+        let runtime = executor
+            .as_ref()
+            .map_err(|error| anyhow::anyhow!("create launcher executor: {error}"))?;
+        runtime.block_on(execute(args, mode, marker.usage.clone()))
     })();
     marker.outcome = result.unwrap_or_else(|error| ExecutionOutcome::Failed { error });
-    let status = match &marker.outcome {
-        ExecutionOutcome::Exited { code } => *code,
-        ExecutionOutcome::Cancelled => 0,
-        ExecutionOutcome::Timeout => {
-            eprintln!("guest execution timed out");
-            1
+    let (status, message) = exit_report(&marker.outcome);
+    match executor {
+        Ok(executor) => {
+            if let Some(message) = message {
+                let _flags = fd::StatusFlags::capture(&[2]).ok();
+                executor.block_on(async {
+                    use tokio::io::AsyncWriteExt;
+
+                    if let Ok(mut stderr) = fd::FdStream::new(2) {
+                        let line = format!("{message}\n");
+                        let _ = tokio::time::timeout(
+                            Duration::from_millis(100),
+                            stderr.write_all(line.as_bytes()),
+                        )
+                        .await;
+                    }
+                });
+            }
+            // Cold compilation is blocking work; port closure must not wait for it.
+            executor.shutdown_background();
         }
-        ExecutionOutcome::OutOfFuel => {
-            eprintln!("guest exhausted its fuel");
-            1
+        Err(_) => {
+            if let Some(message) = message {
+                eprintln!("{message}");
+            }
         }
-        ExecutionOutcome::Failed { error } => {
-            eprintln!("{error:#}");
-            1
-        }
-    };
+    }
     drop(marker);
     std::process::exit(status);
 }

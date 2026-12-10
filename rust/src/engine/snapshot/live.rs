@@ -75,7 +75,16 @@ pub(crate) struct Cut {
     pub(super) lifetime: Option<Duration>,
 }
 
+#[derive(Debug)]
 pub(crate) struct OpenResources;
+
+impl std::fmt::Display for OpenResources {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("checkpoint has open WASI resources")
+    }
+}
+
+impl std::error::Error for OpenResources {}
 
 impl LiveCapture {
     pub(crate) fn new(root: PathBuf, clock: Clock) -> Self {
@@ -99,7 +108,7 @@ impl LiveCapture {
         let last_request = attempt.id;
         let paused = matches!(&attempt.release, Release::Held(_)).then(|| self.clock.pause());
         let result = match bytes {
-            Err(OpenResources) => Err(anyhow::anyhow!("checkpoint has open WASI resources")),
+            Err(OpenResources) => Err(OpenResources.into()),
             Ok(bytes) if !valid_image_len(bytes.len()) => {
                 Err(anyhow::anyhow!("invalid checkpoint image length"))
             }
