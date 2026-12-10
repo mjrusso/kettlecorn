@@ -64,6 +64,101 @@ defmodule Kettlecorn.LiveCheckpointTest do
     assert {:ok, _digest} = Kettlecorn.save_checkpoint(vm, Path.join(tmp, "settled.kc"))
   end
 
+  test "restores a CLI boot checkpoint with the capture memory limit", %{tmp_dir: tmp} do
+    runtime = TestRuntime.runtime()
+    cli = Path.join([runtime, "bin", "kettlecorn-run"])
+    archive = Path.join(tmp, "boot.kc")
+    max_memory = 128 * 1024 * 1024
+
+    assert {hex_digest, 0} =
+             System.cmd("bash", [
+               cli,
+               "--max-memory",
+               Integer.to_string(max_memory),
+               "--checkpoint-timeout",
+               "90s",
+               "--save-checkpoint",
+               archive
+             ])
+
+    digest = hex_digest |> String.trim() |> Base.decode16!(case: :mixed)
+
+    assert_raise ArgumentError, ~r/from 0 through 4,194,303/, fn ->
+      Kettlecorn.start(
+        runtime: runtime,
+        checkpoint: {archive, digest, 4_194_304},
+        max_memory: max_memory
+      )
+    end
+
+    vm =
+      TestRuntime.start_vm(
+        checkpoint: {archive, digest, 4_194_303},
+        max_memory: max_memory,
+        boot_timeout: 90_000
+      )
+
+    assert TestRuntime.value(vm, "Enum.sum(1..10)") == 55
+  end
+
+  test "restores an Elixir boot checkpoint in the CLI", %{tmp_dir: tmp} do
+    runtime = TestRuntime.runtime()
+    cli = Path.join([runtime, "bin", "kettlecorn-run"])
+    archive = Path.join(tmp, "headless.kc")
+    max_memory = 128 * 1024 * 1024
+
+    source = %{
+      "lib/headless.ex" => ~S"""
+      defmodule HeadlessSnapshot do
+        use Application
+
+        def start(_type, []) do
+          {:ok, spawn_link(fn ->
+            case IO.gets("") do
+              "continue\n" ->
+                IO.puts("restored from Elixir")
+                :erlang.halt(0)
+
+              _ ->
+                :erlang.halt(1)
+            end
+          end)}
+        end
+      end
+      """
+    }
+
+    assert {:ok, %{dir: app}} =
+             Kettlecorn.Source.compile(source,
+               runtime: runtime,
+               app: :headless_snapshot,
+               mod: HeadlessSnapshot,
+               out: Path.join(tmp, "app")
+             )
+
+    assert {:ok, digest} =
+             Kettlecorn.save_boot_checkpoint(
+               archive,
+               TestRuntime.opts(app: app, max_memory: max_memory, boot_timeout: 90_000)
+             )
+
+    assert {"restored from Elixir\n", 0} =
+             System.cmd("bash", [
+               "-c",
+               ~S[printf 'continue\n' | "$@"],
+               "restore",
+               cli,
+               "--max-memory",
+               Integer.to_string(max_memory),
+               "--restore-checkpoint",
+               archive,
+               "--checkpoint-digest",
+               Base.encode16(digest, case: :lower),
+               "--checkpoint-generation",
+               "1"
+             ])
+  end
+
   test "restores guest certificates after the source PEM file is removed", %{tmp_dir: tmp} do
     %{cert: certificate} = :public_key.pkix_test_root_cert("Kettlecorn checkpoint test", [])
     pem_data = :public_key.pem_encode([{:Certificate, certificate, :not_encrypted}])

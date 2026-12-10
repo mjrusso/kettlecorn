@@ -2,6 +2,7 @@ use crate::support::{compile, request, value};
 use kettlecorn::{CacheLocation, Error, NetworkAccess, Value, VmOptions};
 use std::num::NonZeroUsize;
 use std::os::unix::fs::DirBuilderExt;
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -133,6 +134,119 @@ async fn an_interrupted_host_call_refuses_capture_after_an_earlier_refusal() {
     assert!(refusal(capture().await).contains("interrupted_host_call"));
     capture().await.unwrap();
     vm.shutdown().await.result.unwrap();
+}
+
+#[tokio::test]
+async fn checkpoint_archives_round_trip_between_rust_and_the_cli() {
+    let runtime = crate::support::require_runtime!();
+    let runtime_path = crate::support::runtime_path().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let mut app = request(
+        "checkpoint_interop",
+        r#"
+        defmodule CheckpointInterop do
+          use Application
+          def start(_, _) do
+            :persistent_term.put(:checkpoint_interop, "saved at boot")
+
+            {:ok, spawn_link(fn ->
+              "read\n" = IO.gets("")
+              IO.puts(:persistent_term.get(:checkpoint_interop))
+              :erlang.halt(0)
+            end)}
+          end
+        end
+        "#,
+    );
+    app.application.start_module = Some("Elixir.CheckpointInterop".into());
+    let bundle = compile(&runtime, app).await;
+    let max_memory = 128 * 1024 * 1024;
+    let lifetime = Duration::from_secs(240);
+    let mut options = VmOptions::default();
+    options.max_memory = Some(max_memory);
+    options.max_lifetime = Some(lifetime);
+    options.boot_timeout = lifetime;
+
+    let cli = || {
+        let mut command = Command::new("bash");
+        command
+            .arg(runtime_path.join("bin/kettlecorn-run"))
+            .arg("--runtime")
+            .arg(&runtime_path)
+            .args(["--max-memory", &max_memory.to_string(), "--timeout", "240s"]);
+        command
+    };
+
+    let mut capture = options.clone();
+    capture.app_dir = Some(bundle.path().into());
+    let source = runtime.start_checkpointable(capture).await.unwrap();
+    assert_eq!(
+        value(
+            &source,
+            r#":persistent_term.put(:checkpoint_interop, "saved by Rust")"#
+        )
+        .await,
+        Some(Value::atom("ok"))
+    );
+    let rust_archive = work.path().join("rust.kc");
+    let digest = source
+        .capture_checkpoint(Duration::from_secs(30))
+        .await
+        .unwrap()
+        .export(&rust_archive)
+        .await
+        .unwrap();
+    source.shutdown().await.result.unwrap();
+
+    let input = work.path().join("input");
+    std::fs::write(&input, "read\n").unwrap();
+    let restored = cli()
+        .stdin(std::fs::File::open(input).unwrap())
+        .arg("--restore-checkpoint")
+        .arg(rust_archive)
+        .args([
+            "--checkpoint-digest",
+            &format!("{:x}", sha2::digest::Output::<sha2::Sha256>::from(digest)),
+            "--checkpoint-generation",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        restored.status.success(),
+        "{}",
+        String::from_utf8_lossy(&restored.stderr)
+    );
+    assert_eq!(restored.stdout, b"saved by Rust\n");
+
+    let cli_archive = work.path().join("cli.kc");
+    let saved = cli()
+        .arg("--app")
+        .arg(bundle.path())
+        .args(["--checkpoint-timeout", "240s", "--save-checkpoint"])
+        .arg(&cli_archive)
+        .output()
+        .unwrap();
+    assert!(
+        saved.status.success(),
+        "{}",
+        String::from_utf8_lossy(&saved.stderr)
+    );
+    let digest_hex = std::str::from_utf8(&saved.stdout).unwrap().trim();
+    assert_eq!(digest_hex.len(), 64);
+    let digest = std::array::from_fn(|index| {
+        u8::from_str_radix(&digest_hex[index * 2..index * 2 + 2], 16).unwrap()
+    });
+    let prepared = runtime
+        .import_checkpoint(options, cli_archive, digest)
+        .await
+        .unwrap();
+    let restored = prepared.start(0).await.unwrap();
+    assert_eq!(
+        value(&restored, ":persistent_term.get(:checkpoint_interop)").await,
+        Some(Value::binary("saved at boot"))
+    );
+    restored.shutdown().await.result.unwrap();
 }
 
 #[tokio::test]
