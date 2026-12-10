@@ -31,7 +31,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 use usage::{Limits, Metered};
-use wasmtime::component::{Component, Linker, ResourceTable};
+use wasmtime::component::{Component, Linker, ResourceTable, WasmList};
 use wasmtime::{CallHook, Config, Engine, Store, StoreLimitsBuilder, Trap, UpdateDeadline};
 use wasmtime_wasi::p3::bindings::Command;
 use wasmtime_wasi::{I32Exit, WasiCtx, WasiCtxView, WasiView};
@@ -207,6 +207,17 @@ impl PreparedRuntime {
         let component = &self.compiled.component;
         let mut linker = Linker::<State>::new(engine);
         wasmtime_wasi::p3::add_to_linker(&mut linker)?;
+        linker
+            .root()
+            .func_wrap("snapshot-enabled", |_, (): ()| Ok((false,)))?;
+        linker.root().func_wrap(
+            "snapshot-live-preflight",
+            |_, (_, _, _): (u64, u64, u32)| Ok((false,)),
+        )?;
+        linker.root().func_wrap(
+            "snapshot-point",
+            |_, (_, _, _): (WasmList<u8>, u64, u64)| Ok((Err::<(), ()>(()),)),
+        )?;
         let sockets = match &options.network {
             NetworkAccess::Only(rules) => {
                 // Replace Wasmtime's name lookup with one limited to allowed names.

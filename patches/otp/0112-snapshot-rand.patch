@@ -1,0 +1,83 @@
+--- a/lib/stdlib/src/Makefile
++++ b/lib/stdlib/src/Makefile
+@@ -181,4 +181,8 @@
+ ERL_COMPILE_FLAGS += -I../include -I../../kernel/include
+ 
++ifeq ($(TARGET),wasm32-unknown-wasi)
++$(EBIN)/rand.$(EMULATOR): ERL_COMPILE_FLAGS += -DKETTLECORN_WASI
++endif
++
+ ifeq ($(ERL_DETERMINISTIC),yes)
+ 	DETERMINISM_FLAG = +deterministic
+--- a/lib/stdlib/src/rand.erl
++++ b/lib/stdlib/src/rand.erl
+@@ -876,5 +876,5 @@
+ -spec export_seed() -> 'undefined' | export_state().
+ export_seed() ->
+-    case get(?SEED_DICT) of
++    case snapshot_seed() of
+ 	{#{type:=Alg}, AlgState} -> {Alg, AlgState};
+ 	_ -> undefined
+@@ -956,6 +956,8 @@
+       Alg   :: builtin_alg() | 'default',
+       State :: state() | export_state().
+-seed(Alg_or_State) ->
+-    seed_put(seed_s(Alg_or_State)).
++seed(Alg) when is_atom(Alg) ->
++    snapshot_public_seed(seed_automatically(Alg));
++seed(State) ->
++    seed_put(snapshot_public_seed(seed_s(State))).
+ 
+ -doc """
+@@ -1742,5 +1744,5 @@
+ -spec jump() -> NewState :: state().
+ jump() ->
+-    seed_put(jump(seed_get())).
++    snapshot_public_seed(seed_put(jump(seed_get()))).
+ 
+ %% normal/0: returns a random float with standard normal distribution
+@@ -2126,9 +2128,42 @@
+ 
+ seed_get() ->
+-    case get(?SEED_DICT) of
+-        undefined -> seed(?DEFAULT_ALG_HANDLER);
++    case snapshot_seed() of
++        undefined -> seed_automatically(?DEFAULT_ALG_HANDLER);
+         Old -> Old  % no type checking here
+     end.
+ 
++seed_automatically(Alg) ->
++    seed_put(snapshot_mark_seed(seed_s(Alg))).
++
++-ifdef(KETTLECORN_WASI).
++%% Seeds that rand chooses itself (first use without a seed, or seed/1 with
++%% an algorithm name) record the restore epoch under '$kettlecorn_snapshot_seed'.
++%% A restore changes the epoch, so the process reseeds instead of repeating
++%% the source VM's sequence. Seeds given as a state are not tagged.
++snapshot_mark_seed({Handler, AlgState} = State) ->
++    case wasm:snapshot_seed_epoch() of
++        undefined -> State;
++        Epoch -> {Handler#{'$kettlecorn_snapshot_seed' => Epoch}, AlgState}
++    end.
++
++snapshot_seed() ->
++    case get(?SEED_DICT) of
++        {#{'$kettlecorn_snapshot_seed' := Epoch, type := Alg}, _} = Old ->
++            case wasm:snapshot_seed_epoch() of
++                Epoch -> Old;
++                _ -> seed_automatically(Alg)
++            end;
++        Old -> Old
++    end.
++
++snapshot_public_seed({Handler, AlgState}) ->
++    {maps:remove('$kettlecorn_snapshot_seed', Handler), AlgState}.
++-else.
++-compile({inline, [snapshot_seed/0, snapshot_mark_seed/1, snapshot_public_seed/1]}).
++snapshot_seed() -> get(?SEED_DICT).
++snapshot_mark_seed(State) -> State.
++snapshot_public_seed(State) -> State.
++-endif.
++
+ %% Setup alg record
+ mk_alg(exs64) ->

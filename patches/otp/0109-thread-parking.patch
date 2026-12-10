@@ -1,0 +1,356 @@
+diff --git a/erts/emulator/beam/beam_common.c b/erts/emulator/beam/beam_common.c
+index 0622939..de47418 100644
+--- a/erts/emulator/beam/beam_common.c
++++ b/erts/emulator/beam/beam_common.c
+@@ -177,6 +177,8 @@ void erts_dirty_process_main(ErtsSchedulerData *esdp)
+ 	ERTS_UNREQ_PROC_MAIN_LOCK(c_p);
+ 	ERTS_VERIFY_UNUSED_TEMP_ALLOC(c_p);
+ 	c_p = erts_schedule(esdp, c_p, reds_used);
++        if (!c_p && kettlecorn_park_enabled())
++            return;
+ 
+ 	if (start_time >= 0) {
+ 	    start_time = erts_get_monotonic_time(esdp);
+diff --git a/erts/emulator/beam/emu/beam_emu.c b/erts/emulator/beam/emu/beam_emu.c
+index b490e43..9cf700d 100644
+--- a/erts/emulator/beam/emu/beam_emu.c
++++ b/erts/emulator/beam/emu/beam_emu.c
+@@ -373,6 +373,8 @@ void process_main(ErtsSchedulerData *esdp)
+     ERTS_UNREQ_PROC_MAIN_LOCK(c_p);
+     ERTS_VERIFY_UNUSED_TEMP_ALLOC(c_p);
+     c_p = erts_schedule(NULL, c_p, reds_used);
++    if (!c_p && kettlecorn_park_enabled())
++        return;
+     ERTS_VERIFY_UNUSED_TEMP_ALLOC(c_p);
+     start_time = 0;
+ #ifdef DEBUG
+diff --git a/erts/emulator/beam/erl_async.c b/erts/emulator/beam/erl_async.c
+index b1115e8..a694722 100644
+--- a/erts/emulator/beam/erl_async.c
++++ b/erts/emulator/beam/erl_async.c
+@@ -302,6 +302,10 @@ static ERTS_INLINE ErtsAsync *async_get(ErtsThrQ_t *q,
+ 			saved_fin_deq = 0;
+ 		}
+ 
++                if (kettlecorn_park_requested()) {
++                    erts_tse_return(tse);
++                    return NULL;
++                }
+ 		erts_tse_wait(tse);
+ 		break;
+ 
+@@ -413,15 +417,30 @@ static erts_tse_t *async_thread_init(ErtsAsyncQ *aq)
+     return tse;
+ }
+ 
++static void async_loop(void *queue, uintptr_t event);
++
+ static void *async_main(void* arg)
+ {
+     ErtsAsyncQ *aq = (ErtsAsyncQ *) arg;
+     erts_tse_t *tse = async_thread_init(aq);
++    kettlecorn_park_register(KC_ASYNC, async_wakeup, tse);
++    async_loop(aq, (uintptr_t)tse);
++    return NULL;
++}
++
++static void async_loop(void *queue, uintptr_t event)
++{
++    ErtsAsyncQ *aq = queue;
++    erts_tse_t *tse = (erts_tse_t *)event;
+     ERTS_MSACC_DECLARE_CACHE();
+ 
+     while (1) {
+ 	ErtsThrQPrepEnQ_t *prep_enq;
+ 	ErtsAsync *a = async_get(&aq->thr_q, tse, &prep_enq);
++        if (!a) {
++            kettlecorn_park_at(async_loop, aq, (uintptr_t)tse);
++            continue;
++        }
+ 	if (is_nil(a->port))
+ 	    break; /* Time to die */
+ 
+@@ -438,7 +457,6 @@ static void *async_main(void* arg)
+     }
+ 
+     erts_thr_progress_unregister_unmanaged_thread();
+-    return NULL;
+ }
+ 
+ 
+diff --git a/erts/emulator/beam/erl_process.c b/erts/emulator/beam/erl_process.c
+index 5ba5024..ae45094 100644
+--- a/erts/emulator/beam/erl_process.c
++++ b/erts/emulator/beam/erl_process.c
+@@ -3173,6 +3173,8 @@ erts_aux_thread_poke(void)
+     erts_sched_poke(ERTS_SCHED_SLEEP_INFO_IX(-1));
+ }
+ 
++static void aux_loop(void *aux_work_data, uintptr_t active);
++
+ static void *
+ aux_thread(void *vix)
+ {
+@@ -3180,10 +3182,7 @@ aux_thread(void *vix)
+     int id = ix == 0 ? 1 : ix + 1 - erts_no_schedulers;
+     ErtsAuxWorkData *awdp = &aligned_aux_work_data[id-1].data;
+     ErtsSchedulerSleepInfo *ssi = ERTS_SCHED_SLEEP_INFO_IX(ix-1);
+-    erts_aint32_t aux_work;
+     ErtsThrPrgrCallbacks callbacks;
+-    ErtsThrPrgrData *tpd;
+-    int thr_prgr_active = 1;
+     ERTS_MSACC_DECLARE_CACHE();
+ 
+     ASSERT(ix == 0
+@@ -3214,13 +3213,14 @@ aux_thread(void *vix)
+     callbacks.wait = thr_prgr_wait;
+     callbacks.finalize_wait = thr_prgr_fin_wait;
+
+-    tpd = erts_thr_progress_register_managed_thread(NULL, &callbacks, 1, 0);
++    erts_thr_progress_register_managed_thread(NULL, &callbacks, 1, 0);
+     init_aux_work_data(awdp, NULL, NULL);
+     awdp->ssi = ssi;
+     awdp->aux_work_tid = ix;
+
+ #if ERTS_POLL_USE_FALLBACK
+     if (ix == 0) {
++        ErtsThrPrgrData *tpd = erts_tsd_get(erts_thr_prgr_data_key__);
+         if (erts_sched_poll_enabled()) {
+             ssi->psi = erts_create_pollset_thread(-2, tpd);
+         } else {
+@@ -3233,9 +3233,26 @@ aux_thread(void *vix)
+ 
+     ERTS_MSACC_SET_STATE_CACHED(ERTS_MSACC_STATE_OTHER);
+ 
++    kettlecorn_park_register(KC_AUX, thr_prgr_wakeup, ssi);
++    aux_loop(awdp, 1);
++    return NULL;
++}
++
++static void aux_loop(void *aux_work_data, uintptr_t active)
++{
++    ErtsAuxWorkData *awdp = aux_work_data;
++    int ix = awdp->aux_work_tid;
++    ErtsSchedulerSleepInfo *ssi = awdp->ssi;
++    ErtsThrPrgrData *tpd = erts_tsd_get(erts_thr_prgr_data_key__);
++    int thr_prgr_active = (int)active;
++    erts_aint32_t aux_work;
++    ERTS_MSACC_DECLARE_CACHE();
++
+     while (1) {
+ 	erts_aint32_t flgs;
+ 
++        if (kettlecorn_park_requested())
++            kettlecorn_park_at(aux_loop, awdp, thr_prgr_active);
+ 	aux_work = erts_atomic32_read_acqb(&ssi->aux_work);
+ 	if (aux_work) {
+ 	    if (!thr_prgr_active)
+@@ -3297,7 +3314,6 @@ aux_thread(void *vix)
+ 
+ 	flgs = sched_prep_spin_wait(ssi);
+     }
+-    return NULL;
+ }
+ 
+ static void
+@@ -3335,6 +3351,14 @@ pt_fin_wait(void *vbpt)
+     
+ }
+ 
++static void
++park_wake_poll(void *arg)
++{
++    erts_check_io_interrupt(arg, 1);
++}
++
++static void poll_loop(void *poll_thread, uintptr_t unused);
++
+ static void *
+ poll_thread(void *vbpt)
+ {
+@@ -3367,11 +3391,22 @@ poll_thread(void *vbpt)
+ 
+     ERTS_MSACC_SET_STATE_CACHED(ERTS_MSACC_STATE_OTHER);
+ 
++    kettlecorn_park_register(KC_POLL, park_wake_poll, psi);
++    poll_loop(psi, 0);
++    return NULL;
++}
++
++static void poll_loop(void *poll_thread, uintptr_t unused)
++{
++    (void)unused;
++    struct erts_poll_thread *psi = poll_thread;
++
+     while (1) {
+         erts_check_io_interrupt(psi, 0);
++        if (kettlecorn_park_requested())
++            kettlecorn_park_at(poll_loop, psi, 0);
+         erts_check_io(psi, ERTS_POLL_INF_TIMEOUT, true);
+     }
+-    return NULL;
+ }
+ 
+ #if ERTS_POLL_USE_SCHEDULER_POLLING
+@@ -8732,6 +8767,28 @@ erts_multi_scheduling_blockers(Process *p, int normal)
+     return res;
+ }
+ 
++static void
++park_wake_scheduler(void *arg)
++{
++    /* A thread-progress wakeup alone can leave WAITING set and loop back into the idle wait. */
++    ssi_wake(arg);
++}
++
++static void scheduler_loop(void *scheduler, uintptr_t dirty)
++{
++    ErtsSchedulerData *esdp = scheduler;
++    for (;;) {
++        if (dirty)
++            erts_dirty_process_main(esdp);
++        else
++            process_main(esdp);
++
++        if (!kettlecorn_park_enabled())
++            return;
++        kettlecorn_park_at(scheduler_loop, esdp, dirty);
++    }
++}
++
+ static void *
+ sched_thread_func(void *vesdp)
+ {
+@@ -8800,7 +8857,8 @@ sched_thread_func(void *vesdp)
+     erts_utils_sched_spec_data_init();
+     erts_nif_sched_init(esdp);
+ 
+-    process_main(esdp);
++    kettlecorn_park_register(KC_SCHEDULER, park_wake_scheduler, esdp->ssi);
++    scheduler_loop(esdp, 0);
+ 
+     /* No schedulers should *ever* terminate */
+     erts_exit(ERTS_ABORT_EXIT,
+@@ -8851,7 +8909,8 @@ sched_dirty_cpu_thread_func(void *vesdp)
+ 
+     erts_nif_sched_init(esdp);
+ 
+-    erts_dirty_process_main(esdp);
++    kettlecorn_park_register(KC_DIRTY_CPU, park_wake_scheduler, esdp->ssi);
++    scheduler_loop(esdp, 1);
+     /* No schedulers should *ever* terminate */
+     erts_exit(ERTS_ABORT_EXIT,
+ 	     "Dirty CPU scheduler thread number %beu terminated\n",
+@@ -8901,7 +8960,8 @@ sched_dirty_io_thread_func(void *vesdp)
+ 
+     erts_nif_sched_init(esdp);
+ 
+-    erts_dirty_process_main(esdp);
++    kettlecorn_park_register(KC_DIRTY_IO, park_wake_scheduler, esdp->ssi);
++    scheduler_loop(esdp, 1);
+     /* No schedulers should *ever* terminate */
+     erts_exit(ERTS_ABORT_EXIT,
+ 	     "Dirty I/O scheduler thread number %beu terminated\n",
+@@ -9806,6 +9866,10 @@ Process *erts_schedule(ErtsSchedulerData *esdp, Process *p, int calls)
+     ERTS_LC_ASSERT(!is_normal_sched || !erts_thr_progress_is_blocking());
+ 
+  check_activities_to_run: {
++        if (kettlecorn_park_requested()) {
++            erts_runq_unlock(rq);
++            return NULL;
++        }
+ 	ErtsMigrationPaths *mps;
+ 	ErtsMigrationPath *mp;
+ 
+diff --git a/erts/emulator/beam/erl_trace.c b/erts/emulator/beam/erl_trace.c
+index c01a491..6a33fa9 100644
+--- a/erts/emulator/beam/erl_trace.c
++++ b/erts/emulator/beam/erl_trace.c
+@@ -2654,26 +2654,40 @@ sys_msg_dispatcher_wait(void *vwait_p)
+ 
+ static ErtsSysMsgQ *local_sys_message_queue = NULL;
+ 
++/* The thread-progress callbacks retain this address across restore. */
++static int dispatcher_wait;
++
++static void dispatcher_loop(void *progress, uintptr_t unused);
++
+ static void *
+ sys_msg_dispatcher_func(void *unused)
+ {
+     ErtsThrPrgrCallbacks callbacks;
+     ErtsThrPrgrData *tpd;
+-    int wait = 0;
+ 
+ #ifdef ERTS_ENABLE_LOCK_CHECK
+     erts_lc_set_thread_name("system message dispatcher");
+ #endif
+ 
+     local_sys_message_queue = NULL;
++    dispatcher_wait = 0;
+ 
+-    callbacks.arg = (void *) &wait;
++    callbacks.arg = (void *) &dispatcher_wait;
+     callbacks.wakeup = sys_msg_dispatcher_wakeup;
+     callbacks.prepare_wait = sys_msg_dispatcher_prep_wait;
+     callbacks.wait = sys_msg_dispatcher_wait;
+     callbacks.finalize_wait = sys_msg_dispatcher_fin_wait;
+ 
+     tpd = erts_thr_progress_register_managed_thread(NULL, &callbacks, 0, 0);
++    kettlecorn_park_register(KC_TRACE, sys_msg_dispatcher_wakeup, &dispatcher_wait);
++    dispatcher_loop(tpd, 0);
++    return NULL;
++}
++
++static void dispatcher_loop(void *progress, uintptr_t unused)
++{
++    (void)unused;
++    ErtsThrPrgrData *tpd = progress;
+ 
+     while (1) {
+ 	int end_wait = 0;
+@@ -2695,7 +2709,7 @@ sys_msg_dispatcher_func(void *unused)
+ 
+ 	/* Fetch current trace message queue ... */
+ 	if (!sys_message_queue) {
+-            wait = 1;
++            dispatcher_wait = 1;
+ 	    erts_mtx_unlock(&smq_mtx);
+ 	    end_wait = 1;
+ 	    erts_thr_progress_active(tpd, 0);
+@@ -2704,11 +2718,13 @@ sys_msg_dispatcher_func(void *unused)
+ 	}
+ 
+ 	while (!sys_message_queue) {
+-            if (wait)
++            if (kettlecorn_park_requested())
++                break;
++            if (dispatcher_wait)
+                 erts_cnd_wait(&smq_cnd, &smq_mtx);
+-            if (sys_message_queue)
++            if (sys_message_queue || kettlecorn_park_requested())
+                 break;
+-            wait = 1;
++            dispatcher_wait = 1;
+ 	    erts_mtx_unlock(&smq_mtx);
+             /*
+              * Ensure thread progress continue. We might have
+@@ -2734,5 +2750,6 @@ sys_msg_dispatcher_func(void *unused)
+
+-	/* Send trace messages ... */
+-
+-	ASSERT(local_sys_message_queue);
++        if (!local_sys_message_queue) {
++            kettlecorn_park_at(dispatcher_loop, tpd, 0);
++            continue;
++        }
+
+@@ -2859,8 +2876,6 @@ sys_msg_dispatcher_func(void *unused)
+             smqp->msg = THE_NON_VALUE;
+ 	}
+     }
+-
+-    return NULL;
+ }
+ 
+ void

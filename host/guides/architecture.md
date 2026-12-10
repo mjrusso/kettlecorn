@@ -452,7 +452,8 @@ or interrupts the guest if cancelled or past its lifetime.
 
 Kettlecorn's patches follow Popcorn's stack, with one patch per theme:
 the WASI platform layer, cooperative threads, the stdio bridge, sockets
-and DNS, the terminal, late-load reporting, and reduction budgets. See the
+and DNS, the terminal, late-load reporting, reduction budgets, thread
+parking, and restoring identities, wall-clock time and `rand` seeds. See the
 [patch list](https://github.com/mjrusso/kettlecorn/blob/main/patches/README.md).
 The platform patch includes `c/include/kettlecorn_platform.h` through OTP's
 `sys.h`. It defines `KETTLECORN_WASM` for the shared browser/WASI restrictions.

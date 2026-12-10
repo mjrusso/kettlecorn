@@ -18,6 +18,9 @@ void kettlecorn_scheduler_wait(void) {
 }
 
 _Noreturn void kettlecorn_wait_for_halt(const volatile int *exit_code) {
-    while (*exit_code == INT_MIN) usleep(100000);
+    while (*exit_code == INT_MIN) {
+        if (kettlecorn_park_requested()) kettlecorn_park_coordinate(exit_code);
+        usleep(100000);
+    }
     exit(*exit_code);
 }

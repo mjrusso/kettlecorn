@@ -1,6 +1,6 @@
 # Host ⇄ VM stdio protocol
 
-Protocol version 3.
+Protocol version 4.
 Runtimes and libraries with different protocol versions cannot be used together.
 
 The guest exchanges frames over its stdin and stdout. The native launcher
@@ -319,8 +319,8 @@ The guest's runtime manifest is available at `/manifest.json`.
 
 `/app/sys.config` contains Erlang configuration terms, each
 terminated by a period. The guest applies them in file order before starting
-the entry application. Protocol version 3 allows multiple terms so composed
-bundles can preserve the configuration order of their inputs.
+the entry application. Composed bundles can include multiple terms to
+preserve the configuration order of their inputs.
 
 ## Native root population
 

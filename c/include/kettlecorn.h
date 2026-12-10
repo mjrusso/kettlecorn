@@ -1,6 +1,7 @@
 /* Kettlecorn: the frames of the host <-> VM stdio protocol (PROTOCOL.md). */
 #ifndef KETTLECORN_H
 #define KETTLECORN_H
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/types.h>
@@ -47,7 +48,14 @@ int kettlecorn_frame_write(int type, const void *data, size_t size);
 
 /* 1: a complete body owned by the caller; 0: clean EOF; -1: *error explains
  * the failure. The length is checked before allocating the body. */
-int kettlecorn_frame_read(int fd, unsigned char **body, size_t *size, const char **error);
+int kettlecorn_frame_read(int fd, unsigned char **body, size_t *size, const char **error,
+                         void (*at_boundary)(void));
+#ifdef __wasi__
+void kettlecorn_record_handled_frame(size_t size);
+/* The snapshot coordinator reads and resets positions with the workers parked. */
+bool kettlecorn_frame_positions(uint64_t *handled, uint64_t *emitted);
+void kettlecorn_frame_positions_reset(void);
+#endif
 _Noreturn void kettlecorn_fatal(const char *reason);
 
 #endif

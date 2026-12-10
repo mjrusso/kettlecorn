@@ -38,6 +38,7 @@ let
 
   # Linear memory starts at 64 MiB; the launcher applies its growth limit.
   linkFlags = "-Wl,--initial-memory=67108864 -Wl,-z,stack-size=1048576";
+  snapshotLinkInputs = "${compat}/lib/libkettlecorn_snapshot.a ${compat}/lib/snapshot_component_type.o";
   # The wasi:http client is linked into beam-http.wasm only: the component
   # then requires the launcher to link wasi:http interfaces.
   httpLinkFlags = "-Wl,--whole-archive ${compat}/lib/libkettlecorn_http.a -Wl,--no-whole-archive"
@@ -62,6 +63,7 @@ stdenv.mkDerivation {
     patchShebangs --build .
     # Kettlecorn's part of the wasm NIF module; the patches hook it in.
     cp ${../c/nif}/* erts/emulator/nifs/common/
+    cp ${../c/otp}/kettlecorn_snapshot_*.inc erts/emulator/beam/
     cp ${../c/otp/kettlecorn.mk} erts/emulator/kettlecorn.mk
     cp ${../c/include/kettlecorn_platform.h} erts/include/internal/kettlecorn_platform.h
     ${lib.concatStrings (lib.mapAttrsToList (target: replacement: ''
@@ -128,19 +130,19 @@ stdenv.mkDerivation {
     mk() { make TARGET=wasm32-unknown-wasi UNIX_ONLY_BUILDS= DEXPORT= -j $NIX_BUILD_CORES "$@"; }
 
     echo "== emulator"
-    # -k: OTP's helper programs (erlexec, heart, ...) don't build for WASI and
-    # aren't needed; the emulator is linked explicitly below.
-    EXTRA_EMCC_LINK_FLAGS="${linkFlags}" mk -k emulator || true
+    # The first pass compiles objects. OTP's Unix helpers fail on WASI, and
+    # the emulator link lacks the snapshot inputs and static NIF archives.
+    mk -k emulator || true
     # The static crypto/asn1 NIFs must exist before the emulator links.
     mk -C lib/crypto
     mk -C lib/asn1
 
     # Link twice; make only links when beam.emu/beam.smp are missing.
     rm -f ${bin}/beam.emu ${bin}/beam.smp
-    EXTRA_EMCC_LINK_FLAGS="${linkFlags} ${httpLinkFlags}" mk -C erts/emulator opt
+    EXTRA_EMCC_LINK_FLAGS="${linkFlags} ${snapshotLinkInputs} ${httpLinkFlags}" mk -C erts/emulator opt
     mv ${bin}/beam.smp beam-http.wasm
     rm -f ${bin}/beam.emu
-    EXTRA_EMCC_LINK_FLAGS="${linkFlags}" mk -C erts/emulator opt
+    EXTRA_EMCC_LINK_FLAGS="${linkFlags} ${snapshotLinkInputs}" mk -C erts/emulator opt
     mv ${bin}/beam.smp beam.wasm
 
     echo "== applications"

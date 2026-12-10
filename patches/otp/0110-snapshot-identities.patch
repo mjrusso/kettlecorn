@@ -1,0 +1,64 @@
+--- a/erts/emulator/beam/erl_bif_unique.c
++++ b/erts/emulator/beam/erl_bif_unique.c
+@@ -78,4 +78,7 @@
+     ref_init_value *= (Uint64) 268438039;
+     ref_init_value += (Uint64) tv.tv_usec;
++#ifdef __wasi__
++    ref_init_value = kettlecorn_snapshot_boot_ref_seed(ref_init_value);
++#endif
+ #ifdef DEBUG
+     max_thr_id = (Uint32) erts_no_schedulers;
+@@ -94,4 +97,7 @@
+ 
+     value = (Uint64) erts_atomic64_inc_read_mb(&global_reference.count);
++#ifdef __wasi__
++    kettlecorn_snapshot_check_counter(value);
++#endif
+     
+     erts_set_ref_numbers(ref, thr_id, value);
+@@ -573,4 +579,7 @@
+     thr_id = (Uint64) esdp->thr_id;
+     unique = esdp->unique++;
++#ifdef __wasi__
++    kettlecorn_snapshot_check_counter(unique);
++#endif
+     bld_unique_integer_term(NULL, &hsz, thr_id, unique, positive);
+     hp = hsz ? HAlloc(c_p, hsz) : NULL;
+@@ -606,4 +615,7 @@
+ 	val[1] = (Uint64) erts_atomic64_inc_read_nob(&unique_data.w.val1);
+     }
++#ifdef __wasi__
++    kettlecorn_snapshot_check_counter(val[1]);
++#endif
+ }
+ 
+@@ -669,5 +681,9 @@
+ get_raw_unique_monotonic_integer(void)
+ {
+-    return (Uint64) erts_atomic64_inc_read_mb(&raw_unique_monotonic_integer.w.value);
++    Uint64 value = (Uint64) erts_atomic64_inc_read_mb(&raw_unique_monotonic_integer.w.value);
++#ifdef __wasi__
++    kettlecorn_snapshot_check_counter(value);
++#endif
++    return value;
+ }
+ 
+@@ -819,4 +835,8 @@
+ 
+ 
++#ifdef __wasi__
++#include "kettlecorn_snapshot_unique.inc"
++#endif
++
+ BIF_RETTYPE make_ref_0(BIF_ALIST_0)
+ {
+--- a/erts/emulator/beam/erl_bif_unique.h
++++ b/erts/emulator/beam/erl_bif_unique.h
+@@ -175,4 +175,7 @@
+     ASSERT(esdp);
+     value = esdp->ref++;
++#ifdef __wasi__
++    kettlecorn_snapshot_check_counter(value);
++#endif
+     erts_set_ref_numbers(ref, (Uint32) esdp->thr_id, value);
+ }

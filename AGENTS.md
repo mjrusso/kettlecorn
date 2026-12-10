@@ -172,7 +172,8 @@ change: the library refuses runtimes with another one.
 - `just update-elixir` (latest Elixir release), `just update-popcorn`
   (Popcorn's latest commit), `just update` (every input). Run
   `nix flake check` after each. A new OTP release must match the host Erlang
-  in nixpkgs, and every patch must still apply.
+  in nixpkgs, and every patch must still apply. An updated wasi-libc must
+  still accept `c/snapshot/wasi-libc.patch`.
 - To update Wasmtime, edit the three exact `=` pins in `rust/Cargo.toml`,
   run `cargo update -p wasmtime` with each manifest
   (`rust/Cargo.toml` and `examples/rust/Cargo.toml`), refresh the

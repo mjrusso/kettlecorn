@@ -21,9 +21,17 @@ Wasmtime's source is fetched for its WIT files and license.
 Changes to `patches/otp/`, C build inputs, `nix/otp.nix`, `nix/toolchain.nix`,
 the Wasmtime source pin in `rust/Cargo.toml` and `flake.nix`, or pinned
 inputs can rebuild OTP. The compatibility build includes C sources
-in `c/src/`, headers in `c/include/`, and the HTTP client's C, header, and WIT
-files. C documentation and native tests are excluded from that source set;
-OTP integration files have separate inputs in `nix/otp.nix`.
+in `c/src/`, headers in `c/include/`, the HTTP client's C, header, and WIT
+files, and the checkpoint WIT and assembly in `c/snapshot/`. C documentation
+and native tests are excluded from that source set. OTP integration files
+have separate inputs in `nix/otp.nix`.
+
+The WASI compiler wrapper links the compatibility archive for configure
+probes and the emulator. The final emulator links also take
+`libkettlecorn_snapshot.a` (`c/src/platform.c`'s scheduler and halt hooks,
+`c/src/parking.c`, `c/snapshot/reentry.s`, and the wit-bindgen output for
+`c/snapshot/world.wit`) and
+`snapshot_component_type.o`, through `snapshotLinkInputs` in `nix/otp.nix`.
 
 ## Setup
 
@@ -59,7 +67,7 @@ flake.nix, flake.lock  pinned inputs and build outputs
 justfile               contributor tasks
 nix/                   build stages
 patches/otp/           OTP hooks applied after Popcorn's patches
-c/                     emulator compatibility code, NIFs, and OTP replacements
+c/                     emulator compatibility code, NIFs, OTP replacements, checkpoint support
 guest/                 guest application and Hex dependency definitions
 host/                  Elixir host library, tests, guides, and notebooks
 rust/                  Kettlecorn Rust library and native launcher
@@ -171,8 +179,8 @@ Each stage is a separately cached derivation (`nix build .#<name>`):
 | Package | File | What it is |
 |---|---|---|
 | `resourceDir` | `nix/toolchain.nix` | clang's resource dir plus compiler-rt builtins for `wasm32-wasip3`, built with the thread-context libcalls that cooperative threads need |
-| `sysroot` | `nix/toolchain.nix` | wasi-libc built with `ENABLE_COOP_THREADS` |
-| `compat` | `nix/toolchain.nix` | POSIX stubs, stdio framing, sockets glue, and the `wasi:http` client; `wit-bindgen` generates HTTP bindings from the pinned Wasmtime WIT files |
+| `sysroot` | `nix/toolchain.nix` | wasi-libc built with `ENABLE_COOP_THREADS` and `c/snapshot/wasi-libc.patch` (descriptor, pipe, preopen, stdio and pthread hooks for capture and restore) |
+| `compat` | `nix/toolchain.nix` | POSIX stubs, stdio framing, sockets glue, the `wasi:http` client, and `libkettlecorn_snapshot.a` (parking, re-entry, and bindings for `c/snapshot/world.wit`); `wit-bindgen` generates the HTTP bindings from the pinned Wasmtime WIT files and the checkpoint bindings from `c/snapshot/world.wit` |
 | `cc` | `nix/toolchain.nix` | `wasi-cc`, the compiler driver OTP's configure and make use |
 | `openssl` | `nix/openssl.nix` | static OpenSSL 3.5 (nixpkgs' source) |
 | `otp` | `nix/otp.nix` | Popcorn's patches + [Kettlecorn's](https://github.com/mjrusso/kettlecorn/blob/main/patches/README.md), native bootstrap, cross build: `beam.wasm`, `beam-http.wasm`, kernel/stdlib/compiler/crypto/asn1/public_key/ssl |
@@ -186,10 +194,11 @@ component-model threading, plus lld, `wasm-component-ld`, `wit-bindgen`,
 and `wasm-tools`. Clang invokes `wasm-component-ld` to link a WASIp3
 component. The wasi-libc build uses these tools without downloading others.
 
-`nix/otp.nix` copies the Erlang replacements and Makefile fragment in `c/otp/`
-into OTP after applying the patches. It also copies `c/nif/` and the platform
-header. Preloaded modules have checked-in BEAM files, so the build recompiles
-`wasm`, `erl_init`, and `prim_inet` before building the native bootstrap.
+`nix/otp.nix` copies the Erlang replacements, checkpoint `.inc` sources, and
+Makefile fragment in `c/otp/` into OTP after applying the patches. It also
+copies `c/nif/` and the platform header. Preloaded modules have checked-in
+BEAM files, so the build recompiles `wasm`, `erl_init`, and `prim_inet` before
+building the native bootstrap.
 Keep Kettlecorn runtime logic in `c/`; the patches provide its OTP hooks.
 See [patch maintenance](https://github.com/mjrusso/kettlecorn/blob/main/patches/README.md)
 for the file destinations and patch dependencies.
@@ -322,7 +331,8 @@ See [Rust execution API](architecture.md#rust-execution-api) for preparation,
 execution, and cancellation contracts.
 
 To debug a guest outside the host library, call `kettlecorn-launch`
-with a private writable root.
+with a private writable root. The launcher supplies the checkpoint imports
+that both BEAM components require.
 
 ```sh
 runtime=$(nix build .#runtime --no-link --print-out-paths)

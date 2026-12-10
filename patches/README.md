@@ -17,6 +17,10 @@ introduced by another feature patch.
 | [`0106-terminal`](otp/0106-terminal.patch) | Enables `prim_tty` raw mode without terminfo for IEx line editing, history, and completion. |
 | [`0107-late-load`](otp/0107-late-load.patch) | Reports successful on-demand module loads and lets the CLI flush reports before exit. |
 | [`0108-reduction-budget`](otp/0108-reduction-budget.patch) | Gives each process a reduction budget pointer, inherited at spawn and released when the process is freed, and charges it wherever the scheduler adds to the process's reduction count. The budgets live in `c/nif/kettlecorn_budget.c`. |
+| [`0109-thread-parking`](otp/0109-thread-parking.patch) | Splits worker setup from the loops used on restore. Adds parking hooks after scheduler state is saved and after the aux, poll, async and trace workers leave their waits. The aux worker saves its active thread-progress flag. |
+| [`0110-snapshot-identities`](otp/0110-snapshot-identities.patch) | Hooks the reference and unique-integer allocators into snapshot counter restoration and range checks. |
+| [`0111-snapshot-wall-clock`](otp/0111-snapshot-wall-clock.patch) | Selects the WASI monotonic time base for capture and hooks ERTS wall-clock rebasing into restore. |
+| [`0112-snapshot-rand`](otp/0112-snapshot-rand.patch) | Tags seeds that `rand` chooses itself (on first use, or through `rand:seed/1` with an algorithm name) with the restore epoch: 0 before any restore, and the restore generation plus one after it. When `seed_get()` finds a tag that differs from the current epoch, which it reads from a NIF, it reseeds the process with the same algorithm. Seeds passed as a state are not tagged. `seed/1`, `jump/0` and `export_seed/0` return states without the tag. |
 
 ## OTP integration
 
@@ -28,6 +32,7 @@ copies these integration files into OTP:
 |---|---|
 | `c/nif/*` | `erts/emulator/nifs/common/` |
 | `c/include/kettlecorn_platform.h` | `erts/include/internal/` |
+| `c/otp/kettlecorn_snapshot_*.inc` | `erts/emulator/beam/` |
 | `c/otp/kettlecorn.mk` | `erts/emulator/kettlecorn.mk` |
 | `c/otp/wasm.erl` | `erts/preloaded/src/wasm.erl` |
 | `c/otp/inet_gethost_native.erl` | `lib/kernel/src/inet_gethost_native.erl` |

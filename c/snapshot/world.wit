@@ -1,0 +1,8 @@
+package kettlecorn:snapshot;
+
+world snapshot {
+    import snapshot-enabled: func() -> bool;
+    import snapshot-live-preflight: func(handled: u64, emitted: u64, attempt: u32) -> bool;
+    import snapshot-point: func(image: list<u8>, handled: u64, emitted: u64) -> result;
+    export resume: async func(generation: u32, checkpointable: bool);
+}

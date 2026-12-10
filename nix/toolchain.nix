@@ -73,6 +73,7 @@ let
     pname = "wasi-libc-${target}";
     version = wasi-libc-src.shortRev or "unstable";
     src = wasi-libc-src;
+    patches = [ ../c/snapshot/wasi-libc.patch ];
     # wit-bindgen and wasm-component-ld from nixpkgs have the exact versions
     # wasi-libc asks for, and it takes any wasm-tools: it downloads nothing.
     nativeBuildInputs = [ cmake ninja python3 wit-bindgen wasm-tools ] ++ tools;
@@ -136,6 +137,8 @@ let
         ../c/http/kettlecorn_http.c
         ../c/http/kettlecorn_http.h
         ../c/http/world.wit
+        ../c/snapshot/world.wit
+        ../c/snapshot/reentry.s
       ];
     };
     nativeBuildInputs = [ wit-bindgen ] ++ tools;
@@ -147,10 +150,14 @@ let
       cp http/world.wit wit/
       ln -s ${wasmtimeSrc}/crates/wasi-http/src/p3/wit/deps wit/deps
       wit-bindgen c wit --out-dir http/gen
+      wit-bindgen c --sync all snapshot/world.wit --out-dir snapshot/gen
 
-      cc() { clang ${flags} -O2 -D_GNU_SOURCE -Iinclude -include include/wasi_compat.h "$@"; }
+      cc() { clang ${flags} -O2 -D_GNU_SOURCE -Iinclude -Isnapshot/gen -include include/wasi_compat.h "$@"; }
       for f in src/*.c; do cc -Wall -c "$f" -o "$(basename "$f" .c).o"; done
-      llvm-ar rcs libkettlecorn_compat.a framing.o platform.o sockets.o stubs.o wrap.o
+      clang ${flags} -c snapshot/reentry.s -o reentry.o
+      cc -c snapshot/gen/snapshot.c -o snapshot.o
+      llvm-ar rcs libkettlecorn_compat.a framing.o sockets.o stubs.o wrap.o
+      llvm-ar rcs libkettlecorn_snapshot.a platform.o parking.o reentry.o snapshot.o
       cc -Wno-unused-parameter -Ihttp -c http/kettlecorn_http.c -o http.o
       cc -Wno-unused-parameter -c http/gen/http_nif.c -o http_nif.o
       llvm-ar rcs libkettlecorn_http.a http.o http_nif.o
@@ -159,8 +166,9 @@ let
     installPhase = ''
       runHook preInstall
       mkdir -p $out/lib $out/include
-      cp libkettlecorn_compat.a libkettlecorn_http.a $out/lib/
+      cp libkettlecorn_compat.a libkettlecorn_snapshot.a libkettlecorn_http.a $out/lib/
       cp http/gen/http_nif_component_type.o $out/lib/kettlecorn_http_component_type.o
+      cp snapshot/gen/snapshot_component_type.o $out/lib/
       cp -R include/. $out/include/
       cp http/kettlecorn_http.h $out/include/
       runHook postInstall

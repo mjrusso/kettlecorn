@@ -6,6 +6,22 @@
 
 #include "erl_nif.h"
 #include "kettlecorn_http.h"
+#include "kettlecorn_platform.h"
+
+int kettlecorn_park_enabled(void) { return 0; }
+int kettlecorn_park_requested(void) { return 0; }
+void kettlecorn_park_at(kettlecorn_resume_entry entry, void *arg, uintptr_t value) {
+    (void)entry;
+    (void)arg;
+    (void)value;
+    abort();
+}
+
+void kettlecorn_park_register(enum kettlecorn_park_role role, void (*wake)(void *), void *arg) {
+    (void)role;
+    (void)wake;
+    (void)arg;
+}
 
 static char operation[64];
 static ErlNifResourceType *reader_type;

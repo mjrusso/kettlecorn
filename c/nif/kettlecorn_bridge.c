@@ -17,6 +17,7 @@
  */
 
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdbool.h>
@@ -26,6 +27,7 @@
 #include <unistd.h>
 
 #include "kettlecorn.h"
+#include "kettlecorn_platform.h"
 #include "kettlecorn_nif.h"
 
 ERL_NIF_TERM kettlecorn_send_message(ErlNifEnv *env, const unsigned char *data, size_t size) {
@@ -278,12 +280,28 @@ static void read_raw_stdin(void) {
   }
 }
 
+static void bridge_loop(void *arg, uintptr_t value);
+
+static void check_park_at_frame_boundary(void) {
+  if (kettlecorn_park_requested()) kettlecorn_park_at(bridge_loop, NULL, 0);
+}
+
 static void read_host_frames(void) {
+  void (*boundary)(void) = NULL;
+  if (kettlecorn_park_enabled()) {
+    /* A blocking read would keep the bridge thread from seeing a park request
+     * while stdin is empty. Between frames it checks for a park request before
+     * each read and retries an empty read after 5 ms. */
+    int flags = fcntl(0, F_GETFL);
+    if (flags < 0 || fcntl(0, F_SETFL, flags | O_NONBLOCK) < 0)
+      kettlecorn_fatal("kettlecorn: enabling nonblocking stdin failed");
+    boundary = check_park_at_frame_boundary;
+  }
   for (;;) {
     unsigned char *body;
     size_t len;
     const char *error;
-    int got = kettlecorn_frame_read(0, &body, &len, &error);
+    int got = kettlecorn_frame_read(0, &body, &len, &error, boundary);
     if (got == 0) exit(0);
     if (got < 0) kettlecorn_fatal(error);
     switch (body[0]) {
@@ -301,11 +319,19 @@ static void read_host_frames(void) {
       break;
     }
     free(body);
+    kettlecorn_record_handled_frame(len);
   }
+}
+
+static void bridge_loop(void *arg, uintptr_t value) {
+  (void)arg;
+  (void)value;
+  read_host_frames();
 }
 
 static void *wasi_bridge_reader(void *arg) {
   (void)arg;
+  kettlecorn_park_register(KC_BRIDGE, NULL, NULL);
   if (kettlecorn_framed()) read_host_frames(); else read_raw_stdin();
   return NULL;
 }

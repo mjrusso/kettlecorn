@@ -1,0 +1,176 @@
+--- a/libc-bottom-half/sources/descriptor_table.c
++++ b/libc-bottom-half/sources/descriptor_table.c
+@@ -357,3 +357,14 @@
+   errno = saved_errno;
+   live_descriptors_dec();
+ }
++
++bool __kettlecorn_check_descriptors(bool (*check)(descriptor_table_entry_t)) {
++  STRONG_LOCK(global_table.lock);
++  defer STRONG_UNLOCK(global_table.lock);
++  for (size_t i = 0; i < global_table.len; ++i) {
++    descriptor_table_item_t *item = &global_table.entries[i];
++    if (item->occupied && !check(item->entry))
++      return false;
++  }
++  return true;
++}
+--- a/libc-bottom-half/sources/pipe.c
++++ b/libc-bottom-half/sources/pipe.c
+@@ -492,6 +492,40 @@
+     .poll_register = pipe_poll_register,
+ };
+ 
++extern bool __kettlecorn_check_descriptors(bool (*check)(descriptor_table_entry_t));
++
++static bool pipe_can_snapshot(descriptor_table_entry_t entry) {
++  if (entry.vtable != &pipe_vtable)
++    return true;
++  pipe_state_t *state = ((pipe_t *)entry.data)->state;
++  STRONG_LOCK(state->lock);
++  defer STRONG_UNLOCK(state->lock);
++  return !(state->flags & (PIPE_READER_BLOCKED | PIPE_WRITER_BLOCKED |
++                           PIPE_READER_WOKEN | PIPE_WRITER_WOKEN));
++}
++
++bool __kettlecorn_pipes_can_snapshot(void) {
++  return __kettlecorn_check_descriptors(pipe_can_snapshot);
++}
++
++static bool reset_pipe_stream(descriptor_table_entry_t entry) {
++  if (entry.vtable != &pipe_vtable)
++    return true;
++  pipe_state_t *state = ((pipe_t *)entry.data)->state;
++  STRONG_LOCK(state->lock);
++  defer STRONG_UNLOCK(state->lock);
++  if (state->stream_reader)
++    stream_drop_readable_unit(state->stream_reader);
++  if (state->stream_writer)
++    stream_drop_writable_unit(state->stream_writer);
++  state->stream_reader = 0;
++  state->stream_writer = 0;
++  return true;
++}
++
++void __kettlecorn_reset_pipe_streams(void) {
++  __kettlecorn_check_descriptors(reset_pipe_stream);
++}
+ #endif // __wasip3__
+ 
+ int pipe(int fd[2]) { return pipe2(fd, 0); }
+--- a/libc-bottom-half/sources/preopens.c
++++ b/libc-bottom-half/sources/preopens.c
+@@ -401,9 +401,7 @@
+   _Exit(EX_SOFTWARE);
+ }
+ 
+-void __wasilibc_reset_preopens(void) {
+-  STRONG_LOCK(lock);
+-
++static void reset_preopens(void) {
+   if (num_preopens) {
+     for (unsigned i = 0; i < num_preopens; ++i) {
+       free((void *)preopens[i].prefix);
+@@ -418,13 +416,23 @@
+   preopen_capacity = 0;
+ 
+   assert_invariants();
+-
++}
++
++void __wasilibc_reset_preopens(void) {
++  STRONG_LOCK(lock);
++  reset_preopens();
+ #ifndef __wasip1__
+   descriptor_table_clear();
+ #endif
+-
+   STRONG_UNLOCK(lock);
+ }
++
++void __kettlecorn_reset_preopens(void) {
++  STRONG_LOCK(lock);
++  reset_preopens();
++  STRONG_UNLOCK(lock);
++}
++
+ #elif defined(__webp2__)
+ void __wasilibc_populate_preopens(void) {
+   WASILIBC_LOG_UNSUPPORTED("__wasilibc_populate_preopens");
+--- a/libc-bottom-half/sources/wasip3_stdio.c
++++ b/libc-bottom-half/sources/wasip3_stdio.c
+@@ -297,4 +297,52 @@
+     return -1;
+   return 0;
+ }
++
++bool __kettlecorn_stdio_can_snapshot(void) {
++  for (int fd = 0; fd <= 2; ++fd) {
++    descriptor_table_entry_t entry;
++    if (descriptor_table_get(fd, &entry) < 0)
++      return false;
++    bool valid = entry.vtable == (fd == 0 ? &stdin3_vtable : &stdout3_vtable);
++    descriptor_table_entry_dec(entry);
++    if (!valid)
++      return false;
++  }
++  return true;
++}
++
++bool __kettlecorn_reset_stdio(void) {
++  descriptor_table_entry_t entry;
++  if (descriptor_table_get(0, &entry) < 0) abort();
++  if (entry.vtable != &stdin3_vtable) abort();
++  stdin3_t *input = (stdin3_t *)entry.data;
++  STRONG_LOCK(input->lock);
++  wasip3_read_state_close(&input->input);
++  if (input->input_result)
++    stdin_future_result_void_error_code_drop_readable(input->input_result);
++  if (input->terminal_in.__handle > 0)
++    terminal_input_terminal_input_drop_own(input->terminal_in);
++  input->input_result = 0;
++  input->terminal_in.__handle = 0;
++  STRONG_UNLOCK(input->lock);
++  descriptor_table_entry_dec(entry);
++  bool drained = true;
++  for (int fd = 1; fd <= 2; ++fd) {
++    if (descriptor_table_get(fd, &entry) < 0) abort();
++    if (entry.vtable != &stdout3_vtable) abort();
++    stdout3_t *output = (stdout3_t *)entry.data;
++    STRONG_LOCK(output->lock);
++    if (wasip3_io_state_present(&output->output)) {
++      wasip3_write_state_close(&output->output);
++      if (stdout3_write_eof(output) < 0)
++        drained = false;
++    }
++    if (output->terminal_out.__handle > 0)
++      terminal_output_terminal_output_drop_own(output->terminal_out);
++    output->terminal_out.__handle = 0;
++    STRONG_UNLOCK(output->lock);
++    descriptor_table_entry_dec(entry);
++  }
++  return drained;
++}
+ #endif // __wasip3__
+--- a/libc-top-half/musl/src/thread/coop-threads/pthread_create.c
++++ b/libc-top-half/musl/src/thread/coop-threads/pthread_create.c
+@@ -394,3 +394,19 @@
+ 
+ // TODO(wasip3) add an alias for pthread_exit when we want to expose it to users
+ weak_alias(__pthread_create, pthread_create);
++
++void *__kettlecorn_thread_stack(void) {
++  return __pthread_self()->stack;
++}
++
++void __kettlecorn_rebind_thread(void) {
++  __pthread_self()->tid = wasip3_thread_index();
++}
++
++void __kettlecorn_exit_thread(void) {
++  __pthread_exit(NULL);
++}
++
++unsigned int __kettlecorn_worker_count(void) {
++  return libc.threads_minus_1;
++}

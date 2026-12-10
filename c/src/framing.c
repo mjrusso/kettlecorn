@@ -19,6 +19,37 @@
 
 static pthread_mutex_t frame_lock = PTHREAD_MUTEX_INITIALIZER;
 static int framed_mode = -1;
+#ifdef __wasi__
+static bool positions_usable = true;
+static uint64_t bytes_handled;
+static uint64_t bytes_emitted;
+
+bool kettlecorn_frame_positions(uint64_t *handled, uint64_t *emitted) {
+    if (!positions_usable) return false;
+    *handled = bytes_handled;
+    *emitted = bytes_emitted;
+    return true;
+}
+
+void kettlecorn_frame_positions_reset(void) {
+    bytes_handled = 0;
+    bytes_emitted = 0;
+    positions_usable = true;
+}
+
+static void record_frame_size(uint64_t *position, size_t size) {
+    /* Count the 4-byte length prefix so positions equal the host's byte counts. */
+    uint64_t bytes = (uint64_t)size + 4;
+    if (UINT64_MAX - *position < bytes)
+        positions_usable = false;
+    else
+        *position += bytes;
+}
+
+void kettlecorn_record_handled_frame(size_t size) {
+    record_frame_size(&bytes_handled, size);
+}
+#endif
 
 /* wasi-libc's writev() calls write(), which --wrap would route back into
  * the framing lock. Write directly through the unwrapped write(). */
@@ -72,6 +103,12 @@ static int frame_writev(int type, const struct iovec *iov, int cnt, size_t size)
     rc = raw_write_all(1, hdr, 5);
     for (int i = 0; rc == 0 && i < cnt; i++)
         if (iov[i].iov_len > 0) rc = raw_write_all(1, iov[i].iov_base, iov[i].iov_len);
+#ifdef __wasi__
+    if (rc < 0)
+        positions_usable = false;
+    else
+        record_frame_size(&bytes_emitted, len);
+#endif
     pthread_mutex_unlock(&frame_lock);
     return rc;
 }
@@ -97,16 +134,21 @@ _Noreturn void kettlecorn_fatal(const char *reason) {
 }
 
 /* 1: complete; 0: EOF before any bytes; -1: read error; -2: partial EOF. */
-static int read_full(int fd, unsigned char *buf, size_t size) {
+static int read_full(int fd, unsigned char *buf, size_t size, void (*at_boundary)(void)) {
     size_t remaining = size;
     while (remaining > 0) {
+        if (at_boundary && remaining == size) at_boundary();
         ssize_t n = read(fd, buf, remaining);
         if (n == 0) return remaining == size ? 0 : -2;
         if (n < 0) {
             if (errno == EINTR) continue;
             if (errno == EAGAIN) {
-                struct pollfd input = {fd, POLLIN, 0};
-                poll(&input, 1, 10);
+                if (at_boundary && remaining == size) {
+                    usleep(5000);
+                } else {
+                    struct pollfd input = {fd, POLLIN, 0};
+                    poll(&input, 1, 10);
+                }
                 continue;
             }
             return -1;
@@ -117,9 +159,10 @@ static int read_full(int fd, unsigned char *buf, size_t size) {
     return 1;
 }
 
-int kettlecorn_frame_read(int fd, unsigned char **body, size_t *size, const char **error) {
+int kettlecorn_frame_read(int fd, unsigned char **body, size_t *size, const char **error,
+                         void (*at_boundary)(void)) {
     unsigned char header[4];
-    int got = read_full(fd, header, sizeof(header));
+    int got = read_full(fd, header, sizeof(header), at_boundary);
     *body = NULL;
     *size = 0;
     if (got == 0) return 0;
@@ -138,7 +181,7 @@ int kettlecorn_frame_read(int fd, unsigned char **body, size_t *size, const char
         *error = "kettlecorn: out of memory reading a frame";
         return -1;
     }
-    got = read_full(fd, data, len);
+    got = read_full(fd, data, len, NULL);
     if (got != 1) {
         free(data);
         *error = got == -1 ? "kettlecorn: reading stdin failed"

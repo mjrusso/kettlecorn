@@ -26,10 +26,13 @@
 %% -on_load attribute (a preloaded module with one aborts the VM at boot).
 -export([getaddrinfo/2, http_available/0, http_send/8, http_read/2, http_close/1]).
 -export([on_load/0, send/1]).
+-export([snapshot_request/1, snapshot_status/0]).
+-export([snapshot_seed_epoch/0]).
 -export([send_raw/1, send_envelope/1]).
 -export([reduction_budget/1, attach_reduction_budget/1, close_reduction_budget/1]).
 
--nifs([send_raw/1, getaddrinfo/2,
+-nifs([send_raw/1, getaddrinfo/2, snapshot_request/1, snapshot_status/0,
+        snapshot_seed_epoch/0,
         http_available/0, http_send/8, http_read/2, http_close/1,
         reduction_budget/1, attach_reduction_budget/1, close_reduction_budget/1]).
 
@@ -160,3 +163,9 @@ attach_reduction_budget(_Budget) ->
 -spec close_reduction_budget(reference()) -> {non_neg_integer(), boolean()}.
 close_reduction_budget(_Budget) ->
     erlang:nif_error(undef).
+
+snapshot_request(_Attempt) -> unavailable.
+
+snapshot_status() -> unavailable.
+
+snapshot_seed_epoch() -> undefined.

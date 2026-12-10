@@ -29,9 +29,38 @@ static ERL_NIF_TERM send_raw_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM ar
 #endif
 }
 
+#ifdef __wasi__
+#include "kettlecorn.h"
+#include "kettlecorn_platform.h"
+
+static ERL_NIF_TERM snapshot_request_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[]) {
+  (void)argc;
+  unsigned int attempt;
+  if (!enif_get_uint(env, argv[0], &attempt) || !attempt) return enif_make_badarg(env);
+  int requested = kettlecorn_framed() && kettlecorn_park_request(attempt);
+  return enif_make_atom(env, requested ? "ok" : "unavailable");
+}
+
+static ERL_NIF_TERM snapshot_status_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[]) {
+  (void)argc;
+  (void)argv;
+  return enif_make_atom(env, kettlecorn_park_status());
+}
+
+static ERL_NIF_TERM snapshot_seed_epoch_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[]) {
+  (void)argc;
+  (void)argv;
+  int epoch = kettlecorn_snapshot_seed_epoch();
+  return epoch >= 0 ? enif_make_int(env, epoch) : enif_make_atom(env, "undefined");
+}
+#endif
+
 static ErlNifFunc nif_funcs[] = {
   {"send_raw", 1, send_raw_nif},
 #ifdef __wasi__
+  {"snapshot_request", 1, snapshot_request_nif, 0},
+  {"snapshot_status", 0, snapshot_status_nif, 0},
+  {"snapshot_seed_epoch", 0, snapshot_seed_epoch_nif, 0},
   {"getaddrinfo", 2, kettlecorn_getaddrinfo_nif, ERL_NIF_DIRTY_JOB_IO_BOUND},
   {"http_available", 0, kettlecorn_http_available_nif, 0},
   {"http_send", 8, kettlecorn_http_send_nif, ERL_NIF_DIRTY_JOB_IO_BOUND},

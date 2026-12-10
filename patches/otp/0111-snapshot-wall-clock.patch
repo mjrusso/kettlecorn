@@ -1,0 +1,19 @@
+--- a/erts/emulator/beam/erl_time_sup.c
++++ b/erts/emulator/beam/erl_time_sup.c
+@@ -1051,4 +1051,8 @@
+ }
+ 
++#ifdef __wasi__
++#include "kettlecorn_snapshot_clock.inc"
++#endif
++
+ int 
+ erts_init_time_sup(int time_correction, ErtsTimeWarpMode time_warp_mode)
+@@ -1091,4 +1095,7 @@
+ 	erts_atomic32_init_nob(&time_sup.inf.c.preliminary_offset, 0);
+     time_sup.inf.c.shadow_offset = 0;
++#ifdef __wasi__
++    snapshot_init_clock();
++#endif
+ 
+ #if !ERTS_COMPILE_TIME_MONOTONIC_TIME_UNIT
