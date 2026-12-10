@@ -434,8 +434,10 @@ preserve the configuration order of their inputs.
 
 ## Native root population
 
-Both entrypoints run `kettlecorn-launch --prepare-root --runtime DIR --root NEW`
-before execution. The native operation copies `runtime/root`, dereferences
+On a fresh boot, both entrypoints run
+`kettlecorn-launch --prepare-root --runtime DIR --root NEW` before execution.
+On a checkpoint restore, the launcher extracts the private root from the
+archive instead. The native operation copies `runtime/root`, dereferences
 source symlinks, and makes copies writable. It refuses existing destinations or
 roots inside the runtime and removes newly created roots on failure.
 

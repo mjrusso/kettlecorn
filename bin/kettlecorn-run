@@ -11,13 +11,30 @@
 #                       applications replace the runtime's, and it starts
 #                       first, like `mix run` / `iex -S mix`
 #   --iex               start IEx (raw-mode line editing in a terminal)
+#   --save-checkpoint PATH
+#                       save a headless VM at boot and print the archive's SHA-256
+#   --checkpoint-timeout DURATION
+#                       time for boot, capture, archive writing, and digest delivery
+#                       after root staging (default: 30s; requires --save-checkpoint)
+#   --restore-checkpoint PATH
+#                       resume a headless VM. Requires --checkpoint-digest and
+#                       --checkpoint-generation. Match the runtime build,
+#                       platform, effective guest arguments and environment,
+#                       filesystem and network grants, preload mode, and
+#                       guest memory, fuel, and lifetime limits.
+#                       The archive supplies the app and guest CA files.
+#   --checkpoint-digest HEX
+#                       expected archive SHA-256 for restore
+#   --checkpoint-generation N
+#                       restore generation not used before in the archive's
+#                       lineage (0 to 4194303)
 #   --read-only         make the guest root read-only
 #   --writable-dir PATH allow writes to an empty or missing guest directory
 #                       (repeatable, requires --read-only)
 #   --max-memory BYTES  maximum WebAssembly linear memory (default: unlimited)
 #   --timeout DURATION  lifetime, including compilation, boot and output draining (e.g. 2s, 500ms)
 #   --fuel N            Wasmtime execution budget, including guest boot
-#                       timeout and fuel are unlimited unless specified
+#                       VM lifetime and fuel are unlimited unless specified
 #   --network           allow TCP/UDP sockets and DNS to any reachable
 #                       destination, including loopback and internal addresses
 #   --network-allow RULE
@@ -56,6 +73,7 @@ allow=()
 preload=""
 cacertfile=""
 app=""
+checkpoint=()
 iex=false
 original_args=("$@")
 usage() { sed -n '2,/^[^#]/{ /^[^#]/q; s/^# \{0,1\}//; p; }' "$0"; }
@@ -81,8 +99,16 @@ while [[ $# -gt 0 ]]; do
         --runtime) runtime="$2"; shift 2 ;;
         --app) app="$(cd "$2" && pwd -P)"; shift 2 ;;
         --iex) iex=true; shift ;;
+        --save-checkpoint|--restore-checkpoint)
+            [[ $# -ge 2 && -n "$2" && "$2" != --* && ${#checkpoint[@]} -eq 0 ]] || {
+                echo "kettlecorn-run: supply one checkpoint operation with an archive path" >&2
+                exit 64
+            }
+            checkpoint=("$1=$2")
+            shift 2
+            ;;
         --read-only) forwarded_options+=("$1"); shift ;;
-        --writable-dir|--max-memory|--timeout|--fuel)
+        --writable-dir|--max-memory|--timeout|--fuel|--checkpoint-timeout|--checkpoint-digest|--checkpoint-generation)
             [[ $# -ge 2 && -n "$2" && "$2" != --* ]] || {
                 echo "kettlecorn-run: $1 requires a value" >&2
                 exit 64
@@ -107,7 +133,15 @@ done
 runtime="$(cd "${runtime}" && pwd -P)"
 [[ -f "${runtime}/manifest.json" ]] || { echo "kettlecorn-run: ${runtime} is not a Kettlecorn runtime (no manifest.json)" >&2; exit 64; }
 [[ -f "${runtime}/launch/init-args" ]] || { echo "kettlecorn-run: ${runtime} is not a complete runtime (no launch/)" >&2; exit 64; }
-[[ $# -ge 1 || "${iex}" == true || -n "${app}" ]] || { usage >&2; exit 64; }
+[[ $# -ge 1 || "${iex}" == true || -n "${app}" || ${#checkpoint[@]} -gt 0 ]] || { usage >&2; exit 64; }
+if [[ ${#checkpoint[@]} -gt 0 && ( $# -gt 0 || "${iex}" == true ) ]]; then
+    echo "kettlecorn-run: checkpoint flags cannot be combined with a script, -e, or --iex" >&2
+    exit 64
+fi
+if [[ "${checkpoint[0]:-}" == --restore-checkpoint=* && ( -n "${app}" || -n "${cacertfile}" ) ]]; then
+    echo "kettlecorn-run: the checkpoint supplies the application and certificates" >&2
+    exit 64
+fi
 [[ -z "${app}" || ( -f "${app}/app" && -f "${app}/kettlecorn.json" ) ]] || { echo "kettlecorn-run: ${app} is not a cooked app" >&2; exit 64; }
 [[ -z "${cacertfile}" || -f "${cacertfile}" ]] || { echo "kettlecorn-run: ${cacertfile} is not a file" >&2; exit 64; }
 if [[ "${KETTLECORN_MIX:-}" == 1 && "${iex}" == true ]]; then
@@ -181,9 +215,12 @@ elif [[ $# -ge 1 ]]; then
     extra+=("$@")
 fi
 
-run_child "${runtime}/bin/kettlecorn-launch" "${prepare[@]}"
+if [[ "${checkpoint[0]:-}" != --restore-checkpoint=* ]]; then
+    run_child "${runtime}/bin/kettlecorn-launch" "${prepare[@]}"
+fi
 
 options=(--runtime "${runtime}" --root "${root}")
+options+=(${checkpoint[@]+"${checkpoint[@]}"})
 [[ "${network}" == true ]] && options+=(--network)
 [[ "${http}" == true ]] && options+=(--http)
 options+=(${allow[@]+"${allow[@]}"})

@@ -79,6 +79,7 @@ runCommand "kettlecorn-cli-tests"
     python3 ${../tests/cli}/terminal_test.py kettlecorn-run --read-only --writable-dir /tmp
     python3 ${../tests/cli}/quoting_test.py ${runtime}
     python3 ${../tests/cli}/startup_test.py ${runtime}
+    python3 ${../tests/cli}/snapshot_test.py kettlecorn-run ${runtime}
     python3 ${../tests/cli}/read_only_test.py ${runtime}
     python3 ${../tests/cli}/output_deadline_test.py ${runtime} kettlecorn-run
     touch $out

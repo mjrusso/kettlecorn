@@ -1,13 +1,28 @@
 # Checkpoints
 
+A checkpoint is a VM's saved memory and filesystem state. An archive file
+holds the guest memory and the private root, the VM's private copy of the
+runtime's filesystem. Saving a checkpoint returns the archive's SHA-256
+digest. The VM that was saved is the source. Restoring the archive starts a
+new VM, called the restored VM, that continues from the saved state. An
+archive restore takes the digest from trusted configuration and a
+[restore generation](#restore-generations). In Rust, a checkpoint captured
+in the same process can also be restored from its `PreparedCheckpoint`,
+which takes only a generation.
+
+A [live checkpoint](#live-checkpoints) saves a running VM. A
+[boot checkpoint](#boot-checkpoints) captures a VM after startup reports
+ready. Restores reuse that state and skip startup. `kettlecorn-run` can also
+save and restore boot checkpoints.
+
 ## Live checkpoints
 
-A live checkpoint saves a running VM's memory and private root. Capture
-waits for requests to the guest and callbacks to the host to finish.
 In Elixir, start the VM with `checkpointable: true`. Call
 `Kettlecorn.save_checkpoint/3` to save and continue, or
 `Kettlecorn.pause_and_save_checkpoint/3` to save and keep the source paused.
-For the embedded Rust API, see [Live checkpoints in Rust](https://github.com/mjrusso/kettlecorn/blob/main/rust/README.md#live-checkpoints).
+Capture waits for requests to the guest and callbacks to the host to
+finish. For the embedded Rust API, see
+[Live checkpoints in Rust](https://github.com/mjrusso/kettlecorn/blob/main/rust/README.md#live-checkpoints).
 
 Run the examples from a Mix project that depends on Kettlecorn. Install the
 runtime with `mix kettlecorn.install --dir .kettlecorn-runtime` and create a
@@ -19,19 +34,20 @@ options = [runtime: ".kettlecorn-runtime", max_memory: 128 * 1024 * 1024]
 
 {:ok, source} = Kettlecorn.start([checkpointable: true] ++ options)
 {:ok, digest, pause} = Kettlecorn.pause_and_save_checkpoint(source, path)
-:ok = Kettlecorn.resume_checkpoint(pause)
 
 generation = 0
-{:ok, copy} = Kettlecorn.start([checkpoint: {path, digest, generation}] ++ options)
+{:ok, restored} = Kettlecorn.start([checkpoint: {path, digest, generation}] ++ options)
+:ok = Kettlecorn.resume_checkpoint(pause)
 
-Kettlecorn.stop(copy)
+Kettlecorn.stop(restored)
 Kettlecorn.stop(source)
 ```
 
-`Kettlecorn.resume_checkpoint/1` releases a paused source. The source also
-resumes if the caller that paused it exits or the archive write fails. The
-VM's lifetime limit continues while it is paused. You can stop it during the
-pause.
+Pause when the source must not change until you have started restored VMs
+or examined the archive. `Kettlecorn.resume_checkpoint/1` releases a paused
+source. The source also resumes if the caller that paused it exits or the
+archive write fails. Time spent paused counts against the VM's lifetime
+limit. You can stop it during the pause.
 
 ## Boot checkpoints
 
@@ -53,24 +69,119 @@ options = [runtime: ".kettlecorn-runtime", preload: true, max_memory: 128 * 1024
 Supply `:handlers` or `:handler` to answer boot-time host calls. A restored
 VM can use different callbacks.
 
+### Headless CLI
+
+Elixir and the CLI can restore each other's boot checkpoints when the
+[restore requirements](#restore-requirements) are met.
+
+Use `kettlecorn-run` for a headless application that can run without host
+callbacks. Restore requires `--checkpoint-digest` and
+`--checkpoint-generation`. Use a generation not used before in the archive's
+lineage.
+
+```sh
+cli_digest=$(.kettlecorn-runtime/bin/kettlecorn-run --runtime .kettlecorn-runtime \
+  --app _kettlecorn --preload on --max-memory 134217728 \
+  --save-checkpoint checkpoints/cli-baseline.kc)
+.kettlecorn-runtime/bin/kettlecorn-run --runtime .kettlecorn-runtime \
+  --preload on --max-memory 134217728 \
+  --restore-checkpoint checkpoints/cli-baseline.kc --checkpoint-digest "$cli_digest" \
+  --checkpoint-generation 3
+```
+
+`mix kettlecorn.run` accepts the same flags. To select a runtime with it,
+put `--runtime DIR` first.
+
+With `--save-checkpoint`, stdout carries only the archive's hex SHA-256
+digest and a newline, guest stdout is discarded, and guest stderr goes to
+stderr. After printing the digest, the command gives pending guest stderr
+up to 100 ms to reach stderr, then drops the rest. Restore resumes with fresh stdin, stdout and stderr.
+Guest host calls receive `{:error, "no host handler"}` after restore. The
+restored application runs until it exits unless `--timeout` bounds it.
+
+`--checkpoint-timeout` defaults to `30s` and covers guest startup, capture,
+archive writing, and digest delivery. Root staging happens before the timer
+starts.
+
+`--timeout` is one of the resource limits that restore must match.
+
+- When saving, it bounds the VM's lifetime, including component preparation
+  and capture.
+- When restoring, it bounds the whole command, including archive
+  preparation and writing the remaining output. The restored guest gets
+  only the lifetime that remained at capture.
+
+A save that times out during writing can leave a partial file with a
+`.tmp` prefix in the archive's directory or a complete archive whose
+digest was never printed. Once the command exits, remove its temporary
+file if present and retry with a new archive path.
+
+Use Elixir to restore an archive captured with custom `:schedulers`, `:apps`,
+`:code_paths`, `:env`, or `:emulator_flags` settings. The `kettlecorn-run`
+wrapper cannot set those options.
+
+To restore a compatible Elixir archive in the CLI, encode the 32-byte digest
+with `Base.encode16(digest, case: :lower)`. Set `elixir_digest` in the shell
+to that hex value, then run:
+
+```sh
+.kettlecorn-runtime/bin/kettlecorn-run --runtime .kettlecorn-runtime \
+  --preload on --max-memory 134217728 \
+  --restore-checkpoint checkpoints/baseline.kc --checkpoint-digest "$elixir_digest" \
+  --checkpoint-generation 4
+```
+
+Elixir has no unlimited `max_memory`, so to restore a CLI archive in
+Elixir, give the CLI capture a finite `--max-memory` and pass the same value
+as `max_memory`. Set `cli_digest_hex` to the hex digest saved as
+`cli_digest` in the shell example above.
+
+```elixir
+digest = Base.decode16!(cli_digest_hex, case: :mixed)
+
+{:ok, restored} =
+  Kettlecorn.start_link(
+    checkpoint: {"checkpoints/cli-baseline.kc", digest, 5},
+    runtime: ".kettlecorn-runtime",
+    preload: true,
+    max_memory: 128 * 1024 * 1024
+  )
+```
+
+A VM restored by `kettlecorn-run` cannot take further checkpoints; VMs
+restored in Elixir or Rust can. For archives created with the embedded Rust
+API, see
+[portable checkpoints in Rust](https://github.com/mjrusso/kettlecorn/blob/main/rust/README.md#portable-checkpoints).
+
 ## Restoring
 
 ### Restore requirements
 
 Keep archives private because they contain guest memory and files. Supply
-the expected SHA-256 digest through trusted host configuration. Match the
-runtime build, platform, effective guest arguments and environment, filesystem
-access, network grants, preload mode, and guest memory, fuel, and lifetime
-limits. Omit `:app` and `:cacerts` when restoring. The archive supplies the application, private root, and any guest
-CA certificates copied at capture.
-You can change host callbacks and output routing when restoring in Elixir
-or Rust. The destination can also choose its boot timeout and
-pending-request limit. Copies restored in Elixir or Rust can take further
-checkpoints.
-Keep the original runtime available for archives you still need to restore.
+the expected SHA-256 digest through trusted host configuration. Restore
+with the same settings as capture:
 
-To import an Elixir or CLI archive into embedded Rust, use launch settings
-that `VmOptions` supports. See
+- runtime build and platform
+- guest arguments and environment: `:schedulers`, `:apps`, `:code_paths`,
+  `:env`, and `:emulator_flags` in Elixir
+- filesystem access and network grants. Supply writable directories and
+  network and HTTP allowlist rules in the same order as at capture.
+- preload mode
+- guest memory, fuel, and lifetime limits
+
+The archive supplies the application, the private root, and any guest CA
+certificates copied at capture. In Elixir, passing `:app` with `:checkpoint`
+fails the start and `:cacerts` is ignored. The CLI rejects `--app` and
+`--cacertfile` with `--restore-checkpoint`. You can change host callbacks
+and output routing when restoring in Elixir or Rust. The destination can
+also choose its boot timeout and pending-request limit. Keep the original
+runtime available for archives you still need to restore.
+
+Embedded Rust can import Elixir and CLI archives if `VmOptions` can
+reproduce their launch settings. `VmOptions` has no equivalent of
+`:schedulers`, `:apps`, `:code_paths`, `:env`, or `:emulator_flags`, so Rust
+cannot import an archive captured with any of them changed from its default;
+restore it with the Elixir API using the same options. See
 [portable checkpoints in Rust](https://github.com/mjrusso/kettlecorn/blob/main/rust/README.md#portable-checkpoints).
 
 ### Restore generations
@@ -85,20 +196,26 @@ unique integers from disjoint ranges. Values already in the archive keep their
 identities. Copies restored from the same archive can contain identical PIDs.
 Use each PID with the VM that returned it.
 
-### During capture
+## During capture
 
-During capture or a pause, the VM rejects requests with
-`{:error, :checkpoint_in_progress}` and discards casts. It queues stdin
-until it can resume delivery. Exceeding the
-[input limits](sandbox.md#input-and-pending-requests) stops the VM with
+From the start of a save until it finishes, and while the source is
+paused, the VM rejects requests with `{:error, :checkpoint_in_progress}`
+and discards casts. It queues stdin until it can resume delivery. Exceeding
+the [input limits](sandbox.md#input-and-pending-requests) stops the VM with
 `:input_queue_full`.
 
-The host tracks a delivered call until the guest replies, even after the
-caller times out or exits. If the capture deadline expires while Elixir
-is waiting for those calls, it returns `{:error, :requests_unsettled}`.
-Rust can return `Error::RequestsUnsettled` during the same wait. Each call
-that never gets a reply keeps a slot. Repeated calls to a stuck target can
-exhaust `max_pending_requests`. Stop the VM to free those slots.
+Capture waits for every pending request, including `eval/3` and
+`send/4`, to finish. The host tracks each `call/4` request the guest has
+received until the guest replies, even after the caller times out or
+exits. In Elixir, `eval/3` is a `call/4` request: if the capture deadline
+expires while one is pending, the save returns
+`{:error, :requests_unsettled}`, and if only `send/4` requests are pending,
+it returns `{:error, :timeout}`. In Rust, capture returns
+`Error::RequestsUnsettled` if any admitted eval, call, or cast is still
+pending at the deadline. Because a `call/4` request
+[keeps its slot until the guest replies](#differences-in-checkpointable-vms),
+repeated calls to a stuck target can exhaust `max_pending_requests`. Stop
+the VM to free those slots.
 
 During an Elixir save, the host checks for pending callbacks five seconds
 after the save starts if it is still waiting to arm capture. Once the guest
@@ -114,34 +231,53 @@ later attempt. Once a save reports it, the next attempt can succeed. The
 source keeps running after either refusal.
 
 `save_checkpoint/3` and `pause_and_save_checkpoint/3` take a timeout in
-milliseconds as their third argument. The default, 30,000, covers draining
-requests, capture and writing. If the host has already sent the checkpoint request
-when the timeout expires, new VM requests can still return
-`{:error, :checkpoint_in_progress}` until the guest replies.
+milliseconds as their third argument. The default, 30,000, covers waiting
+for requests and host calls to finish, capturing, and writing the archive.
+If capture has already started when the timeout expires, new requests and
+saves can still return `{:error, :checkpoint_in_progress}` until the guest
+finishes the checkpoint.
 
-A write in progress can still publish the archive after `{:error, :timeout}`.
-The launcher releases any pause and rejects new saves until the writer
-finishes. Retry with a new path because saving never overwrites an archive.
+A write in progress can still publish the archive after
+`{:error, :timeout}`. The VM resumes if it was paused, and further saves
+return `{:checkpoint_failed, :arm_rejected}` until that write finishes.
+Retry with a new path because saving never overwrites an archive.
 
-### Time, randomness, and side effects
+## Differences in checkpointable VMs
+
+VMs started with `checkpointable: true`, and VMs restored from a
+checkpoint, differ from ordinary VMs:
+
+- A `call/4` request keeps its `max_pending_requests` slot until the guest
+  replies, even after a timeout or caller exit.
+- The guest checks `Kettlecorn.Host.send/1` messages, host calls, and proxy
+  replies against an 8 MiB frame limit. Rejected payloads fail with
+  `{:error, :frame_too_large}`, even when the host's `:max_message_size` is
+  higher. Console output follows the receiving transport's limits.
+- After the guest receives a checkpoint request, new `Kettlecorn.Host.call/3`
+  calls return `{:error, :checkpoint_preparing}` until the attempt finishes.
+- Starting or restoring the VM fails if an explicitly configured
+  `cache_dir` is unusable while `compile_cache` is `true`. Ordinary VMs
+  compile in memory instead.
+
+## Time, randomness, and side effects
 
 Monotonic time resumes from the saved reading, and system time follows
 the destination's wall clock. Automatically seeded `:rand` generators
-reseed in each restored copy. Explicit seeds and generator state that the
+reseed in each restored VM. Explicit seeds and generator state that the
 application holds are preserved. See
 [controlled inputs](sandbox.md#controlled-inputs) for repeatable draws.
 
-Each restored copy continues from the same state, so every copy may repeat
-the source's calls to external services. Coordinate those calls if only one
-copy should make them.
+Each restored VM continues from the same state, so every restored VM may
+repeat the source's calls to external services. Coordinate those calls if
+only one VM should make them.
 
-### Capture limits
+## Capture limits
 
 If capture hits one of these limits, it fails and the source keeps running.
 
 - Guest memory must fit within 128 MiB. Set `max_memory: 128 * 1024 * 1024`
-  in Elixir to enforce the capture limit during execution. Elixir defaults to
-  512 MiB.
+  in Elixir or `--max-memory 134217728` in the CLI to enforce the capture limit
+  during execution. Elixir otherwise defaults to 512 MiB and the CLI has no cap.
 - Close open files, sockets, and HTTP requests before capture. Elixir
   reports them as `{:checkpoint_failed, :open_resources}`.
 - The VM can register at most 64 workers for capture, including schedulers
@@ -154,11 +290,16 @@ If capture hits one of these limits, it fails and the source keeps running.
 
 ## Troubleshooting
 
+When the launcher exits with an archive diagnostic, Elixir returns
+`{:error, {:vm_down, {:exit_status, status, diagnostic}}}`. The diagnostic
+holds the start of the launcher's stderr. The CLI prints the diagnostic
+to stderr.
+
 | Symptom | What to check |
 |---|---|
 | `{:error, {:vm_down, :boot_timeout}}` when restoring | Check `:boot_timeout`. Preparing an image on a cache miss can take longer than restoring from a cached image. |
 | `:checkpointing_disabled` when saving | The VM was started without `checkpointable: true`. Start a new VM with that option, or restore one from an archive. |
-| `:checkpoint_unavailable` when saving | An unknown or undecodable guest frame disabled saves for this VM. Start a fresh checkpointable VM to save another checkpoint. |
+| `:checkpoint_unavailable` when saving | The host could not decode a guest message: it was malformed, unrecognized, or exceeded the `:max_message_size` decoding budget. Saves fail for the rest of this VM's life. Start a fresh checkpointable VM to save another checkpoint. |
 | `{:checkpoint_failed, :host_calls_pending}` when saving | A guest call to the host was still pending after five seconds. Retry after it finishes. |
 | `{:checkpoint_failed, :interrupted_host_call}` when saving | A guest call to the host timed out, raised, or lost its caller, and no earlier save reported it. The host may still have acted on it. Check its outcome, then retry; the next attempt can succeed. |
 | `{:checkpoint_failed, :open_resources}` when saving | The guest held open files, sockets, or HTTP requests. Close them, then retry. |
@@ -166,5 +307,10 @@ If capture hits one of these limits, it fails and the source keeps running.
 | `:requests_unsettled` when saving | A call to the guest was still pending at the checkpoint deadline. Wait for the guest's reply before retrying. Stop the VM if a stuck target has exhausted request capacity. |
 | `{:checkpoint_failed, :destination_exists}` when saving | An archive already exists at the destination. Use a new path. |
 | `{:checkpoint_failed, :write_failed}` when saving | The launcher could not write the archive. Check the destination directory and available disk space. |
-| A restore stops with `:vm_down` and the diagnostic mentions `checkpoint payload digest` | The digest does not match the archive, or the archive is damaged. Check where the digest came from, or copy the archive again. |
-| A restore stops with `:vm_down` and the diagnostic mentions `checkpoint runtime identity differs` | The runtime build or launch settings differ from capture. Match the [restore requirements](#restore-requirements). |
+| `{:checkpoint_failed, :arm_rejected}` when saving | An earlier save's archive write is still running. Wait for it to finish, then retry with a new path. |
+| `:request_ids_exhausted` when saving or sending a request | The VM has used every request ID. Start a new VM. |
+| `:checkpoint_control_too_large` when saving | The archive path is too long for the launcher's control message. Use a shorter path. |
+| `{:checkpoint_failed, :not_paused}` when resuming | The launcher no longer holds the pause. The VM stays paused and the handle remains valid; retry, or stop the VM. |
+| `:unknown_checkpoint` when resuming | The handle does not match the paused VM, for example because it already resumed. |
+| A restore fails and the diagnostic mentions `checkpoint payload digest` | The digest does not match the archive, or the archive is damaged. Check where the digest came from, or copy the archive again. |
+| A restore fails and the diagnostic mentions `checkpoint runtime identity differs` | The runtime build or launch settings differ from capture, or the file is not the archive you expected. Match the [restore requirements](#restore-requirements) and check the archive path. Other `checkpoint` diagnostics, such as `unsupported checkpoint format`, mean the file is damaged or is not an archive. |

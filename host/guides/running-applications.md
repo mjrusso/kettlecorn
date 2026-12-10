@@ -109,6 +109,9 @@ kettlecorn-run --max-memory 536870912 --fuel 50000000000 --timeout 30s script.ex
 
 `kettlecorn-run --help` is the authoritative list of options and their defaults.
 
+See [boot checkpoints](checkpoints.md#boot-checkpoints) for
+`--save-checkpoint`, `--restore-checkpoint`, and the options they require.
+
 Use `--read-only` to prevent guest writes. Pass `--read-only --writable-dir /tmp`
 to allow writes to `/tmp`. Repeat `--writable-dir PATH` to add
 [scratch directories](sandbox.md#read-only-filesystem).
@@ -463,7 +466,9 @@ and composed bundles. Run `kettlecorn-run` from the installed runtime:
 
 This starts your application before entering IEx. Omit `--iex` to keep the
 application running, like `mix run --no-halt`. Add `-e 'CODE'` or a script
-path to run code after startup and exit when it completes.
+path to run code after startup and exit when it completes. To save the
+started application and later restore it without repeating startup, see
+[boot checkpoints](checkpoints.md#boot-checkpoints).
 
 From a separate host program that depends on Kettlecorn, use the same bundle
 and runtime paths (relative to that program's working directory):

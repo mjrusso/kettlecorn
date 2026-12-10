@@ -10,6 +10,8 @@ defmodule Mix.Tasks.Kettlecorn.Run do
 
   See the [CLI guide](running-applications.md#command-line) for installation,
   runtime selection, options, and the standalone command printed for IEx.
+  See [Boot checkpoints](checkpoints.md#boot-checkpoints) for saving and
+  restoring a headless VM.
   """
   use Mix.Task
   alias Kettlecorn.Runtime
