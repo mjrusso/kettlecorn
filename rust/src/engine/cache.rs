@@ -53,12 +53,10 @@ fn compile(engine: &Engine, source: &Path, directory: Option<File>) -> Result<Co
     let key = format!("{:x}-{compatibility}", Sha256::digest(&source));
     let component = Component::new(engine, &source)?;
     if let Ok(bytes) = component.serialize()
-        && save(&directory, &key, &bytes).is_ok()
+        && let Ok(published) = save(&directory, &key, &bytes)
+        && let Some(mapped) = map(engine, &published)
     {
-        // Map the published entry, as on a hit, so this process shares its pages.
-        if let Some(mapped) = load(engine, &directory, &key) {
-            return Ok(mapped);
-        }
+        return Ok(mapped);
     }
     Ok(component)
 }
@@ -95,8 +93,10 @@ fn artifact(directory: &File, key: &str, expected: &str, limit: u64) -> Result<F
     Ok(file)
 }
 
-// Publish the immutable artifact before replacing its pointer.
-fn save(directory: &File, key: &str, code: &[u8]) -> Result<()> {
+// Publish the immutable artifact before replacing its pointer. The returned
+// artifact is opened under the lock: another launcher's eviction can remove
+// the entry as soon as the lock is released.
+fn save(directory: &File, key: &str, code: &[u8]) -> Result<File> {
     anyhow::ensure!(code.len() as u64 <= CACHE_BYTES, "cache entry too large");
     let code_digest = format!("{:x}", Sha256::digest(code));
     let (target, entry_name) = (
@@ -107,16 +107,20 @@ fn save(directory: &File, key: &str, code: &[u8]) -> Result<()> {
         staging_name(&target, STAGING_SUFFIX)?,
         staging_name(&entry_name, STAGING_SUFFIX)?,
     );
-    let result = (|| -> Result<()> {
+    let result = (|| -> Result<File> {
         stage(directory, &staged_artifact, &[code])?;
         stage(directory, &staged_entry, &[code_digest.as_bytes()])?;
         let _lock = lock(directory, PUBLICATION_LOCK)?;
         let previous = pointer(directory, key).ok();
         // An intact artifact stays, so launchers that mapped it keep sharing
         // its pages with new ones.
-        if artifact(directory, key, &code_digest, CACHE_BYTES).is_err() {
-            rename(directory, &staged_artifact, &target)?;
-        }
+        let published = match artifact(directory, key, &code_digest, CACHE_BYTES) {
+            Ok(published) => published,
+            Err(_) => {
+                rename(directory, &staged_artifact, &target)?;
+                artifact(directory, key, &code_digest, CACHE_BYTES)?
+            }
+        };
         if previous.as_deref() != Some(code_digest.as_str()) {
             rename(directory, &staged_entry, &entry_name)?;
         }
@@ -124,7 +128,7 @@ fn save(directory: &File, key: &str, code: &[u8]) -> Result<()> {
             unlink(directory, &artifact_name(key, &previous));
         }
         evict(directory);
-        Ok(())
+        Ok(published)
     })();
     unlink(directory, &staged_artifact);
     unlink(directory, &staged_entry);
@@ -184,7 +188,13 @@ fn read(file: &mut File) -> Result<Vec<u8>> {
 }
 
 fn load(engine: &Engine, directory: &File, key: &str) -> Option<Component> {
-    let file = artifact(directory, key, &pointer(directory, key).ok()?, CACHE_BYTES).ok()?;
+    map(
+        engine,
+        &artifact(directory, key, &pointer(directory, key).ok()?, CACHE_BYTES).ok()?,
+    )
+}
+
+fn map(engine: &Engine, file: &File) -> Option<Component> {
     // This private, non-symlink file contains host-generated code. The digest
     // detects accidental corruption; it does not authenticate same-user writes.
     // Mapping the verified descriptor lets processes share the code's pages;
@@ -323,6 +333,22 @@ mod tests {
 
     fn component_key(digit: char) -> String {
         format!("{}-1", digit.to_string().repeat(64))
+    }
+
+    #[test]
+    fn a_published_artifact_maps_after_its_entry_is_evicted() {
+        let (base, engine, source, root) = fixture();
+        let directory = trusted_directory(&base.path().join("cache"), Some(&root)).unwrap();
+        let key = component_key('c');
+        let code = engine
+            .precompile_component(&fs::read(&source).unwrap())
+            .unwrap();
+        let published = save(&directory, &key, &code).unwrap();
+        for name in names(&directory) {
+            unlink(&directory, &name);
+        }
+        assert!(load(&engine, &directory, &key).is_none());
+        assert!(map(&engine, &published).is_some());
     }
 
     #[test]
