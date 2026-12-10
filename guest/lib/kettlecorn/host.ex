@@ -43,6 +43,14 @@ defmodule Kettlecorn.Host do
   sending. If the frame size check fails, the call returns
   `{:error, :frame_too_large}`.
 
+  After the guest receives a checkpoint request, new host calls return
+  `{:error, :checkpoint_preparing}` until the attempt finishes. The guest
+  waits up to five seconds for pending calls and refuses the checkpoint
+  if any are still pending. If a call times out, is interrupted, raises, or
+  its caller exits, the host may still be handling it. The next checkpoint
+  attempt that finishes waiting for pending calls then fails with
+  `{:error, :interrupted_host_call}`, and the attempt after it can succeed.
+
   A timeout sends a cancellation notice and returns `{:error, :timeout}`.
   When calls go through the reply router, the guest discards late replies
   and cancels pending calls when their callers exit. If the router stops

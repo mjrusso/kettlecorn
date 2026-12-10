@@ -6,10 +6,34 @@ defmodule Kettlecorn.HostCalls do
 
   @compile {:no_warn_undefined, :wasm}
 
+  alias Kettlecorn.Snapshot
+
   def start_link(_opts), do: GenServer.start_link(__MODULE__, nil, name: :kettlecorn_host_calls)
 
-  # Preload can run on_load callbacks before the router starts.
   def call(name, args, timeout) do
+    case Process.whereis(:kettlecorn_snapshot) do
+      nil ->
+        route_call(name, args, timeout)
+
+      tracker ->
+        with {:ok, tracking} <- Snapshot.begin_call(tracker) do
+          try do
+            route_call(name, args, timeout)
+          catch
+            kind, reason ->
+              Snapshot.finish_call(tracking, {:error, :interrupted})
+              :erlang.raise(kind, reason, __STACKTRACE__)
+          else
+            result ->
+              Snapshot.finish_call(tracking, result)
+              result
+          end
+        end
+    end
+  end
+
+  # Preload can run on_load callbacks before the router starts.
+  defp route_call(name, args, timeout) do
     case Process.whereis(:kettlecorn_host_calls) do
       nil -> call_directly(name, args, timeout)
       router -> call_through(router, name, args, timeout)

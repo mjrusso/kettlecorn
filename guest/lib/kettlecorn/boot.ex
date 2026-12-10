@@ -6,6 +6,9 @@ defmodule Kettlecorn.Boot do
 
   alias Kettlecorn.Event
   alias Kettlecorn.Preload
+  alias Kettlecorn.Snapshot
+
+  @compile {:no_warn_undefined, :wasm}
 
   @cooked_app "/app/app"
   @cooked_config ~c"/app/sys.config"
@@ -15,6 +18,8 @@ defmodule Kettlecorn.Boot do
   def network_granted?, do: :init.get_argument(:kettlecorn_network) != :error
 
   def start do
+    if :wasm.snapshot_status() == :available, do: Snapshot.install()
+
     # https://github.com/erlang/otp/issues/12119: loading these lazily from
     # inside an evaluation can deadlock the code server.
     for module <- [:eval_bits, :records], do: :code.ensure_loaded(module)

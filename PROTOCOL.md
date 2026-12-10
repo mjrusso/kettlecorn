@@ -139,6 +139,7 @@ for them:
 | `:boot_ready` | `embedded_api` | `Kettlecorn.Boot`, once the applications have started |
 | `:boot_failed` | | `Kettlecorn.Boot`; the reason goes to stderr and the VM exits |
 | `:proxy_reply` | `id`, `result` | `Kettlecorn.Proxy`, answering a call (see below) |
+| `:proxy_timeout` | `id` (nonzero u32) | `Kettlecorn.Proxy`, when the wait expires before a call settles in a checkpointable VM |
 | `:late_load` | `module` (binary) | `Kettlecorn.Preload`, when the code server loads a module on demand after preload |
 
 The Rust client requires `embedded_api: 1` in `:boot_ready`. Version 1
@@ -196,8 +197,12 @@ The proxy answers with a `:proxy_reply` event carrying the same `id` and a
 `result` of `{:ok, reply}` or
 `{:error, :noproc | :timeout | :frame_too_large | {:exit, inspected_reason}}`.
 
-The proxy passes `proxy_timeout_ms` directly to `GenServer.call/3`. An
-evaluation calls the target `kettlecorn_evaluator` with:
+In a checkpointable VM, the proxy sends `:proxy_timeout` when
+`proxy_timeout_ms` elapses, then waits for the target's reply or exit
+before sending `:proxy_reply`. The host releases the caller on timeout
+and tracks the request until the terminal reply. In other VMs, the
+proxy passes `proxy_timeout_ms` to `GenServer.call/3` and sends a single reply.
+An evaluation calls the target `kettlecorn_evaluator` with:
 
 ```elixir
 {:eval, code, %{

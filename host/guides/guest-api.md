@@ -67,7 +67,9 @@ to `[]`. `args` must be a map. The `:timeout` option is in milliseconds and
 defaults to 5000. If the deadline expires, the call returns
 `{:error, :timeout}`. Pass `:infinity` to wait without a deadline. A request
 that fails the [frame size check](#frame-size-checks) returns
-`{:error, :frame_too_large}` before sending.
+`{:error, :frame_too_large}` before sending. In a checkpointable VM, the call
+returns `{:error, :checkpoint_preparing}` without contacting the host while a
+checkpoint is in progress.
 
 ### Elixir host
 

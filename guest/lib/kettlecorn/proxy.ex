@@ -22,7 +22,7 @@ defmodule Kettlecorn.Proxy do
         state
       ) do
     pid = whereis(target)
-    spawn(fn -> reply(id, call(pid, request, timeout)) end)
+    spawn(fn -> call_and_reply(id, pid, request, timeout) end)
     {:noreply, state}
   end
 
@@ -35,6 +35,32 @@ defmodule Kettlecorn.Proxy do
   end
 
   def handle_info(_other, state), do: {:noreply, state}
+
+  defp call_and_reply(id, pid, request, timeout) do
+    if pid && timeout != :infinity && Process.whereis(:kettlecorn_snapshot) do
+      pending = :gen_server.send_request(pid, request)
+
+      result =
+        case :gen_server.wait_response(pending, timeout) do
+          :timeout ->
+            Kettlecorn.Event.send(%{event: :proxy_timeout, id: id})
+            # The host answers its caller but keeps the request as unsettled, and
+            # a checkpoint cannot start until this call replies.
+            :gen_server.wait_response(pending, :infinity)
+
+          response ->
+            response
+        end
+
+      reply(id, call_result(result))
+    else
+      reply(id, call(pid, request, timeout))
+    end
+  end
+
+  defp call_result({:reply, result}), do: {:ok, result}
+  defp call_result({:error, {:noproc, _}}), do: {:error, :noproc}
+  defp call_result({:error, {reason, _}}), do: {:error, {:exit, inspect(reason)}}
 
   defp call(nil, _request, _timeout), do: {:error, :noproc}
 
