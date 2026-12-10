@@ -7,9 +7,10 @@ The guest exchanges frames over its stdin and stdout. For Elixir-managed
 VMs, the native launcher transports guest output to the host over a
 private local socket.
 
-The launcher enables framing for `--framed` by setting
-`KETTLECORN_FRAMED=1` in the guest environment. Ordinary script and IEx runs use raw stdio.
-The launcher removes that variable, and the guest drops bridge messages. For example:
+The launcher enables framing for `--framed`, `--save-checkpoint`, and
+`--restore-checkpoint` by setting `KETTLECORN_FRAMED=1` in the guest
+environment. Ordinary script and IEx runs use raw stdio. The launcher
+removes that variable, and the guest drops bridge messages. For example:
 
 ```bash
 echo world | nix run .#kettlecorn-run -- -e 'IO.puts("hello " <> IO.gets(""))'
@@ -42,7 +43,9 @@ than 8 MiB and up to 64 MiB, it reads and discards the remaining bytes in
 fixed-size chunks, then continues with the next frame. Truncated frames
 and lengths above 64 MiB stop the session. Embedded Rust VMs, checkpointable
 launcher boots, and checkpoint restores set `KETTLECORN_MAX_GUEST_FRAME_BYTES`
-to 8 MiB so guest code can check the same limit. The limit counts the type byte and payload.
+to 8 MiB so guest code can check the same limit. The limit counts the type
+byte and payload. Headless CLI restore copies stdout and stderr frames of any
+size in chunks. Other frames follow the embedded client's limits.
 
 ## Native launcher output transport
 
@@ -262,7 +265,7 @@ Unread stdin never blocks delivery of other host frames. See the
 
 ## Live checkpoint requests
 
-The Elixir and Rust hosts request capture through
+The Elixir and Rust hosts and the standalone CLI request capture through
 a proxy call to the registered `kettlecorn_snapshot` process. The request
 is `{"checkpoint", id}`. The first element is a binary, and `id` is the
 outer proxy request's nonzero `u32` ID. Hosts set `proxy_timeout_ms` to

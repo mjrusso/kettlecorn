@@ -21,8 +21,11 @@ defmodule Kettlecorn.Host do
   and native records because the size check cannot traverse their contents.
   Rejected requests return `{:error, :frame_too_large}`.
 
-  Under `kettlecorn-run` there is no host program: `send/1` is a no-op and
-  `call/3` times out.
+  Under `kettlecorn-run`, the CLI discards messages from `send/1`; in
+  checkpoint runs, a message over the frame size limit returns
+  `{:error, :frame_too_large}`. In ordinary runs, `call/3`
+  waits until its timeout. During a headless checkpoint save or after a
+  headless restore, it receives `{:error, "no host handler"}`.
   """
 
   @compile {:no_warn_undefined, :wasm}

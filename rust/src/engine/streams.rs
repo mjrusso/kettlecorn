@@ -31,7 +31,7 @@ impl Streams {
     /// Returns guest stdio and its host peer. Capacity bounds each direction;
     /// stderr is discarded. Closing the peer delivers stdin EOF without
     /// implicitly cancelling the guest.
-    #[cfg(test)]
+    #[cfg(any(feature = "cli", test))]
     pub fn memory(capacity: std::num::NonZeroUsize) -> (Self, DuplexStream) {
         Self::memory_with_gate(capacity, None)
     }

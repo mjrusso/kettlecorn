@@ -181,6 +181,32 @@ impl Runtime {
         .map_err(Error::Boot)?
     }
 
+    /// Starts a checkpointable VM in a root the caller owns, with no host functions.
+    #[cfg(feature = "cli")]
+    pub(crate) async fn start_checkpointable_guest(
+        &self,
+        guest: crate::engine::GuestOptions,
+        deadline: Option<std::time::Instant>,
+        stderr: tokio::sync::mpsc::Sender<Vec<u8>>,
+    ) -> Result<Vm, Error> {
+        let runtime = self.clone();
+        let options = VmOptions {
+            stderr: Some(stderr),
+            ..VmOptions::default()
+        };
+        let (start, capture) =
+            tokio::task::spawn_blocking(move || prepare_checkpoint_source(runtime, guest))
+                .await
+                .context("join checkpointable VM preparation")
+                .map_err(Error::Boot)??;
+        self.start_prepared(
+            options,
+            start.with_lifetime_deadline(deadline),
+            Some(capture),
+        )
+        .await
+    }
+
     /// Verifies an export and prepares it for repeated starts at this destination.
     ///
     /// Supply the expected SHA-256 digest from trusted configuration. Match the

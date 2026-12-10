@@ -60,6 +60,12 @@ struct Args {
     /// Copy a host file to an absolute guest path in the new root
     #[arg(long, num_args = 2, value_names = ["SOURCE", "GUEST_PATH"], requires = "prepare_root")]
     copy_file: Vec<PathBuf>,
+    /// Save a booted VM to a new archive and print its SHA-256 digest
+    #[arg(long, conflicts_with_all = ["prepare_root", "restore_checkpoint", "framed", "iex", "args"])]
+    save_checkpoint: Option<PathBuf>,
+    /// Time for boot, capture, archive writing, and digest delivery (default: 30s; requires --save-checkpoint)
+    #[arg(long, value_parser = humantime::parse_duration)]
+    checkpoint_timeout: Option<Duration>,
     /// Accept checkpoint commands on this private Unix socket
     #[arg(long, requires_all = ["framed", "output_socket"], conflicts_with = "prepare_root")]
     live_control: Option<PathBuf>,
@@ -161,18 +167,38 @@ enum ExecutionMode {
         socket: PathBuf,
         import: Option<CheckpointImport>,
     },
+    Save {
+        path: PathBuf,
+        timeout: Duration,
+    },
+    Restore(CheckpointImport),
 }
 
 impl ExecutionMode {
+    fn framed(&self) -> bool {
+        matches!(self, Self::Save { .. } | Self::Restore(_))
+    }
+
     fn restores(&self) -> bool {
-        matches!(self, Self::Live { import: Some(_), .. })
+        matches!(
+            self,
+            Self::Restore(_)
+                | Self::Live {
+                    import: Some(_),
+                    ..
+                }
+        )
     }
 }
 
 impl Args {
     fn execution_mode(&mut self) -> Result<ExecutionMode> {
         anyhow::ensure!(
-            self.restore_checkpoint.is_none() || self.live_control.is_some(),
+            self.checkpoint_timeout.is_none() || self.save_checkpoint.is_some(),
+            "--checkpoint-timeout requires --save-checkpoint"
+        );
+        anyhow::ensure!(
+            self.restore_checkpoint.is_none() || !self.framed || self.live_control.is_some(),
             "framed checkpoint restores require --live-control"
         );
         let import = self
@@ -192,6 +218,13 @@ impl Args {
             .transpose()?;
         Ok(if let Some(socket) = self.live_control.take() {
             ExecutionMode::Live { socket, import }
+        } else if let Some(import) = import {
+            ExecutionMode::Restore(import)
+        } else if let Some(path) = self.save_checkpoint.take() {
+            ExecutionMode::Save {
+                path,
+                timeout: self.checkpoint_timeout.unwrap_or(Duration::from_secs(30)),
+            }
         } else {
             ExecutionMode::Run
         })
@@ -313,7 +346,7 @@ async fn execute(args: Args, mode: ExecutionMode, usage: Arc<Usage>) -> Result<E
     let runtime = Runtime::load(&args.runtime)?;
     let mut options = GuestOptions::new(&args.root);
     options.usage = usage;
-    options.framed = args.framed;
+    options.framed = args.framed || mode.framed();
     options.mode = if options.framed {
         Mode::Boot
     } else {
@@ -388,6 +421,13 @@ async fn execute(args: Args, mode: ExecutionMode, usage: Arc<Usage>) -> Result<E
     });
     let result = async {
         let live = match mode {
+            ExecutionMode::Save { path, timeout } => {
+                return checkpoint::save_local(runtime, options, path, timeout, cancel.clone())
+                    .await;
+            }
+            ExecutionMode::Restore(import) => {
+                return checkpoint::restore_local(runtime, options, import, cancel.clone()).await;
+            }
             ExecutionMode::Live { socket, import } => {
                 Some((tokio::net::UnixListener::bind(socket)?, import))
             }

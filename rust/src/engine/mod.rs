@@ -343,6 +343,12 @@ impl Start {
         (self, CheckpointCapture { live, inputs })
     }
 
+    #[cfg(feature = "cli")]
+    pub(crate) fn with_lifetime_deadline(mut self, deadline: Option<Instant>) -> Self {
+        self.lifetime_deadline = deadline;
+        self
+    }
+
     #[cfg(test)]
     fn with_wall_clock(
         mut self,

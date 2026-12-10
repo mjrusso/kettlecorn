@@ -14,6 +14,10 @@ pub(crate) const STDERR_TAG: u8 = 2;
 pub(crate) const MESSAGE_TAG: u8 = 3;
 pub(crate) const FATAL_TAG: u8 = 4;
 pub(crate) const SEND_RESULT_TAG: u8 = 5;
+#[cfg(feature = "cli")]
+const STDIN_DATA_TAG: u8 = 17;
+#[cfg(feature = "cli")]
+const STDIN_EOF_TAG: u8 = 19;
 
 pub(crate) fn evaluation_value_limits() -> Value {
     // The event map, proxy reply, evaluation reply, and field map add four levels.
@@ -245,6 +249,16 @@ pub(crate) fn cast(id: u32, target: &str, request: Value) -> Result<Vec<u8>> {
             (Value::binary("request"), request),
         ]),
     )
+}
+
+#[cfg(feature = "cli")]
+pub(crate) fn stdin_header(header: &mut [u8], bytes: usize) {
+    header[..4].copy_from_slice(&((bytes + 1) as u32).to_be_bytes());
+    header[4] = if bytes == 0 {
+        STDIN_EOF_TAG
+    } else {
+        STDIN_DATA_TAG
+    };
 }
 
 pub(crate) fn reply(token: &[u8], result: Result<Value, String>) -> Result<Vec<u8>> {
