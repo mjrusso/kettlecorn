@@ -549,9 +549,9 @@ After publishing a new artifact, the launcher tries to bring the cache
 back to 256 MiB by evicting old entries in the current format. Active mappings
 remain valid after eviction.
 
-In Elixir, use `compile_cache: false` to disable caching or `cache_dir: path`
-to choose a private directory. `bin/kettlecorn-launch` accepts `--no-cache`
-and `--cache-dir`. The Rust public API uses the default cache location.
+In Elixir, use `compile_cache: false` to disable persistent caching or
+`cache_dir: path` to choose a private directory. `bin/kettlecorn-launch`
+accepts `--no-cache` and `--cache-dir`. In Rust, set `VmOptions::cache`.
 If the selected cache directory is unavailable or the component is too large
 to cache, the launcher compiles it in memory.
 

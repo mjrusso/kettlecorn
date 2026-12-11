@@ -60,6 +60,12 @@ pub struct VmOptions {
     pub filesystem: Filesystem,
     /// Cooked Mix bundle copied into the guest at `/app`. Defaults to none.
     pub app_dir: Option<PathBuf>,
+    /// Cache for compiled runtime components. Defaults to
+    /// [`CacheLocation::PerUser`].
+    ///
+    /// Each HTTP and fuel variant uses this setting when first prepared. Later
+    /// starts on the same `Runtime` reuse that variant.
+    pub cache: CacheLocation,
     /// Timeout for waiting on an async Rust callback. Defaults to five seconds.
     /// Independent of the guest's host-call timeout. It cannot interrupt blocking work.
     /// The first poll runs inline with VM transport; blocking there stalls transport
@@ -108,6 +114,7 @@ impl Default for VmOptions {
             http: NetworkAccess::Denied,
             filesystem: Filesystem::default(),
             app_dir: None,
+            cache: CacheLocation::default(),
             host_call_timeout: DEFAULT_TIMEOUT,
             frame_write_timeout: Duration::from_secs(5),
             max_pending_requests: NonZeroUsize::new(16).unwrap(),
@@ -270,9 +277,10 @@ impl Runtime {
         let runtime = self.clone();
         let http = options.http.granted();
         let fuel = options.max_fuel.is_some();
+        let cache = options.cache.clone();
         tokio::task::spawn_blocking(move || {
             runtime
-                .prepare_variant(http, fuel, &CacheLocation::default(), None)
+                .prepare_variant(http, fuel, &cache, None)
                 .map(|_| ())
         })
         .await
@@ -353,6 +361,7 @@ impl Runtime {
                 .into(),
                 usage: guest_usage,
                 preload: options.preload,
+                cache: options.cache,
                 ..GuestOptions::new(directory)
             };
             let prepared = runtime.prepare(guest)?;

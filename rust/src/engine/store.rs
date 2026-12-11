@@ -19,6 +19,7 @@ pub enum CacheLocation {
     /// Use the per-user Kettlecorn cache.
     #[default]
     PerUser,
+    /// Disable persistent caching.
     Disabled,
     /// Use a private directory owned by the current user.
     ///

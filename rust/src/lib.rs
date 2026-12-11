@@ -36,7 +36,8 @@ pub use application::{
 #[doc(hidden)]
 pub use cli::main as launch_cli;
 pub use engine::{
-    Filesystem, NetworkAccess, NetworkRule, NetworkRules, Preload, Runtime, WritableDirs,
+    CacheLocation, Filesystem, NetworkAccess, NetworkRule, NetworkRules, Preload, Runtime,
+    WritableDirs,
 };
 pub use error::Error;
 pub use num_bigint::BigInt;

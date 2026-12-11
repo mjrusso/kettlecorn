@@ -137,6 +137,7 @@ pub struct CompileOptions {
     pub cache: ApplicationCache,
 }
 
+/// Alias for [`crate::CacheLocation`] used by application and package builds.
 pub use crate::engine::CacheLocation as ApplicationCache;
 
 impl ApplicationCache {
