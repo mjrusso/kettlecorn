@@ -76,9 +76,11 @@ properties when changing the decoders. They must handle malformed input
 without raising or creating atoms.
 
 `just bench` runs the benchmarks (`host/bench/startup.exs`: VM start, cold
-and warm; `host/bench/workloads.exs`: round trips and programs, guest
-against native). They aren't checks; run them when a change may affect
-performance (the emulator flags, the protocol, `Kettlecorn.VM`). Keep benchmark
+and warm, and checkpoint restores; `host/bench/checkpoints.exs`: checkpoint
+save, pause and resume, and CLI save and restore; `host/bench/workloads.exs`:
+round trips and programs, guest against native). They aren't checks; run
+them when a change may affect performance (the emulator flags, the protocol,
+`Kettlecorn.VM`). Keep benchmark
 results outside the source tree. The [performance guide](host/guides/performance.md)
 describes the suites and how to run them locally.
 

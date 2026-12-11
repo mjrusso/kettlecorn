@@ -6,19 +6,28 @@ from the same tenant. Give mutually untrusted tenants separate VMs. See
 [component cache](sandbox.md#component-cache) for cache configuration and
 trust requirements.
 
+[Checkpoint restores](checkpoints.md#restoring) stage a private root.
+Importing an archive reads the whole file to verify its digest and holds
+the saved guest memory, up to 128 MiB, in memory while the launcher
+compiles a checkpoint image from it. Compiled images are cached (see
+[component cache](sandbox.md#component-cache)). Measure the first restore,
+which compiles the image, separately from restores that reuse it. On Linux,
+restores from the same cached image can share unchanged pages.
+
 ## Local benchmarks
 
 From the repository root, inside `nix develop`:
 
 ```sh
 just bench-startup
+just bench-checkpoints
 just bench-workloads
 just bench-memory
 just bench-rust
 ```
 
-`just bench` runs all four suites. `BENCH_TIME` sets seconds per scenario for
-the startup and workload benchmarks.
+`just bench` runs all five suites. `BENCH_TIME` sets seconds per scenario for
+the startup, checkpoint, and workload benchmarks.
 
 ```sh
 BENCH_TIME=30 just bench
@@ -34,6 +43,28 @@ compilation caching disabled, and with `preload: true`. It also measures
 `Kettlecorn.run/2`, concurrent VM starts, and the script CLI. Native
 `elixir -e` serves as the baseline.
 Startup includes root copying and guest boot.
+
+The checkpoint comparison times `Kettlecorn.start/1` until the VM is ready.
+It measures a fresh checkpointable boot, a restore with an empty image
+cache, and a restore with an image compiled by an earlier restore. Both
+restore scenarios use the same archive. Each cache-miss sample gets a fresh
+cache directory and compiles the checkpoint image directly from the
+runtime's component source. Archive creation, checking restored state, and
+stopping the VM run outside the timer.
+
+### Checkpoint capture
+
+`host/bench/checkpoints.exs` times `Kettlecorn.save_checkpoint/3` and
+`Kettlecorn.pause_and_save_checkpoint/3` on a running VM. Both timings include
+writing the archive. It measures `Kettlecorn.resume_checkpoint/1` separately,
+starting with the source already paused.
+
+The CLI scenarios time `kettlecorn-run` through process exit. Save starts
+the application and writes the archive. Restore reuses a compiled image
+and includes the shell that pipes a line to the CLI. The guest checks the
+saved state and exits. The suite prints archive sizes and reports the median,
+p95, and sample count. Increase `BENCH_TIME` to collect more samples for
+slow scenarios. With few samples, p95 is close to the slowest observation.
 
 ### Workloads
 

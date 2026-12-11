@@ -203,11 +203,14 @@ format:
     nixpkgs-fmt flake.nix nix/*.nix
     cd host && mix format && mix format {{extra_elixir}}
 
-# Benchmark startup and workloads (BENCH_TIME sets seconds per scenario).
-bench: bench-startup bench-workloads bench-memory bench-rust
+# Run all benchmark suites (BENCH_TIME sets seconds per scenario).
+bench: bench-startup bench-checkpoints bench-workloads bench-memory bench-rust
 
 bench-startup:
     {{runtime}} && cd host && MIX_ENV=bench mix run bench/startup.exs
+
+bench-checkpoints:
+    {{runtime}} && cd host && MIX_ENV=bench mix run bench/checkpoints.exs
 
 bench-workloads:
     {{runtime}} && cd host && MIX_ENV=bench mix run bench/workloads.exs
