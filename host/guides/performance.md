@@ -86,6 +86,7 @@ that map them. This benchmark requires Linux with `/proc/<pid>/smaps_rollup`.
 ```sh
 just bench-rust
 BENCH_SAMPLES=100 just bench-rust
+BENCH_CHECKPOINT_SAMPLES=3 just bench-rust checkpoints
 ```
 
 The Rust suite runs an optimized build. It compares startup with an empty
@@ -99,6 +100,15 @@ send the same GenServer request. The suite reports minimum, median, and
 count per operation per round and defaults to 2,000.
 The callback benchmark reports the mean time per call over 10,000 calls in
 one `Vm::eval`. The timing includes the guest loop and evaluation overhead.
+
+The checkpoint benchmark reports `Vm::capture_checkpoint`,
+`CapturedCheckpoint::prepare`, and `PreparedCheckpoint::start` timings
+alongside the total for those three operations. Each pipeline sample begins
+with an empty checkpoint image cache. The suite also times archive export,
+archive import with a cached image, and repeated starts from the same
+prepared checkpoint. It prints the archive size. `BENCH_CHECKPOINT_SAMPLES`
+sets the count per operation and defaults to 10. The Rust suite uses a
+nearest-rank p95, which equals the slowest sample for counts below 20.
 
 After `Runtime::warm_up`, the usage benchmark starts `BENCH_VMS` metered VMs.
 It reports boot fuel and linear memory for the first VM and, on Linux, the

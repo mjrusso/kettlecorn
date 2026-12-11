@@ -220,8 +220,9 @@ bench-memory:
     {{runtime}} && cd host && MIX_ENV=bench mix run bench/memory.exs
 
 # Benchmark the Rust embedding API in an optimized build.
-bench-rust:
-    {{runtime}} && cargo bench --locked --no-default-features --manifest-path rust/Cargo.toml --bench embedding
+[positional-arguments]
+bench-rust *args:
+    {{runtime}} && cargo bench --locked --no-default-features --manifest-path rust/Cargo.toml --bench embedding -- "$@"
 
 # The host library's documentation (ExDoc), into host/doc.
 docs:

@@ -1,7 +1,9 @@
 use anyhow::{Context, Result, bail, ensure};
-use kettlecorn::{EvalOptions, Runtime, Value, Vm, VmOptions};
+use kettlecorn::{CacheLocation, EvalOptions, Runtime, Value, Vm, VmOptions};
+use std::fs::Permissions;
 use std::num::NonZeroUsize;
-use std::path::Path;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -27,6 +29,13 @@ end
 const EVAL: &str = "GenServer.call(DispatchBench, {:add, 41})";
 const VMS: usize = 8;
 const IDLE_SECONDS: usize = 30;
+const CHECKPOINT_TIMEOUT: Duration = Duration::from_secs(30);
+const CHECKPOINT_SETUP: &str = r#"
+:persistent_term.put(:checkpoint_bench, 42)
+File.write!("/tmp/checkpoint-bench", "saved")
+"#;
+const CHECKPOINT_VERIFY: &str =
+    r#"{:persistent_term.get(:checkpoint_bench), File.read!("/tmp/checkpoint-bench")}"#;
 const WAIT: &str = r#"
 spawn(fn -> Kettlecorn.Host.call("wait", %{}, timeout: :infinity) end)
 :ok
@@ -42,12 +51,22 @@ async fn main() -> Result<()> {
         Some("warm-up") => startup(&Runtime::load(path)?, true).await,
         Some("dispatch") => dispatch(&Runtime::load(path)?).await,
         Some("usage") => usage(&Runtime::load(path)?).await,
+        Some("checkpoints") => checkpoints(&Runtime::load(path)?).await,
         Some(mode) => bail!("unknown embedding benchmark mode: {mode}"),
     }
 }
 
 fn samples() -> Result<usize> {
     positive("BENCH_SAMPLES", 2000)
+}
+
+fn checkpoint_samples() -> Result<u32> {
+    let count = positive("BENCH_CHECKPOINT_SAMPLES", 10)?;
+    ensure!(
+        count <= (1 << 22) / 3,
+        "BENCH_CHECKPOINT_SAMPLES exceeds the available restore generations"
+    );
+    Ok(count as u32)
 }
 
 fn positive(name: &str, default: usize) -> Result<usize> {
@@ -65,6 +84,7 @@ fn run_suite() -> Result<()> {
     samples()?;
     positive("BENCH_VMS", VMS)?;
     positive("BENCH_IDLE_SECONDS", IDLE_SECONDS)?;
+    checkpoint_samples()?;
     let executable = std::env::current_exe()?;
     let caches = tempfile::tempdir().context("create temporary compilation caches")?;
     for round in 1..=ROUNDS {
@@ -86,7 +106,9 @@ fn run_suite() -> Result<()> {
     println!("Dispatch on one running VM");
     run_child(&executable, "dispatch", &cache)?;
     println!("Fuel and memory");
-    run_child(&executable, "usage", &cache)
+    run_child(&executable, "usage", &cache)?;
+    println!("Checkpoints");
+    run_child(&executable, "checkpoints", &cache)
 }
 
 fn run_child(executable: &Path, scenario: &str, cache: &Path) -> Result<()> {
@@ -211,11 +233,120 @@ fn summarize(label: &str, samples: &mut [Duration]) {
     let micros = |time: Duration| time.as_secs_f64() * 1_000_000.0;
     let median = (micros(samples[(count - 1) / 2]) + micros(samples[count / 2])) / 2.0;
     println!(
-        "  {label:<9} min {:>7.1} µs   median {:>7.1} µs   p95 {:>7.1} µs",
+        "  {label}\n    min {:>10.1} µs   median {:>10.1} µs   p95 {:>10.1} µs",
         micros(samples[0]),
         median,
         micros(samples[count - 1 - count / 20]),
     );
+}
+
+async fn checkpoints(runtime: &Runtime) -> Result<()> {
+    let count = checkpoint_samples()?;
+    let mut private_directory = tempfile::Builder::new();
+    private_directory.permissions(Permissions::from_mode(0o700));
+    let directory = private_directory.tempdir()?;
+    let mut capture_times = Vec::new();
+    let mut prepare_times = Vec::new();
+    let mut first_start_times = Vec::new();
+    let mut pipeline_times = Vec::new();
+
+    for generation in 0..count {
+        let cache = private_directory.tempdir_in(directory.path())?;
+        let source = checkpoint_source(runtime, cache.path().to_owned()).await?;
+
+        let begin = Instant::now();
+        let captured = source.capture_checkpoint(CHECKPOINT_TIMEOUT).await?;
+        let captured_at = Instant::now();
+        let prepared = captured.prepare().await?;
+        let prepared_at = Instant::now();
+        let restored = prepared.start(generation).await?;
+        let started_at = Instant::now();
+
+        capture_times.push(captured_at - begin);
+        prepare_times.push(prepared_at - captured_at);
+        first_start_times.push(started_at - prepared_at);
+        pipeline_times.push(started_at - begin);
+
+        verify_checkpoint(&restored).await?;
+        restored.shutdown().await.result?;
+        source.shutdown().await.result?;
+    }
+
+    println!("{count} samples per checkpoint operation");
+    summarize("capture_checkpoint", &mut capture_times);
+    summarize("prepare, image cache miss", &mut prepare_times);
+    summarize("start, first from prepared image", &mut first_start_times);
+    summarize("capture + prepare + start", &mut pipeline_times);
+
+    let cache = directory.path().join("portable-cache");
+    let source = checkpoint_source(runtime, cache.clone()).await?;
+    let captured = source.capture_checkpoint(CHECKPOINT_TIMEOUT).await?;
+    source.shutdown().await.result?;
+
+    let archive = directory.path().join("service.kc");
+    let mut export_times = Vec::new();
+    for _ in 0..count {
+        let begin = Instant::now();
+        captured.export(&archive).await?;
+        export_times.push(begin.elapsed());
+        std::fs::remove_file(&archive)?;
+    }
+    let digest = captured.export(&archive).await?;
+    println!("  checkpoint archive: {} bytes", archive.metadata()?.len());
+
+    let prepared = captured.prepare().await?;
+    let options = checkpoint_options(cache);
+
+    let mut import_times = Vec::new();
+    let mut repeated_start_times = Vec::new();
+    for generation in count..2 * count {
+        let begin = Instant::now();
+        let imported = runtime
+            .import_checkpoint(options.clone(), &archive, digest)
+            .await?;
+        import_times.push(begin.elapsed());
+        let restored = imported.start(generation).await?;
+        verify_checkpoint(&restored).await?;
+        restored.shutdown().await.result?;
+
+        let begin = Instant::now();
+        let restored = prepared.start(generation + count).await?;
+        repeated_start_times.push(begin.elapsed());
+        verify_checkpoint(&restored).await?;
+        restored.shutdown().await.result?;
+    }
+    summarize("export", &mut export_times);
+    summarize("import, cached image", &mut import_times);
+    summarize("start, reuse prepared image", &mut repeated_start_times);
+    Ok(())
+}
+
+fn checkpoint_options(cache: PathBuf) -> VmOptions {
+    let mut options = VmOptions::default();
+    options.max_memory = Some(128 * 1024 * 1024);
+    options.cache = CacheLocation::Directory(cache);
+    options
+}
+
+async fn checkpoint_source(runtime: &Runtime, cache: PathBuf) -> Result<Vm> {
+    let source = runtime
+        .start_checkpointable(checkpoint_options(cache))
+        .await?;
+    source
+        .eval(CHECKPOINT_SETUP, EvalOptions::default())
+        .await?
+        .result?;
+    Ok(source)
+}
+
+async fn verify_checkpoint(vm: &Vm) -> Result<()> {
+    let reply = vm.eval(CHECKPOINT_VERIFY, EvalOptions::default()).await?;
+    let value = reply.result?.value;
+    ensure!(
+        value == Some(Value::Tuple(vec![Value::from(42), Value::binary("saved")])),
+        "unexpected checkpoint state: {value:?}"
+    );
+    Ok(())
 }
 
 async fn usage(runtime: &Runtime) -> Result<()> {
