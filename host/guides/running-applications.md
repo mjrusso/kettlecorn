@@ -104,7 +104,10 @@ inspected result through the host evaluation API, use
 
 ### Limits and network access
 
-The CLI has no memory, fuel, or lifetime limit unless you supply one:
+The CLI defaults to unlimited memory for ordinary runs and 128 MiB for
+checkpoint saves and restores. Fuel and lifetime limits are opt-in.
+
+To set all three limits for a script, run the following command.
 
 ```sh
 kettlecorn-run --max-memory 536870912 --fuel 50000000000 --timeout 30s script.exs

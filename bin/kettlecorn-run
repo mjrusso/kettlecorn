@@ -31,7 +31,8 @@
 #   --read-only         make the guest root read-only
 #   --writable-dir PATH allow writes to an empty or missing guest directory
 #                       (repeatable, requires --read-only)
-#   --max-memory BYTES  maximum WebAssembly linear memory (default: unlimited)
+#   --max-memory BYTES  maximum WebAssembly linear memory (default: 128 MiB
+#                       when saving or restoring a checkpoint, else unlimited)
 #   --timeout DURATION  lifetime, including compilation, boot and output draining (e.g. 2s, 500ms)
 #   --fuel N            Wasmtime execution budget, including guest boot
 #                       VM lifetime and fuel are unlimited unless specified
