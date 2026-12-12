@@ -347,17 +347,18 @@ prepares the checkpoint for local restores. Start each restored VM with an
 [unused restore generation](https://github.com/mjrusso/kettlecorn/blob/main/host/guides/checkpoints.md#restore-generations),
 including restored VMs started from checkpoints of other restored VMs.
 
-A capture fails if linear memory exceeds 128 MiB. The examples set
-`max_memory` to 128 MiB so the VM cannot grow past the size a capture
-accepts. `first_generation`, `second_generation`, and `generation` stand for
+A capture fails if linear memory exceeds 128 MiB. The examples start from
+`VmOptions::checkpointable()`, which sets `max_memory` to 128 MiB so the VM
+cannot grow past the size a capture accepts. Elixir and the CLI use the same
+default for checkpoints. `first_generation`, `second_generation`, and `generation` stand for
 unused `u32` values from 0 through 4,194,303 that your application reserves.
 
 ```rust
 use kettlecorn::VmOptions;
 
-let mut options = VmOptions::default();
-options.max_memory = Some(128 * 1024 * 1024);
-let source = runtime.start_checkpointable(options).await?;
+let source = runtime
+    .start_checkpointable(VmOptions::checkpointable())
+    .await?;
 let checkpoint = source.checkpoint(std::time::Duration::from_secs(20)).await?;
 let (first, second) = tokio::try_join!(
     checkpoint.start(first_generation),
@@ -442,17 +443,15 @@ reproduce. `VmOptions` has no equivalent of Elixir's `:schedulers`, `:apps`,
 captured with any of them changed from their defaults; restore it with the Elixir
 API using the same options.
 
-Set `destination_options` to match the source's preload mode, grants,
+Start from `VmOptions::checkpointable()` and match the source's preload mode, grants,
 filesystem access, and guest memory, fuel, and lifetime limits. Leave
 `app_dir` unset because the archive supplies the application. The destination
 can choose its boot timeout, pending-request limit, cache path, output
 routing, and host callbacks.
 
 ```rust
-let mut destination_options = VmOptions::default();
-destination_options.max_memory = Some(128 * 1024 * 1024);
 let prepared = runtime
-    .import_checkpoint(destination_options, "service.kc", digest)
+    .import_checkpoint(VmOptions::checkpointable(), "service.kc", digest)
     .await?;
 let vm = prepared.start(generation).await?;
 ```

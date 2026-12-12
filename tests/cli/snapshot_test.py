@@ -245,7 +245,7 @@ def main(executable, runtime):
         denied = subprocess.run(
             [executable, "--http", *restore], capture_output=True, timeout=15,
         )
-        assert denied.returncode != 0 and b"checkpoint runtime identity differs" in denied.stderr
+        assert denied.returncode != 0 and b"checkpoint runtime or launch settings differ from capture" in denied.stderr
 
         denied_timeout = subprocess.run(
             [executable, "--checkpoint-timeout", "90s", *restore], capture_output=True, timeout=15,

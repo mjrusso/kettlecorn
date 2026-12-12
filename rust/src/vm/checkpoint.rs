@@ -150,7 +150,9 @@ impl CapturedCheckpoint {
 
 impl Runtime {
     /// Like [`Runtime::start`], but the VM supports [`Vm::checkpoint`],
-    /// [`Vm::capture_checkpoint`], and [`Vm::pause_checkpoint`].
+    /// [`Vm::capture_checkpoint`], and [`Vm::pause_checkpoint`]. Start from
+    /// [`VmOptions::checkpointable`] so the VM cannot grow past the 128 MiB
+    /// a capture accepts.
     ///
     /// `boot_timeout` covers preparation and boot. Returns
     /// [`Error::InvalidRuntime`] if the runtime lacks checkpoint support and
@@ -212,8 +214,10 @@ impl Runtime {
     /// Supply the expected SHA-256 digest from trusted configuration. Match the
     /// source runtime build, platform, guest arguments and environment,
     /// filesystem access, network grants, preload mode, and guest memory, fuel,
-    /// and lifetime limits. Leave `options.app_dir` unset because the archive
-    /// supplies the application. The destination can choose its boot timeout,
+    /// and lifetime limits. [`VmOptions::checkpointable`] selects 128 MiB,
+    /// matching the Elixir and CLI checkpoint defaults.
+    /// Leave `options.app_dir` unset because the archive supplies the
+    /// application. The destination can choose its boot timeout,
     /// pending-request limit, host callbacks, and output configuration.
     /// `VmOptions` cannot set guest schedulers, applications, code paths,
     /// environment, or emulator flags, so archives captured with Elixir's
@@ -268,7 +272,7 @@ impl Vm {
     /// linear memory exceeds 128 MiB, the guest holds open files, sockets, or
     /// HTTP requests, or the VM exceeds the other
     /// [capture limits](https://github.com/mjrusso/kettlecorn/blob/main/host/guides/checkpoints.md#capture-limits).
-    /// Set [`VmOptions::max_memory`] to 128 MiB to enforce the memory limit
+    /// Start with [`VmOptions::checkpointable`] to enforce the memory limit
     /// while the VM runs.
     ///
     /// The timeout covers waiting for other checkpoints, draining requests,

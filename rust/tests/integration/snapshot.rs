@@ -87,7 +87,7 @@ async fn capture_waits_for_the_guest_after_a_proxy_timeout() {
 #[tokio::test]
 async fn an_interrupted_host_call_refuses_capture_after_an_earlier_refusal() {
     let runtime = crate::support::require_runtime!();
-    let mut options = VmOptions::default();
+    let mut options = VmOptions::checkpointable();
     options.host_call_timeout = Duration::from_secs(60);
     let (release, released) = tokio::sync::watch::channel(false);
     let pending_started = Arc::new(tokio::sync::Notify::new());
@@ -160,10 +160,8 @@ async fn checkpoint_archives_round_trip_between_rust_and_the_cli() {
     );
     app.application.start_module = Some("Elixir.CheckpointInterop".into());
     let bundle = compile(&runtime, app).await;
-    let max_memory = 128 * 1024 * 1024;
     let lifetime = Duration::from_secs(240);
-    let mut options = VmOptions::default();
-    options.max_memory = Some(max_memory);
+    let mut options = VmOptions::checkpointable();
     options.max_lifetime = Some(lifetime);
     options.boot_timeout = lifetime;
 
@@ -173,7 +171,7 @@ async fn checkpoint_archives_round_trip_between_rust_and_the_cli() {
             .arg(runtime_path.join("bin/kettlecorn-run"))
             .arg("--runtime")
             .arg(&runtime_path)
-            .args(["--max-memory", &max_memory.to_string(), "--timeout", "240s"]);
+            .args(["--timeout", "240s"]);
         command
     };
 
@@ -198,18 +196,33 @@ async fn checkpoint_archives_round_trip_between_rust_and_the_cli() {
         .unwrap();
     source.shutdown().await.result.unwrap();
 
+    let restore = || {
+        let mut command = cli();
+        command
+            .arg("--restore-checkpoint")
+            .arg(&rust_archive)
+            .args([
+                "--checkpoint-digest",
+                &format!("{:x}", sha2::digest::Output::<sha2::Sha256>::from(digest)),
+                "--checkpoint-generation",
+                "0",
+            ]);
+        command
+    };
+    let mismatched = restore()
+        .args(["--max-memory", &(256 * 1024 * 1024).to_string()])
+        .output()
+        .unwrap();
+    assert!(!mismatched.status.success());
+    assert!(
+        String::from_utf8_lossy(&mismatched.stderr)
+            .contains("checkpoint runtime or launch settings differ from capture")
+    );
+
     let input = work.path().join("input");
     std::fs::write(&input, "read\n").unwrap();
-    let restored = cli()
+    let restored = restore()
         .stdin(std::fs::File::open(input).unwrap())
-        .arg("--restore-checkpoint")
-        .arg(rust_archive)
-        .args([
-            "--checkpoint-digest",
-            &format!("{:x}", sha2::digest::Output::<sha2::Sha256>::from(digest)),
-            "--checkpoint-generation",
-            "0",
-        ])
         .output()
         .unwrap();
     assert!(
@@ -291,7 +304,7 @@ async fn authenticates_boot_images_and_reuses_them_with_fresh_private_roots() {
     changed.network = NetworkAccess::Any;
     assert!(matches!(
         runtime.import_checkpoint(changed, &archive, digest).await,
-        Err(Error::Checkpoint(error)) if error.to_string().contains("identity")
+        Err(Error::Checkpoint(error)) if error.to_string().contains("launch settings differ")
     ));
 
     let calls = Arc::new(Mutex::new(Vec::new()));
@@ -657,7 +670,7 @@ async fn portable_checkpoint_uses_caller_assigned_generations() {
     wider.network = NetworkAccess::Any;
     for (options, digest, expected) in [
         (options.clone(), [0; 32], "payload digest"),
-        (wider, digest, "runtime identity"),
+        (wider, digest, "launch settings differ"),
     ] {
         assert!(matches!(
             runtime.import_checkpoint(options, &archive, digest).await,

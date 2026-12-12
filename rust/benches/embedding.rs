@@ -322,8 +322,7 @@ async fn checkpoints(runtime: &Runtime) -> Result<()> {
 }
 
 fn checkpoint_options(cache: PathBuf) -> VmOptions {
-    let mut options = VmOptions::default();
-    options.max_memory = Some(128 * 1024 * 1024);
+    let mut options = VmOptions::checkpointable();
     options.cache = CacheLocation::Directory(cache);
     options
 }

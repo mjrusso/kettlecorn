@@ -90,7 +90,8 @@ struct Args {
     /// Deliver guest output over bounded records on a private Unix socket
     #[arg(long, requires = "framed")]
     output_socket: Option<PathBuf>,
-    /// Maximum WebAssembly linear memory in bytes; unlimited if omitted
+    /// Maximum WebAssembly linear memory in bytes; if omitted, 128 MiB (the checkpoint image
+    /// limit) when saving or restoring a checkpoint and unlimited otherwise
     #[arg(long)]
     max_memory: Option<usize>,
     /// Execution budget in Wasmtime fuel units, including guest boot; unlimited if omitted
@@ -177,6 +178,10 @@ enum ExecutionMode {
 impl ExecutionMode {
     fn framed(&self) -> bool {
         matches!(self, Self::Save { .. } | Self::Restore(_))
+    }
+
+    fn checkpoints(&self) -> bool {
+        !matches!(self, Self::Run)
     }
 
     fn restores(&self) -> bool {
@@ -355,7 +360,9 @@ async fn execute(args: Args, mode: ExecutionMode, usage: Arc<Usage>) -> Result<E
             args: args.args,
         }
     };
-    options.max_memory = args.max_memory;
+    options.max_memory = args.max_memory.or(mode
+        .checkpoints()
+        .then_some(crate::engine::snapshot::MAX_IMAGE_BYTES));
     options.max_fuel = args.fuel;
     options.max_lifetime = args
         .timeout

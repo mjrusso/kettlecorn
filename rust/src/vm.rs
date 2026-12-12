@@ -32,13 +32,15 @@ const STREAM_BYTES: usize = 64 * 1024;
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Guest configuration, limits, and host callbacks for [`Runtime::start`].
-/// Create with [`VmOptions::default`] and set the public fields before starting a VM.
+/// Create with [`VmOptions::default`], or [`VmOptions::checkpointable`] for checkpoints, and
+/// set the public fields before starting a VM.
 #[derive(Clone)]
 pub struct VmOptions {
     /// Maximum wait for preparation, private-root copying, and guest boot. Defaults to 60 seconds.
     /// Expiry does not interrupt blocking preparation already in progress.
     pub boot_timeout: Duration,
-    /// WebAssembly linear memory limit in bytes. Defaults to 512 MiB; `None` removes the limit.
+    /// WebAssembly linear memory limit in bytes. Defaults to 512 MiB, or 128 MiB with
+    /// [`VmOptions::checkpointable`]; `None` removes the limit.
     /// This does not cap the Rust application's total memory use.
     pub max_memory: Option<usize>,
     /// Execution fuel shared by guest startup and all requests. Defaults to no limit.
@@ -138,6 +140,16 @@ impl Default for VmOptions {
 }
 
 impl VmOptions {
+    /// Default options for checkpointable starts and checkpoint imports. They
+    /// limit linear memory to 128 MiB, the largest image a capture accepts,
+    /// which also matches the default of Elixir and the CLI for checkpoints.
+    pub fn checkpointable() -> Self {
+        Self {
+            max_memory: Some(crate::engine::snapshot::MAX_IMAGE_BYTES),
+            ..Self::default()
+        }
+    }
+
     fn validate(&self) -> Result<(), Error> {
         if self.frame_write_timeout.is_zero() {
             return Err(Error::InvalidOptions(anyhow!(

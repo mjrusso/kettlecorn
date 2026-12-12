@@ -18,7 +18,9 @@
 * Start a VM with `Runtime::start_checkpointable` and capture it with
   `Vm::checkpoint` or `Vm::pause_checkpoint`. Restore with
   `PreparedCheckpoint::start`. Use `CapturedCheckpoint::export` and
-  `Runtime::import_checkpoint` to move archives between hosts. See
+  `Runtime::import_checkpoint` to move archives between hosts.
+  `VmOptions::checkpointable()` sets the 128 MiB memory limit that Elixir and
+  the CLI use for checkpoints by default. See
   [live checkpoints](https://github.com/mjrusso/kettlecorn/blob/main/rust/README.md#live-checkpoints)
   for restore requirements and checkpoint errors.
 * `VmOptions` implements `Clone`. Its `cache` field selects the persistent

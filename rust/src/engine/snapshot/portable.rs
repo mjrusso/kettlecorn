@@ -101,7 +101,7 @@ fn import(
         .context("checkpoint has no request ID")?;
     ensure!(
         read_array::<32>(&mut body)? == identity,
-        "checkpoint runtime identity differs"
+        "checkpoint runtime or launch settings differ from capture"
     );
     let monotonic_ns = u64::from_le_bytes(read_array(&mut body)?);
     ensure!(

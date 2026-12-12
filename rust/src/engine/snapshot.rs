@@ -14,7 +14,7 @@ use wasmtime_wizer::{ComponentInstanceState, Wizer};
 
 const PAGE_BYTES: usize = 65_536;
 // Must equal MAX_SNAPSHOT_PAGES × 64 KiB in c/src/parking.c.
-const MAX_IMAGE_BYTES: usize = 128 * 1024 * 1024;
+pub(crate) const MAX_IMAGE_BYTES: usize = 128 * 1024 * 1024;
 // Must equal KETTLECORN_RESTORE_GENERATIONS in c/include/kettlecorn_platform.h.
 pub(crate) const GENERATIONS: u32 = 1 << 22;
 
