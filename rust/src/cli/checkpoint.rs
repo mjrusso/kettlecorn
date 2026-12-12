@@ -100,13 +100,30 @@ async fn save_with_diagnostics(
     saved.unwrap_or(Ok(ExecutionOutcome::Timeout))
 }
 
+fn restore_timed_out() -> ExecutionOutcome {
+    ExecutionOutcome::Failed {
+        error: anyhow::anyhow!("restore command timed out (--restore-timeout)"),
+    }
+}
+
 pub(super) async fn restore_local(
     runtime: Runtime,
     options: GuestOptions,
     import: CheckpointImport,
+    timeout: Option<Duration>,
     cancel: Cancellation,
 ) -> Result<ExecutionOutcome> {
-    let deadline = crate::engine::lifetime_deadline(options.max_lifetime)?.map(Into::into);
+    // The archive sets the restored guest's lifetime; reject an unusable
+    // --timeout as a run would.
+    crate::engine::lifetime_deadline(options.max_lifetime)?;
+    let deadline = timeout
+        .map(|timeout| {
+            std::time::Instant::now()
+                .checked_add(timeout)
+                .context("restore timeout is too large")
+        })
+        .transpose()?
+        .map(Into::into);
     let (mut streams, peer) = Streams::memory(NonZeroUsize::new(64 * 1024).unwrap());
     streams.stderr = Box::new(FdStream::new(2)?);
     let (reader, writer) = tokio::io::split(peer);
@@ -117,7 +134,7 @@ pub(super) async fn restore_local(
     tokio::select! {
         biased;
         _ = cancel.cancelled() => Ok(ExecutionOutcome::Cancelled),
-        _ = crate::engine::expiration(deadline) => Ok(ExecutionOutcome::Timeout),
+        _ = crate::engine::expiration(deadline) => Ok(restore_timed_out()),
         stopped = async {
             let generation = import.generation;
             let (image, root) = crate::engine::snapshot::blocking("join checkpoint import", move || prepare_import(runtime, options, import)).await?;
@@ -129,7 +146,7 @@ pub(super) async fn restore_local(
                 tokio::select! {
                     biased;
                     _ = cancel.cancelled() => return Ok(ExecutionOutcome::Cancelled),
-                    _ = crate::engine::expiration(deadline) => return Ok(ExecutionOutcome::Timeout),
+                    _ = crate::engine::expiration(deadline) => return Ok(restore_timed_out()),
                     result = &mut output => result?,
                 }
             }

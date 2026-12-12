@@ -72,6 +72,11 @@ struct Args {
     /// Restore a VM from a checkpoint archive
     #[arg(long, requires_all = ["checkpoint_digest", "checkpoint_generation"], conflicts_with_all = ["prepare_root", "iex", "args"])]
     restore_checkpoint: Option<PathBuf>,
+    /// Time for the restore command, including archive import, image preparation, guest
+    /// execution, and output draining; unlimited if omitted. The restored guest also stops when
+    /// the lifetime that remained at capture runs out
+    #[arg(long, requires = "restore_checkpoint", conflicts_with = "live_control", value_parser = humantime::parse_duration)]
+    restore_timeout: Option<Duration>,
     /// Trusted SHA-256 of the checkpoint archive, as 64 hexadecimal digits
     #[arg(long, requires = "restore_checkpoint", value_parser = parse_digest)]
     checkpoint_digest: Option<[u8; 32]>,
@@ -97,12 +102,14 @@ struct Args {
     /// Execution budget in Wasmtime fuel units, including guest boot; unlimited if omitted
     #[arg(long)]
     fuel: Option<u64>,
-    /// Lifetime in milliseconds, including component preparation, guest boot, and output draining;
-    /// unlimited if omitted
+    /// VM lifetime in milliseconds. Use this as an alternative to --timeout.
+    /// On restore, pass the value used at capture
     #[arg(long)]
     lifetime_ms: Option<u64>,
-    /// Lifetime as a duration such as 2s or 500ms, including component preparation, guest boot,
-    /// and output draining
+    /// VM lifetime, such as 2s or 500ms, unlimited if omitted. For ordinary runs, the
+    /// limit includes component preparation, boot, and output draining. On restore,
+    /// pass the value used at capture. The restored guest runs on the remaining
+    /// lifetime. Use --restore-timeout to limit import, image preparation, and the restored run
     #[arg(long, conflicts_with = "lifetime_ms", value_parser = humantime::parse_duration)]
     timeout: Option<Duration>,
     /// Allow TCP/UDP sockets and DNS to any reachable destination, including loopback, internal,
@@ -172,12 +179,15 @@ enum ExecutionMode {
         path: PathBuf,
         timeout: Duration,
     },
-    Restore(CheckpointImport),
+    Restore {
+        import: CheckpointImport,
+        timeout: Option<Duration>,
+    },
 }
 
 impl ExecutionMode {
     fn framed(&self) -> bool {
-        matches!(self, Self::Save { .. } | Self::Restore(_))
+        matches!(self, Self::Save { .. } | Self::Restore { .. })
     }
 
     fn checkpoints(&self) -> bool {
@@ -187,7 +197,7 @@ impl ExecutionMode {
     fn restores(&self) -> bool {
         matches!(
             self,
-            Self::Restore(_)
+            Self::Restore { .. }
                 | Self::Live {
                     import: Some(_),
                     ..
@@ -224,7 +234,10 @@ impl Args {
         Ok(if let Some(socket) = self.live_control.take() {
             ExecutionMode::Live { socket, import }
         } else if let Some(import) = import {
-            ExecutionMode::Restore(import)
+            ExecutionMode::Restore {
+                import,
+                timeout: self.restore_timeout,
+            }
         } else if let Some(path) = self.save_checkpoint.take() {
             ExecutionMode::Save {
                 path,
@@ -432,8 +445,15 @@ async fn execute(args: Args, mode: ExecutionMode, usage: Arc<Usage>) -> Result<E
                 return checkpoint::save_local(runtime, options, path, timeout, cancel.clone())
                     .await;
             }
-            ExecutionMode::Restore(import) => {
-                return checkpoint::restore_local(runtime, options, import, cancel.clone()).await;
+            ExecutionMode::Restore { import, timeout } => {
+                return checkpoint::restore_local(
+                    runtime,
+                    options,
+                    import,
+                    timeout,
+                    cancel.clone(),
+                )
+                .await;
             }
             ExecutionMode::Live { socket, import } => {
                 Some((tokio::net::UnixListener::bind(socket)?, import))

@@ -27,6 +27,59 @@ def fill_pipe(writer):
     return size
 
 
+def check_cold_restore(cli, base_args, root, app):
+    lifetime = 15
+    timeout = ["--timeout", f"{lifetime}s"]
+    archive = root / "timed-restore.kc"
+    captured = cli("--app", app, *timeout, "--save-checkpoint", archive)
+    restore = [
+        *base_args, *timeout, "--restore-checkpoint", archive,
+        "--checkpoint-digest", captured.stdout.decode().strip(),
+    ]
+    cache = root / "cold-restore-cache"
+    cache.mkdir(mode=0o700)
+    restore += ["--cache-dir", cache, "--restore-timeout", "120s"]
+    with (cache / "component-v2-publication.lock").open("wb") as publication:
+        os.fchmod(publication.fileno(), 0o600)
+        fcntl.flock(publication, fcntl.LOCK_EX)
+        with subprocess.Popen(
+            [*restore, "--checkpoint-generation", "0"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        ) as process:
+            try:
+                deadline = time.monotonic() + 60
+                while not any(cache.glob("checkpoint-build-*.lock")):
+                    assert process.poll() is None, process.stderr.read()
+                    assert time.monotonic() < deadline, "restore never reached image preparation"
+                    time.sleep(0.05)
+                try:
+                    process.wait(timeout=lifetime + 1)
+                except subprocess.TimeoutExpired:
+                    pass
+                else:
+                    raise AssertionError(("restore exited during preparation", process.stderr.read()))
+                fcntl.flock(publication, fcntl.LOCK_UN)
+                stdout, stderr = process.communicate(input=b"cold restore\n", timeout=120)
+                assert process.returncode == 0, stderr
+                assert stdout == b"resumed: cold restore\n", stdout
+            finally:
+                if process.poll() is None:
+                    process.kill()
+
+    with subprocess.Popen(
+        [*restore, "--checkpoint-generation", "1"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    ) as process:
+        try:
+            process.wait(timeout=lifetime + 30)
+            stdout, stderr = process.communicate()
+            assert process.returncode == 1 and stdout == b"", (process.returncode, stdout, stderr)
+            assert b"guest execution timed out" in stderr, stderr
+        finally:
+            if process.poll() is None:
+                process.kill()
+
+
 def main(executable, runtime):
     def cli(*args, **options):
         result = subprocess.run(
@@ -266,6 +319,7 @@ def main(executable, runtime):
         guest_root = root / "guest-root"
         base_args = [launcher, "--runtime", runtime, "--root", guest_root]
         subprocess.run([*base_args, "--prepare-root"], timeout=15, check=True)
+        check_cold_restore(cli, base_args, root, app)
         cache = root / "cold-cache"
         cache.mkdir(mode=0o700)
         cold_archive = root / "cold.kc"
