@@ -304,11 +304,15 @@ Each store checks its own cancellation and deadline in the epoch callback,
 so executions can share an engine without sharing cancellation. Prepared runtimes
 and their clocks remain alive across executions.
 The CLI submits one preparation job for its process, with cancellation and the
-lifetime deadline covering preparation, execution, and output draining. Normal
-guest exits drain queued output within the remaining lifetime budget. If draining
-reaches the deadline, the launcher reports a timeout. Timeout, cancellation, fuel
-exhaustion, and failure discard queued output so a stalled reader cannot delay
-reporting VM termination or cleanup.
+lifetime deadline covering preparation, execution, and output draining in
+ordinary runs. Normal guest exits drain queued output within the remaining
+lifetime budget. If draining reaches the deadline, the launcher reports a
+timeout. Timeout, cancellation, fuel exhaustion, and failure discard queued
+output so a stalled reader cannot delay reporting VM termination or cleanup.
+
+On restore, `--restore-timeout` bounds archive import, image preparation,
+execution, and output draining. The guest's lifetime deadline starts after
+image preparation and uses the lifetime remaining at capture.
 
 ### Source compilation
 

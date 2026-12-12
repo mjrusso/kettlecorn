@@ -97,19 +97,26 @@ digest and a newline, guest stdout is discarded, and guest stderr goes to
 stderr. After printing the digest, the command gives pending guest stderr
 up to 100 ms to reach stderr, then drops the rest. Restore resumes with fresh stdin, stdout and stderr.
 Guest host calls receive `{:error, "no host handler"}` after restore. The
-restored application runs until it exits unless `--timeout` bounds it.
+restored application runs until it exits, its remaining lifetime runs out,
+or `--restore-timeout` expires.
 
 `--checkpoint-timeout` defaults to `30s` and covers guest startup, capture,
 archive writing, and digest delivery. Root staging happens before the timer
 starts.
 
-`--timeout` is one of the resource limits that restore must match.
+`--timeout` is one of the resource limits that restore must match. When
+saving, it bounds the VM's lifetime, including component preparation and
+capture. When restoring, pass the same value. The restored guest gets only
+the lifetime that remained at capture.
 
-- When saving, it bounds the VM's lifetime, including component preparation
-  and capture.
-- When restoring, it bounds the whole command, including archive
-  preparation and writing the remaining output. The restored guest gets
-  only the lifetime that remained at capture.
+`--restore-timeout` starts after the launcher loads the runtime. It bounds
+archive import, image preparation, guest execution, and writing the
+remaining output. Image
+preparation takes longer on a host without a cached image. The remaining
+lifetime from the archive starts after image preparation, before Wasmtime
+instantiates the restored guest. Without `--restore-timeout`, archive import,
+image preparation, and output draining after a normal guest exit have no
+command deadline.
 
 A save that times out during writing can leave a partial file with a
 `.tmp` prefix in the archive's directory or a complete archive whose

@@ -5,6 +5,10 @@
 #   kettlecorn-run [options] -e CODE                evaluate code, like `elixir -e`
 #   kettlecorn-run [options] --iex [script.exs]     interactive IEx, like `iex`
 #   kettlecorn-run [options] --app DIR              start a cooked application
+#   kettlecorn-run [options] [--app DIR] --save-checkpoint PATH
+#                                                   save a headless VM at boot
+#   kettlecorn-run [options] --restore-checkpoint PATH --checkpoint-digest HEX
+#                  --checkpoint-generation N        resume a saved VM
 #
 # Options:
 #   --app DIR           a cooked application (mix kettlecorn.cook): its
@@ -28,12 +32,22 @@
 #   --checkpoint-generation N
 #                       restore generation not used before in the archive's
 #                       lineage (0 to 4194303)
+#   --restore-timeout DURATION
+#                       time for the restore command, including archive import,
+#                       image preparation, execution, and output draining
+#                       (default: unlimited). The restored guest also stops
+#                       when the lifetime that remained at capture runs out
 #   --read-only         make the guest root read-only
 #   --writable-dir PATH allow writes to an empty or missing guest directory
 #                       (repeatable, requires --read-only)
 #   --max-memory BYTES  maximum WebAssembly linear memory (default: 128 MiB
 #                       when saving or restoring a checkpoint, else unlimited)
-#   --timeout DURATION  lifetime, including compilation, boot and output draining (e.g. 2s, 500ms)
+#   --timeout DURATION  VM lifetime (e.g. 2s, 500ms). For ordinary runs, the
+#                       limit includes component preparation, boot, and output
+#                       draining. On restore, pass the value used at capture.
+#                       The guest runs on the remaining lifetime. Use
+#                       --restore-timeout to limit import, image
+#                       preparation, and the restored run
 #   --fuel N            Wasmtime execution budget, including guest boot
 #                       VM lifetime and fuel are unlimited unless specified
 #   --network           allow TCP/UDP sockets and DNS to any reachable
@@ -109,7 +123,7 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         --read-only) forwarded_options+=("$1"); shift ;;
-        --writable-dir|--max-memory|--timeout|--fuel|--checkpoint-timeout|--checkpoint-digest|--checkpoint-generation)
+        --writable-dir|--max-memory|--timeout|--fuel|--checkpoint-timeout|--checkpoint-digest|--checkpoint-generation|--restore-timeout)
             [[ $# -ge 2 && -n "$2" && "$2" != --* ]] || {
                 echo "kettlecorn-run: $1 requires a value" >&2
                 exit 64

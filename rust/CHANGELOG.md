@@ -31,7 +31,8 @@
   `Error::CheckpointInProgress`. In checkpointable and restored VMs, a
   delivered call keeps its pending slot until the guest replies.
 * The launcher supports headless boot checkpoints and a control socket
-  for Elixir-managed VMs. See
+  for Elixir-managed VMs. Set `--restore-timeout` to limit archive import,
+  image preparation, guest execution, and output draining. See
   [CLI options](https://github.com/mjrusso/kettlecorn/blob/main/host/guides/checkpoints.md#headless-cli)
   and the [control protocol](https://github.com/mjrusso/kettlecorn/blob/main/PROTOCOL.md#elixir-launcher-control).
 

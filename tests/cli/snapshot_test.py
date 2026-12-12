@@ -233,7 +233,7 @@ def main(executable, runtime):
             "--restore-checkpoint", archive, "--checkpoint-digest", digest,
         ]
         restore = [*restore_args, "--checkpoint-generation", "1"]
-        restored = cli(*restore, input=b"hello\n")
+        restored = cli(*restore, "--restore-timeout", "90s", input=b"hello\n")
         assert restored.stdout == b"resumed: hello\n", restored.stdout
 
         for args in (restore, ["-e", "IO.puts(:ok)"]):
@@ -305,6 +305,21 @@ def main(executable, runtime):
         )
         assert denied_timeout.returncode != 0
         assert b"--checkpoint-timeout requires --save-checkpoint" in denied_timeout.stderr, denied_timeout.stderr
+
+        expired_restore = subprocess.run(
+            [executable, "--restore-timeout", "1ms", *restore_args, "--checkpoint-generation", "4"],
+            capture_output=True, timeout=15,
+        )
+        assert expired_restore.returncode != 0, expired_restore
+        assert b"restore command timed out (--restore-timeout)" in expired_restore.stderr, \
+            expired_restore.stderr
+
+        unrestored_timeout = subprocess.run(
+            [executable, "--restore-timeout", "1s", "-e", "IO.puts(:ok)"],
+            capture_output=True, timeout=15,
+        )
+        assert unrestored_timeout.returncode != 0
+        assert b"--restore-checkpoint" in unrestored_timeout.stderr, unrestored_timeout.stderr
 
         expired = subprocess.run(
             [executable, "--app", app, "--timeout", "90s", "--checkpoint-timeout", "1ms",

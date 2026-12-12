@@ -25,6 +25,8 @@
   checkpoints, so archives saved with default options interchange. See
   [Checkpoints](guides/checkpoints.md) for restore requirements, limits,
   and CLI options.
+* Set `--restore-timeout` to limit the CLI restore command, including
+  archive import, image preparation, guest execution, and output draining.
 * In checkpointable and restored VMs, a delivered call keeps its pending
   slot until the guest replies. During capture and pauses, requests return
   `{:error, :checkpoint_in_progress}`, casts are dropped, and stdin is queued.
