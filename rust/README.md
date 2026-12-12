@@ -261,8 +261,9 @@ separate VMs can execute in parallel on a multithreaded Tokio runtime.
 The quickstart uses a single-threaded runtime. See [the architecture guide](https://github.com/mjrusso/kettlecorn/blob/main/host/guides/architecture.md#threads)
 for scheduling details.
 
-`VmOptions` defaults to a 512 MiB WebAssembly memory limit, with socket and
-HTTP access disabled. Fuel and lifetime limits are opt-in; the quickstart
+`VmOptions::default()` sets a 512 MiB WebAssembly memory limit, and
+`VmOptions::checkpointable()` sets 128 MiB for checkpoints. Both disable
+socket and HTTP access. Fuel and lifetime limits are opt-in; the quickstart
 sets both. Set `network` for sockets and DNS, or `http` for guest HTTP
 requests through WASI: `NetworkAccess::Any` for any destination, or
 `NetworkAccess::Only(rules)` for an [allowlist](https://github.com/mjrusso/kettlecorn/blob/main/host/guides/sandbox.md#network-allowlists). The `http` Cargo feature supplies HTTP support

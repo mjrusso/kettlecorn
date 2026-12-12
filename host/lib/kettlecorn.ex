@@ -230,11 +230,19 @@ defmodule Kettlecorn do
   def resume_checkpoint(%LiveCheckpoint{vm: vm, id: id}),
     do: VM.checkpoint(vm, {:resume, id}, 5_000)
 
+  # The largest image a capture accepts: MAX_IMAGE_BYTES in rust/src/engine/snapshot.rs.
+  @checkpoint_memory 128 * 1024 * 1024
+
   defp start_vm(start, opts) do
     {vm_opts, sandbox_opts} = VM.split_options!(opts)
 
     sandbox_opts =
       if vm_opts[:checkpoint], do: Keyword.put(sandbox_opts, :cacerts, []), else: sandbox_opts
+
+    sandbox_opts =
+      if vm_opts[:checkpoint] || vm_opts[:checkpointable],
+        do: Keyword.put_new(sandbox_opts, :max_memory, @checkpoint_memory),
+        else: sandbox_opts
 
     vm_opts = [{:sandbox, Kettlecorn.Sandbox.new(sandbox_opts)} | vm_opts]
 

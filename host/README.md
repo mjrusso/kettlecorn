@@ -11,8 +11,8 @@ versioned installation cache.
 With the Elixir API, each VM runs OTP 29 and Elixir 1.20 in a separate
 [Wasmtime](https://wasmtime.dev) process with a private filesystem.
 Guests cannot start OS processes or load native code. Network access is off
-by default, and WebAssembly linear memory is capped at 512 MiB. Execution
-and lifetime limits are opt-in.
+by default, and WebAssembly linear memory is capped at 512 MiB (128 MiB for
+checkpointable and restored VMs). Execution and lifetime limits are opt-in.
 
 > #### Experimental software {: .warning}
 >

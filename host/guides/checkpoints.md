@@ -30,7 +30,7 @@ private archive directory with `mkdir -m 700 checkpoints`.
 
 ```elixir
 path = "checkpoints/service.kc"
-options = [runtime: ".kettlecorn-runtime", max_memory: 128 * 1024 * 1024]
+options = [runtime: ".kettlecorn-runtime"]
 
 {:ok, source} = Kettlecorn.start([checkpointable: true] ++ options)
 {:ok, digest, pause} = Kettlecorn.pause_and_save_checkpoint(source, path)
@@ -59,7 +59,7 @@ and the private `checkpoints` directory from [Live checkpoints](#live-checkpoint
 
 ```elixir
 path = "checkpoints/baseline.kc"
-options = [runtime: ".kettlecorn-runtime", preload: true, max_memory: 128 * 1024 * 1024]
+options = [runtime: ".kettlecorn-runtime", preload: true]
 {:ok, digest} = Kettlecorn.save_boot_checkpoint(path, [app: "_kettlecorn"] ++ options)
 
 {:ok, first} = Kettlecorn.start_link([checkpoint: {path, digest, 1}] ++ options)
@@ -81,10 +81,10 @@ lineage.
 
 ```sh
 cli_digest=$(.kettlecorn-runtime/bin/kettlecorn-run --runtime .kettlecorn-runtime \
-  --app _kettlecorn --preload on --max-memory 134217728 \
+  --app _kettlecorn --preload on \
   --save-checkpoint checkpoints/cli-baseline.kc)
 .kettlecorn-runtime/bin/kettlecorn-run --runtime .kettlecorn-runtime \
-  --preload on --max-memory 134217728 \
+  --preload on \
   --restore-checkpoint checkpoints/cli-baseline.kc --checkpoint-digest "$cli_digest" \
   --checkpoint-generation 3
 ```
@@ -126,15 +126,13 @@ to that hex value, then run:
 
 ```sh
 .kettlecorn-runtime/bin/kettlecorn-run --runtime .kettlecorn-runtime \
-  --preload on --max-memory 134217728 \
+  --preload on \
   --restore-checkpoint checkpoints/baseline.kc --checkpoint-digest "$elixir_digest" \
   --checkpoint-generation 4
 ```
 
-Elixir has no unlimited `max_memory`, so to restore a CLI archive in
-Elixir, give the CLI capture a finite `--max-memory` and pass the same value
-as `max_memory`. Set `cli_digest_hex` to the hex digest saved as
-`cli_digest` in the shell example above.
+To restore a CLI archive in Elixir, set `cli_digest_hex` to the hex digest
+saved as `cli_digest` in the shell example above.
 
 ```elixir
 digest = Base.decode16!(cli_digest_hex, case: :mixed)
@@ -143,8 +141,7 @@ digest = Base.decode16!(cli_digest_hex, case: :mixed)
   Kettlecorn.start_link(
     checkpoint: {"checkpoints/cli-baseline.kc", digest, 5},
     runtime: ".kettlecorn-runtime",
-    preload: true,
-    max_memory: 128 * 1024 * 1024
+    preload: true
   )
 ```
 
@@ -282,9 +279,11 @@ only one VM should make them.
 
 If capture hits one of these limits, it fails and the source keeps running.
 
-- Guest memory must fit within 128 MiB. Set `max_memory: 128 * 1024 * 1024`
-  in Elixir or `--max-memory 134217728` in the CLI to enforce the capture limit
-  during execution. Elixir otherwise defaults to 512 MiB and the CLI has no cap.
+- Capture accepts up to 128 MiB of guest linear memory. Elixir (with
+  `:checkpointable` or `:checkpoint`) and the CLI (with `--save-checkpoint`
+  or `--restore-checkpoint`) default to that limit. In Rust, use
+  `VmOptions::checkpointable()` to select it. Other VMs default to 512 MiB in
+  Elixir and Rust and to no limit in the CLI.
 - Close open files, sockets, and HTTP requests before capture. Elixir
   reports them as `{:checkpoint_failed, :open_resources}`.
 - The VM can register at most 64 workers for capture, including schedulers

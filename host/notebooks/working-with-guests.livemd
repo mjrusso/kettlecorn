@@ -226,8 +226,8 @@ Start a fresh VM to see the event again. See
 
 ## Checkpoint a VM
 
-Start a VM with `checkpointable: true` and `max_memory` set to 128 MiB, the
-largest guest memory a checkpoint can capture. Store a value in the guest,
+Start a VM with `checkpointable: true`. Its `max_memory` defaults to 128 MiB,
+the largest guest memory a checkpoint can capture. Store a value in the guest,
 then save the VM and read the value back from a restored VM.
 
 ```elixir
@@ -236,18 +236,17 @@ directory = Path.join(System.tmp_dir!(), "kettlecorn-notebook-#{suffix}")
 File.mkdir!(directory)
 File.chmod!(directory, 0o700)
 
-options = [max_memory: 128 * 1024 * 1024]
 archive = Path.join(directory, "counter.kc")
 
 try do
-  {:ok, source} = Kettlecorn.start_link([checkpointable: true] ++ options)
+  {:ok, source} = Kettlecorn.start_link(checkpointable: true)
 
   try do
     {:ok, %{"value" => :ok}} =
       Kettlecorn.eval(source, ":persistent_term.put(:count, 5)")
 
     {:ok, digest} = Kettlecorn.save_checkpoint(source, archive)
-    {:ok, restored} = Kettlecorn.start_link([checkpoint: {archive, digest, 0}] ++ options)
+    {:ok, restored} = Kettlecorn.start_link(checkpoint: {archive, digest, 0})
 
     try do
       {:ok, %{"value" => 5}} = Kettlecorn.eval(restored, ":persistent_term.get(:count)")

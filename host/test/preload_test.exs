@@ -128,7 +128,7 @@ defmodule Kettlecorn.PreloadTest do
                )
              )
 
-    assert diagnostic =~ "checkpoint runtime identity differs"
+    assert diagnostic =~ "checkpoint runtime or launch settings differ from capture"
   end
 
   test "preload loads the code path at boot and reports later loads" do

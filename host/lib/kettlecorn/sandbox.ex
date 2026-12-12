@@ -14,7 +14,9 @@ defmodule Kettlecorn.Sandbox do
                       default: 512 * 1024 * 1024,
                       doc: """
                       Linear memory cap in bytes. Allocations that exceed it fail and can
-                      terminate the VM.
+                      terminate the VM. `Kettlecorn.start/1` and `Kettlecorn.start_link/1`
+                      default to 128 MiB, the largest image a checkpoint captures, when
+                      `:checkpointable` or `:checkpoint` is set.
                       """
                     ],
                     max_lifetime: [

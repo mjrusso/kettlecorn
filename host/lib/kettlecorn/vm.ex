@@ -43,6 +43,7 @@ defmodule Kettlecorn.VM do
                       default: false,
                       doc: """
                       Allow this VM to capture [live checkpoints](checkpoints.html#live-checkpoints).
+                      `:max_memory` then defaults to 128 MiB.
                       The guest checks messages, host calls, and proxy replies against an 8 MiB
                       frame limit. Console output follows the receiving transport's limits.
                       Saves and pauses hold standard input; see
@@ -60,7 +61,8 @@ defmodule Kettlecorn.VM do
                       Restore a checkpoint with a trusted digest and a generation from 0 through
                       4,194,303 that no other restore in the archive's lineage uses; see
                       [restore generations](checkpoints.html#restore-generations). Restored VMs can
-                      take further checkpoints without `:checkpointable`. A restored VM gets the
+                      take further checkpoints without `:checkpointable`. `:max_memory` defaults
+                      to 128 MiB, as it does for `:checkpointable`. A restored VM gets the
                       `:max_fuel` and `:max_lifetime` that remained at capture. The archive
                       supplies the application and guest CA certificates: passing `:app` fails
                       the start with `{:prepare_failed, _}`, and `:cacerts` is ignored. If the digest does not match, the archive is

@@ -17,10 +17,14 @@ Wasmtime enforces these limits and grants:
 | `network: true` | `network: NetworkAccess::Any` | `--network` | Socket and DNS permissions |
 | `http: true` | `http: NetworkAccess::Any` | `--http` | HTTP linker, runs `beam-http.wasm` |
 
-Both APIs default to a 512 MiB WebAssembly memory limit. Fuel and lifetime
-limits default to `:infinity` in Elixir and `None` in Rust. Rust durations
-use `std::time::Duration`; Elixir lifetime values are milliseconds. The CLI
-sets no resource limits unless you pass the corresponding options.
+Both APIs default to a 512 MiB WebAssembly memory limit for ordinary starts.
+Capture accepts up to 128 MiB of guest linear memory. Elixir defaults to that
+limit with `:checkpointable` or `:checkpoint`. In Rust, use
+`VmOptions::checkpointable()` to select it. Fuel and lifetime limits default to
+`:infinity` in Elixir and `None` in Rust. Rust durations use
+`std::time::Duration`; Elixir lifetime values are milliseconds. The CLI sets
+no resource limits unless you pass the corresponding options, except a
+128 MiB memory limit when saving or restoring a checkpoint.
 
 Set finite `max_fuel` and `max_lifetime` limits for untrusted workloads;
 fuel limits guest execution, not the number of bytes delivered to the host.

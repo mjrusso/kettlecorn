@@ -64,17 +64,14 @@ defmodule Kettlecorn.LiveCheckpointTest do
     assert {:ok, _digest} = Kettlecorn.save_checkpoint(vm, Path.join(tmp, "settled.kc"))
   end
 
-  test "restores a CLI boot checkpoint with the capture memory limit", %{tmp_dir: tmp} do
+  test "restores a CLI boot checkpoint with default options", %{tmp_dir: tmp} do
     runtime = TestRuntime.runtime()
     cli = Path.join([runtime, "bin", "kettlecorn-run"])
     archive = Path.join(tmp, "boot.kc")
-    max_memory = 128 * 1024 * 1024
 
     assert {hex_digest, 0} =
              System.cmd("bash", [
                cli,
-               "--max-memory",
-               Integer.to_string(max_memory),
                "--checkpoint-timeout",
                "90s",
                "--save-checkpoint",
@@ -84,17 +81,12 @@ defmodule Kettlecorn.LiveCheckpointTest do
     digest = hex_digest |> String.trim() |> Base.decode16!(case: :mixed)
 
     assert_raise ArgumentError, ~r/from 0 through 4,194,303/, fn ->
-      Kettlecorn.start(
-        runtime: runtime,
-        checkpoint: {archive, digest, 4_194_304},
-        max_memory: max_memory
-      )
+      Kettlecorn.start(runtime: runtime, checkpoint: {archive, digest, 4_194_304})
     end
 
     vm =
       TestRuntime.start_vm(
         checkpoint: {archive, digest, 4_194_303},
-        max_memory: max_memory,
         boot_timeout: 90_000
       )
 
@@ -105,7 +97,6 @@ defmodule Kettlecorn.LiveCheckpointTest do
     runtime = TestRuntime.runtime()
     cli = Path.join([runtime, "bin", "kettlecorn-run"])
     archive = Path.join(tmp, "headless.kc")
-    max_memory = 128 * 1024 * 1024
 
     source = %{
       "lib/headless.ex" => ~S"""
@@ -139,7 +130,7 @@ defmodule Kettlecorn.LiveCheckpointTest do
     assert {:ok, digest} =
              Kettlecorn.save_boot_checkpoint(
                archive,
-               TestRuntime.opts(app: app, max_memory: max_memory, boot_timeout: 90_000)
+               TestRuntime.opts(app: app, boot_timeout: 90_000)
              )
 
     assert {"restored from Elixir\n", 0} =
@@ -148,8 +139,6 @@ defmodule Kettlecorn.LiveCheckpointTest do
                ~S[printf 'continue\n' | "$@"],
                "restore",
                cli,
-               "--max-memory",
-               Integer.to_string(max_memory),
                "--restore-checkpoint",
                archive,
                "--checkpoint-digest",
