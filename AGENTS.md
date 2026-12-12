@@ -50,24 +50,25 @@ Before finishing a change, run:
   they show changes.
 - `just test`: the native C stdio tests, the host library's tests against
   the runtime, the cooked example apps, and the fork search example.
-- `nix flake check`: every build stage, Rust tests, host tests and notebook cells
-  in the Nix sandbox, and the `kettlecorn-run` check (scripts, `-e`, IEx). `just test` also
-  checks the CLI with cooked apps. Run `nix flake check`
-  after any change to the build, native launcher, guest, `bin/kettlecorn-run`
-  or examples.
+- `nix flake check`: every build stage, Rust tests, host tests and notebook
+  cells in the Nix sandbox, and the `kettlecorn-run` check (scripts, `-e`,
+  IEx). `just test` also checks the CLI with cooked apps. Run
+  `nix flake check` after any change to the build, native launcher, guest,
+  `bin/kettlecorn-run` or examples.
 
 Fix every failure. Keep Credo and duplication findings at zero; fix findings
 rather than weakening `.credo.exs`. `just format` formats Nix and Elixir;
-`cargo fmt --manifest-path rust/Cargo.toml` formats Rust. `just docs` builds
-the host library's documentation (ExDoc), rejects warnings, and checks local
-HTML links. Run it after documentation changes.
+`cargo fmt --manifest-path rust/Cargo.toml` and
+`cargo fmt --manifest-path examples/rust/Cargo.toml --all` format Rust.
+`just docs` builds the host library's documentation (ExDoc), rejects
+warnings, and checks local HTML links. Run it after documentation changes.
 
 `host/.reach.exs` encodes invariants below as call rules: nothing calls
 `binary_to_term`, only `Kettlecorn.VM` opens ports, only `Dir`, `Runtime`, and
 `Mix.Tasks.Kettlecorn.Run` run external commands, only `Cook` turns strings
-into atoms, and the guest and launcher
-decoders listed in `host/.reach.exs` do no I/O. A new caller
-of one of these changes an invariant: update the rule and its comment with it.
+into atoms, and the guest and launcher decoders listed in `host/.reach.exs`
+do no I/O. A new caller of one of these changes an invariant: update the
+rule and its comment with it.
 
 `host/test/property_test.exs` checks ETF and frame decoding and exercises
 reload replies, launcher report parsers, checkpoint control replies, archive
@@ -78,11 +79,13 @@ without raising or creating atoms.
 `just bench` runs the benchmarks (`host/bench/startup.exs`: VM start, cold
 and warm, and checkpoint restores; `host/bench/checkpoints.exs`: checkpoint
 save, pause and resume, and CLI save and restore; `host/bench/workloads.exs`:
-round trips and programs, guest against native). They aren't checks; run
-them when a change may affect performance (the emulator flags, the protocol,
-`Kettlecorn.VM`). Keep benchmark
-results outside the source tree. The [performance guide](host/guides/performance.md)
-describes the suites and how to run them locally.
+round trips and programs, guest against native; `host/bench/memory.exs`:
+memory per idle launcher process, Linux only; `rust/benches/embedding.rs`:
+the Rust embedding API, including checkpoint operations). They aren't
+checks; run them when a change may affect performance (the emulator flags,
+the protocol, `Kettlecorn.VM`). Keep benchmark results outside the source
+tree. The [performance guide](host/guides/performance.md) describes the
+suites and how to run them locally.
 
 CI (`.github/workflows/kettlecorn.yml`) runs `nix flake check` and `just test-apps`
 on Linux and macOS on every push and pull request. Both platforms run
@@ -110,9 +113,10 @@ and `just test-network` (the dependency resolver against repo.hex.pm).
   and refuses a copy source inside one. The host and CLI select
   certificates. Only native code reads the guest certificate destination
   from launch config.
-- Each VM runs on a private copy of the runtime's root. Make the host's
-  staging copy writable explicitly because the Nix store is read-only for
-  non-root users. A VM can mount that copy read-only. A restored VM runs on a
+- Each VM runs on a private copy of the runtime's root, made by the Rust
+  launcher's `--prepare-root` operation. The launcher makes the copy
+  writable because the Nix store is read-only for non-root users. A VM can
+  mount that copy read-only. A restored VM runs on a
   private copy of the root stored in its archive.
 - Rust runtime preparation owns reusable engines and compiled components, and
   serializes compilation across clones. Executions own their stores and
@@ -171,9 +175,9 @@ and `just test-network` (the dependency resolver against repo.hex.pm).
 ## Releases
 
 `RELEASING.md` covers the GitHub runtime archives, the Hex package from
-`host/`, and the crates.io package from `rust/`. The `release` job in
-`.github/workflows/kettlecorn.yml` builds and publishes the runtime archives
-for tag `v<version>`.
+`host/`, and the crates.io package from `rust/`. In `.github/workflows/kettlecorn.yml`, the
+`release-archives` job builds the runtime archives and the `release` job
+publishes them for tag `v<version>`.
 Run `just release-checksums <version>` after the archives are published to
 record the same checksums in `host/priv/checksums.txt` and `rust/checksums.txt`.
 Keep `host/VERSION` and the crate version in `rust/Cargo.toml` in sync. Bump

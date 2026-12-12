@@ -1,11 +1,11 @@
 # Sandbox and resource limits
 
-Each VM gets a private copy of the runtime's `root/` mounted at
-`/`, writable by default. It gets only the
-environment variables Kettlecorn passes, and stdio. The guest cannot start
-OS processes or load native code. These guest restrictions apply to both
-host APIs and the CLI. The Elixir host and CLI run VMs in separate launcher
-processes; Rust embeds VMs in the application process.
+Each VM gets a private copy of the runtime's `root/` mounted at `/`,
+writable by default. It gets only the environment variables Kettlecorn
+passes, and stdio. The guest cannot start OS processes or load native code.
+These guest restrictions apply to both host APIs and the CLI. The Elixir
+host and CLI run VMs in separate launcher processes; Rust embeds VMs in the
+application process.
 
 Wasmtime enforces these limits and grants:
 
@@ -559,12 +559,12 @@ be owned by the current user and have no group or other permissions. Entries
 must also be private regular files. Symlinks and directories inside the guest
 root are refused. The guest receives no access to the cache.
 
-Native artifacts are executable host code. Any process running as your
-user can replace them. Launchers map verified artifacts so VMs using the
-same component share its compiled code. Editing or truncating a mapped
-file can crash VMs using it. The cache format uses distinct filename suffixes, so older launchers can
-share the directory using their original locks. A launcher recompiles a
-component on first use of the new format.
+Native artifacts are executable host code. Any process running as your user
+can replace them. Launchers map verified artifacts so VMs using the same
+component share its compiled code. Editing or truncating a mapped file can
+crash VMs using it. Each cache format uses its own filename suffix, so
+launchers from different releases can share the directory. A launcher
+recompiles a component that has no entry in its own format.
 
 After publishing a new artifact, the launcher tries to bring the cache
 back to 256 MiB by evicting old entries in the current format. Active mappings

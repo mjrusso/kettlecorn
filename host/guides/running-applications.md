@@ -21,16 +21,17 @@ mix kettlecorn.install
 mix kettlecorn.run -e 'IO.puts(Enum.sum(1..10))'
 ```
 
-`mix kettlecorn.run` runs scripts and expressions through the runtime's `kettlecorn-run`.
-It uses `--runtime DIR`, `KETTLECORN_RUNTIME`, `config :kettlecorn, :runtime`,
-then the default installation directory. A missing runtime produces an error
-asking you to run `mix kettlecorn.install`; the task does not download one.
-Put an explicit `--runtime DIR` first in the Mix form so the task can find
-that runtime's CLI before the CLI itself parses the remaining arguments.
-It preserves standard input, output, and error, and exit status.
-If the host Mix process exits, its CLI child stops and removes the private guest root.
-It does not cook or start the host project's application. Pass `--app DIR`
-with a compatible bundle directory to start its entry application in the guest.
+`mix kettlecorn.run` runs scripts and expressions through the runtime's
+`kettlecorn-run`. It uses `--runtime DIR`, `KETTLECORN_RUNTIME`,
+`config :kettlecorn, :runtime`, then the default installation directory. A
+missing runtime produces an error asking you to run `mix kettlecorn.install`;
+the task does not download one. Put an explicit `--runtime DIR` first in the Mix
+form so the task can find that runtime's CLI before the CLI itself parses the
+remaining arguments. The task passes standard input, output, and error through
+to the CLI and exits with the CLI's status. If the host Mix process exits, its
+CLI child stops and removes the private guest root. The task does not cook or
+start the host project's application. Pass `--app DIR` with a compatible
+bundle directory to start its entry application in the guest.
 
 With `--iex`, the task validates the runtime, prints a shell-quoted standalone
 command, and exits without starting a guest:
@@ -91,8 +92,9 @@ For scripts and expressions, `mix kettlecorn.run` accepts the same arguments.
 
 Put launcher options before the script path or `-e CODE`. Arguments after
 the script path become `System.argv()` in the guest. The script is copied to
-`/work/<name>`; other files beside it on the host are not copied. Package
-dependencies and files in a [cooked application](#cooking-mix-applications).
+`/work/<name>`; other files beside it on the host are not copied. To make
+package dependencies and data files available, put them in a
+[cooked application](#cooking-mix-applications) and pass `--app DIR`.
 Standard input can be piped to scripts or IEx. With `--iex script.exs`, the
 script runs before the first prompt.
 
@@ -117,8 +119,8 @@ Use `--read-only` to prevent guest writes. Pass `--read-only --writable-dir /tmp
 to allow writes to `/tmp`. Repeat `--writable-dir PATH` to add
 [scratch directories](sandbox.md#read-only-filesystem).
 
-`--preload strict` loads modules at boot and exits with status 1 if a
-module later loads on demand. See [preloading modules](sandbox.md#preloading-modules).
+`--preload strict` loads modules at boot and exits with status 1 if a module
+later loads on demand. See [preloading modules](sandbox.md#preloading-modules).
 
 Network and HTTP grants default to off. `--network` and `--http` allow any
 reachable destination. To restrict a grant, replace its flag with
@@ -134,7 +136,11 @@ For example, allow guest HTTP requests to public addresses on port 443:
 kettlecorn-run --http-allow public:443 script.exs
 ```
 
-A hostname allowed by its resolved address requires a direct connection.
+An address rule such as `public` or a CIDR range applies to a hostname only
+when the request goes directly to the server. When an HTTP proxy applies to
+the request (`HTTPS_PROXY`, `HTTP_PROXY`), such a request is refused. Add a
+hostname rule such as `--http-allow api.example.com:443`, or list the host
+in `NO_PROXY`.
 
 For debugging with the native launcher, see the
 [development guide](development.md#native-launcher).
@@ -146,8 +152,8 @@ packaged for the guest.
 
 Cooking runs on the host, outside the guest sandbox. Mix project code,
 dependencies, compiler hooks, and configuration can execute code with the
-build user's permissions. Cook only trusted projects, or isolate dependency
-fetching and building separately when accepting untrusted projects.
+build user's permissions. For an untrusted project, run dependency fetching,
+compilation, and `mix kettlecorn.cook` in an isolated build environment.
 Kettlecorn's runtime isolation applies when the cooked application runs
 in a guest.
 
@@ -157,6 +163,8 @@ cooking task:
 ```elixir
 {:kettlecorn, "~> 0.4", runtime: false}
 ```
+
+`runtime: false` keeps the host library out of the cooked bundle.
 
 Use the runtime's OTP major release and exact Elixir version to compile
 it. The [pinned versions](development.md#pinned-versions) list the repository's
@@ -197,7 +205,6 @@ major release must match the runtime, and the runtime must provide any
 required dependencies absent from the bundle. If no runtime is configured
 or installed, the task prints a message and continues without these checks.
 If the selected runtime is invalid, the task stops with an error.
-For `mix kettlecorn.cook`, `runtime: false` keeps the host library out of the bundle.
 
 ### Bundle compatibility
 
@@ -257,8 +264,8 @@ Compilation fails if the application name already exists in the runtime or
 if a compiled module duplicates one from a dependency or the runtime.
 
 The compiler gets its own copies of the inputs, no network or HTTP grants,
-and no host callbacks. The defaults are 512 MiB of Wasm memory and 30
-seconds of guest execution, with no fuel limit. Set `:max_fuel`
+and no host callbacks. The defaults are 512 MiB of Wasm memory and a
+30-second wall-clock lifetime, with no fuel limit. Set `:max_fuel`
 (`GuestLimits::max_fuel`) to bound the compiler's CPU work independently
 of host load. A compiler error or a BEAM file rejected by the inspector
 returns `{:error, {:compile, diagnostics}}` in Elixir or `Error::Compile` in Rust.
@@ -270,8 +277,8 @@ Source inputs and completed bundles are each limited to 64 MiB and 16,384
 paths, including directories. The compiler diagnostic report is limited to
 1 MiB. Mix tarballs have a separate 64 MiB budget, counted once per checksum.
 
-The Elixir API publishes the bundle at `:out`. In Rust, pass
-`bundle.path().into()` as `VmOptions::app_dir` and keep the bundle handle
+The Elixir API publishes the bundle at `:out`. In Rust, set
+`VmOptions::app_dir` to `Some(bundle.path().into())` and keep the bundle handle
 alive until startup completes. Use `ApplicationBundle::persist` to publish it
 as a directory at a new path. Both APIs report a hex SHA-256 digest
 of the bundle's paths and contents at build time. Compare digests to check
@@ -420,7 +427,8 @@ For each locked package it needs, the launcher checks these sources in order.
    `<name>-<version>.tar` files, such as Hex's `~/.hex/packages/hexpm`;
 2. the package cache, `:packages` (`ProjectOptions::packages`), which keeps
    downloaded tarballs by checksum, per user by default;
-3. `repo.hex.pm`, if downloads are enabled with `:download` (`ProjectOptions::download`).
+3. `repo.hex.pm`, if downloads are enabled with `:download`
+   (`ProjectOptions::download`).
 
 With `download: false`, a missing package produces a diagnostic for
 `mix.lock`. Diagnostics also identify unsupported repositories and lockfiles
@@ -520,11 +528,10 @@ The guest applies the terms in file order before starting the entrypoint.
 
 ### Reloading code
 
-`Kettlecorn.reload/3` (`Vm::reload` in Rust) replaces application code and
-files while the VM runs. Start newly loaded applications explicitly.
-Restart with the new bundle to apply changes to configuration or application
-specifications.
-For this example, use the VM from
+`Kettlecorn.reload/3` (`Vm::reload` in Rust) replaces application code and files
+while the VM runs. Start newly loaded applications explicitly. Restart with the
+new bundle to apply changes to configuration or application specifications. For
+this example, use the VM from
 [Compiling guest applications](#compiling-guest-applications). Build a
 replacement bundle for the same runtime and load it into the running VM:
 
@@ -545,12 +552,11 @@ uses `Runtime::compile` and `Vm::reload` to load a new version of an Elixir
 script into its running VM each time the file is saved.
 
 Reloading requires a writable root. With `filesystem: :read_only`,
-`Kettlecorn.reload/3` returns `{:error, {:not_written, message}}`.
- Reload returns
-`{:error, {:protected_application, apps}}` if the bundle replaces a protected
-runtime application. The `{:error, {:module_conflict, modules}}` reply lists
-protected runtime modules, modules owned by applications outside the bundle,
-and modules defined by more than one application in the incoming bundle.
+`Kettlecorn.reload/3` returns `{:error, {:not_written, message}}`. Reload
+returns `{:error, {:protected_application, apps}}` if the bundle replaces a
+protected runtime application. The `{:error, {:module_conflict, modules}}` reply
+lists protected runtime modules, modules owned by applications outside the
+bundle, and modules defined by more than one application in the incoming bundle.
 
 The guest writes the replacement applications to a new directory and loads
 new and changed modules as a group. The first reload loads every module in
@@ -622,10 +628,11 @@ can keep running after that wait and overlap later callbacks. The guest
 then resumes the processes in the same order, waiting up to five seconds
 per process.
 
-Reloaded modules are loaded explicitly, so they are not late loads under
-`preload: :strict`. The bundle's files travel in
-one request of at most 64 MiB from `Kettlecorn.reload/3` or 8 MiB from
-`Vm::reload`.
+Reloaded modules are loaded explicitly, so `preload: :strict` does not treat
+them as late loads.
+
+A reload request, including the bundle's files, is limited to 64 MiB from
+`Kettlecorn.reload/3` and 8 MiB from `Vm::reload`.
 
 ## Deploying
 
@@ -675,9 +682,11 @@ be read-only.
 
 ### Runtime downloads
 
-To download archives from your own mirror, set the `:release_base_url`
-application setting. The installer requests
-`<release_base_url>/v<version>/<archive>`.
+To have the Elixir installer download archives from your own mirror, set
+the `:release_base_url` application setting. The installer requests
+`<release_base_url>/v<version>/<archive>`. The Rust installer always
+downloads from GitHub Releases; use `Runtime::install_from_archive` to
+install from a mirrored file.
 
 `mix kettlecorn.install` and `Kettlecorn.Install.runtime/1` use
 `https_proxy` or `HTTPS_PROXY` for HTTPS downloads and `http_proxy` or
@@ -716,8 +725,6 @@ version. Both installers reuse a compatible cached runtime without
 reading the archive. On a fresh install, they verify the archive against
 the SHA-256 bundled for the target platform.
 
-For Docker, use the [Docker recipe](#deploying) with `--archive`.
-
 ### Nix
 
 Build the runtime from the same release tag or source checkout as your
@@ -728,7 +735,7 @@ nix build .#runtime
 export KETTLECORN_RUNTIME="$PWD/result"
 ```
 
-`#kettlecorn-run` is the CLI, and `#release` builds the platform archive.
+`.#kettlecorn-run` is the CLI, and `.#release` builds the platform archive.
 Use the [binary cache](development.md#binary-cache) to avoid compiling OTP
 locally. To transfer the runtime and its dependencies to a Nix host that
 cannot fetch them itself, run `nix copy --to ssh://host .#runtime`.
@@ -755,7 +762,7 @@ will use in production. Keep the cache private to that user.
 
 | Symptom | Cause and action |
 |---|---|
-| No runtime found | Run `mix kettlecorn.install`, or set `KETTLECORN_RUNTIME` to an installed runtime. `Kettlecorn.Runtime.dir/1` documents discovery order. |
+| No runtime found | Run `mix kettlecorn.install`, or set `KETTLECORN_RUNTIME` to an installed runtime. The `Kettlecorn.Runtime` module documentation lists the discovery order. |
 | Incompatible runtime or cooked bundle | Match the library's protocol version, and rebuild guest code with the runtime's OTP major and exact Elixir version from `manifest.json`. |
 | `ArgumentError` when sending a function to the guest | Send data instead, such as the name of an operation the guest already implements. |
 | `:bad_payload` when sending a binding or message | The guest rejects atoms it has not loaded. Use string keys and labels, or load the guest module defining those atoms first. |
@@ -815,21 +822,22 @@ else the host's bundle from a standard location, unless `--cacertfile FILE` name
 another. In the guest, `:public_key.cacerts_get/0` returns them, and
 Req and Mint use them unless a request passes its own.
 
-With the sockets grant, the guest has no CA certificates if `cacerts: []` or
-the host has no trust store. `:public_key.cacerts_get/0` raises, and so does a Req HTTPS
-request that doesn't pass `connect_options: [transport_opts: [cacerts: ...]]`.
+With the sockets grant, the guest has no CA certificates if `cacerts: []` or the
+host has no trust store. `:public_key.cacerts_get/0` raises, and so does a Req
+HTTPS request that doesn't pass
+`connect_options: [transport_opts: [cacerts: ...]]`.
 
 See [network grants](sandbox.md#network-grants) for destination access.
 
 ### Interactive IEx
 
 `kettlecorn-run --iex` (`nix run .#iex`) starts IEx in the guest, with line
-editing, history, tab completion, and colours in a terminal. With piped
+editing, history, tab completion, and colors in a terminal. With piped
 input, it reads lines and exits at the end of input. Use `--app DIR --iex`
 to start the bundle's entry application before entering the shell.
 
-`mix kettlecorn.run --iex` prints the standalone command to run, preserving
-any supplied `--http` and `--network` flags.
+`mix kettlecorn.run --iex` prints the standalone command to run, with all
+supplied arguments.
 
 The [architecture guide](architecture.md#interactive-iex) describes terminal
 handling in the guest and launcher.
@@ -840,14 +848,15 @@ The runtime archives, Hex package, and Rust crate share a release version.
 
 * **The runtime archives** `kettlecorn-runtime-<version>-<system>.tar.gz` on
   release `v<version>`, for `x86_64-linux`, `aarch64-linux`, and `aarch64-darwin`.
-  Each includes the emulators, root, manifest, licenses, `bin/kettlecorn-launch`
+  Each includes the emulators, root, manifest, launch configuration
+  (`launch/`), compiler tools (`tools/`), licenses, `bin/kettlecorn-launch`
   and `bin/kettlecorn-run`. Linux launchers are static musl executables.
   The script CLI needs Bash.
 * **The Hex package** `kettlecorn`: the library and Mix tasks. The installer
   selects the platform archive and verifies its SHA-256 against
   `priv/checksums.txt` before installing it in the cache.
-* The `kettlecorn` Rust crate uses the same versioned runtime cache as the Hex
-  package. With the `installer` feature, `Runtime::install` verifies the
+* **The Rust crate** `kettlecorn` uses the same versioned runtime cache as
+  the Hex package. With the `installer` feature, `Runtime::install` verifies the
   platform archive against the checksum shipped with the crate. See the
   [Rust setup guide](https://github.com/mjrusso/kettlecorn/blob/main/rust/README.md).
 

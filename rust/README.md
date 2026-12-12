@@ -277,8 +277,9 @@ options.http = NetworkAccess::Only(rules);
 ```
 
 This grant allows HTTP requests on port 443 to addresses that match the
-`public` rule. A hostname allowed by its resolved address requires a
-direct connection.
+`public` rule. An address rule applies to a hostname only when the request
+goes directly to the server; when an HTTP proxy applies to the request, it
+is refused. Add a hostname rule or list the host in `NO_PROXY`.
 
 Kettlecorn uses experimental Wasmtime component-model threading. Review
 [sandbox limits and network grants](https://github.com/mjrusso/kettlecorn/blob/main/host/guides/sandbox.md)

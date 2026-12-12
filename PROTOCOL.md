@@ -149,7 +149,8 @@ for them:
 The Rust client requires `embedded_api: 1` in `:boot_ready`. Version 1
 supports evaluation value limits. When a proxy reply exceeds the advertised
 frame limit, the proxy sends `{:error, :frame_too_large}` with the original
-request ID. The Elixir host and CLI check the shared protocol version.
+request ID. The Elixir host, the CLI, and the Rust library reject a runtime
+whose manifest has another protocol version.
 
 Guest envelopes use atom keys. Proxy requests and evaluation options use
 string keys because the guest decodes them without creating atoms. User
@@ -410,7 +411,7 @@ The guest checks ownership against its protected inventory and live code.
 The launcher reports an incompatible bundle as a `reload_rejected` JSON report
 with reason `"incompatible_bundle"` and an empty `details` list. After reading a
 compatible bundle, the launcher writes the ETF payload to `--output` and prints
-`{"outcome":"reload_request"}` on stdout. Rust's `protocol::call_payload`
+`{"outcome":"reload_request"}` on stdout. Rust's `protocol` module
 builds the proxy call for both the embedded client and the launcher. Elixir
 adds the request ID and sends the frame to the VM. Reload does not apply the
 bundle's entrypoint or `sys.config`.
@@ -445,7 +446,7 @@ roots inside the runtime and removes newly created roots on failure.
 
 `--app-dir DIR` overlays the cooked bundle at `/app`. `--certificates FILE`
 installs the selected PEM bytes at the runtime's `KETTLECORN_CACERTFILE` path.
-Elixir selects host certificates; the shell discovers its host bundle. Neither
+Elixir selects host certificates; `bin/kettlecorn-run` discovers its host bundle. Neither
 entrypoint reads launch configuration to find the guest certificate location.
 `--copy-dir SOURCE GUEST_PATH` and `--copy-file SOURCE GUEST_PATH` stage extra
 code and scripts at declared absolute guest paths. Destinations cannot escape

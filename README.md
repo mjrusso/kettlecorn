@@ -115,8 +115,9 @@ its optional runtime installer:
 cargo add kettlecorn --features installer
 ```
 
-Call `Runtime::install` before entering Tokio. It downloads and verifies
-the matching runtime if that version is absent from the cache.
+`Runtime::install` blocks: call it before starting Tokio, or on a blocking
+thread (`spawn_blocking`). It downloads and verifies the matching runtime
+if that version is absent from the cache.
 
 ```rust
 kettlecorn::Runtime::install()?;

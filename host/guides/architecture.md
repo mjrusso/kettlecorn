@@ -12,12 +12,12 @@ local socket:
  your Elixir app (host)                      Launcher process (one per VM)
 ┌─────────────────────────┐ stdin frames  ┌───────────────────────────────────────┐
 │ Kettlecorn.VM ── Port ──┼──────────────▶│ beam.wasm (OTP 29 ERTS, a WASIp3      │
-│  local output socket   │◀──────────────┼           component)                  │
+│  local output socket    │◀──────────────┼           component)                  │
 │  Kettlecorn.ETF (strict │ output records│  ├ wasm NIF: stdio bridge thread      │
 │  decoder for guest data)│               │  ├ Kettlecorn.Boot / Kettlecorn.Proxy │
-└─────────────────────────┘               │  └ Kettlecorn.Evaluator / .Host / .HTTP│
+└─────────────────────────┘               │  └ Kettlecorn.Evaluator, .Host, .HTTP │
                                           │ preopen "/" = private copy of the     │
-                                          │   runtime root (OTP, Elixir, Req, ...) │
+                                          │   runtime root (OTP, Elixir, Req, …)  │
                                           └───────────────────────────────────────┘
 ```
 
@@ -192,10 +192,10 @@ so the notice goes out before its next call. The router sends notices
 when callers exit. It runs outside evaluation budgets so it can still
 send a notice when a budget kills the caller.
 
-If the router stops with a call pending, the caller cancels the request
-and returns `{:error, :interrupted}` without retrying it. Before the
-router starts or while it restarts, the token identifies the caller
-directly. See [cancellation and late replies](guest-api.md#cancellation-and-late-replies).
+If the router stops with a call pending, the caller cancels the request and
+returns `{:error, :interrupted}` without retrying it. Before the router starts
+or while it restarts, the token identifies the caller directly. See
+[cancellation and late replies](guest-api.md#cancellation-and-late-replies).
 
 The Rust client aborts a cancelled callback and releases its slot. A
 result is sent only if its task still owns that reply token. Rust and
@@ -435,10 +435,10 @@ loads, the VM exits.
 ## Mix task
 
 `mix kettlecorn.run` discovers an installed runtime and invokes its
-`bin/kettlecorn-run` with inherited standard I/O for scripts and expressions.
-It does not start a host VM or use the framed host protocol. The task owns
-the subprocess and an inherited control pipe on fd 3. When the host BEAM
-exits, the pipe closes, and the script stops its child and cleans up the private root.
+`bin/kettlecorn-run` with inherited standard I/O for scripts and expressions. It
+does not start a host VM or use the framed host protocol. The task owns the
+subprocess and an inherited control pipe on fd 3. When the host BEAM exits, the
+pipe closes, and the script stops its child and cleans up the private root.
 
 ## Threads
 
@@ -588,7 +588,8 @@ and DNS, the terminal, late-load reporting, reduction budgets, thread
 parking, and restoring identities, wall-clock time and `rand` seeds. See the
 [patch list](https://github.com/mjrusso/kettlecorn/blob/main/patches/README.md).
 The platform patch includes `c/include/kettlecorn_platform.h` through OTP's
-`sys.h`. It defines `KETTLECORN_WASM` for the shared browser/WASI restrictions.
+`sys.h`. The header defines `KETTLECORN_WASM` for the shared browser/WASI
+restrictions.
 WASI transport and cooperative-thread hooks use `__wasi__` guards. The native
 bootstrap also needs the Kettlecorn wasm NIF implementation, selected by
 `#ifndef ERTS_EMSCRIPTEN`.
@@ -652,10 +653,10 @@ The HTTP client in `c/http/` passes response headers to a NIF callback, which
 copies them into Erlang binaries. The client then frees the WIT list that owns
 the header bytes; the body handle retains none of them.
 
-The HTTP NIF carries default, finite (including zero), and infinite timeouts
-as distinct values. The NIF converts finite milliseconds to WASI nanosecond
-durations; the C client rejects infinity before sending. See [HTTP timeout options](guest-api.md#buffered-requests)
-for the public contract.
+The HTTP NIF carries default, finite (including zero), and infinite timeouts as
+distinct values. The NIF converts finite milliseconds to WASI nanosecond
+durations; the C client rejects infinity before sending. See
+[HTTP timeout options](guest-api.md#buffered-requests) for the public contract.
 
 `-fno-strict-overflow` works around ERTS's wrapping pointer arithmetic
 (`ERL_BITS_EBS_FROM_REG`): without it, clang 23 folds a negative offset into
@@ -810,7 +811,7 @@ through sockets.
 
 `kettlecorn-run --iex` (`nix run .#iex`) starts IEx the way the `iex`
 launcher does, with the shell as the `user` process. In a terminal it has
-line editing, history, tab completion and colours:
+line editing, history, tab completion and colors:
 
 * **In the guest,** OTP is built without termcap, so its `prim_tty` would
   fall back to a "dumb" terminal. The `0106-terminal` patch makes it assume
@@ -825,8 +826,9 @@ line editing, history, tab completion and colours:
 
 With piped input, IEx reads lines and exits at the end of input.
 
-The binary handles SIGINT, SIGTERM and SIGQUIT by cancelling the guest. The
-shell waits for it before restoring the terminal and removing the private root.
+`kettlecorn-launch` handles SIGINT, SIGTERM and SIGQUIT by cancelling the
+guest. `kettlecorn-run` waits for it before restoring the terminal and
+removing the private root.
 Terminal restoration is best effort: a failure does not prevent root cleanup
 or replace the exit status.
 
@@ -836,7 +838,7 @@ Every runtime's `manifest.json` records:
 
 - its Kettlecorn version, and the OTP and Elixir versions it contains;
 - the protocol version (`host/PROTOCOL_VERSION`). The Elixir library checks
-  it for every VM (`Kettlecorn.Runtime.load!/1`) and refuses a runtime with a
+  it for every VM (`Kettlecorn.Runtime.find/1`) and refuses a runtime with a
   different protocol version;
 - `imports`: the interfaces and functions each emulator imports, read from
   the components at build time. Both emulators require the checkpoint
@@ -848,7 +850,9 @@ Every runtime's `manifest.json` records:
 - `tested_with`: the Wasmtime version the checks ran against. The runtime needs
   component-model async and threading.
   The Rust crate and native launcher embed the version pinned in
-  `rust/Cargo.toml`; `platform` selects its OS and CPU.
+  `rust/Cargo.toml`;
+- `platform`: the OS and CPU the runtime's launcher was built for, such as
+  `x86_64-linux`.
 
 Rust's `Runtime::load` checks both the protocol version and the exact Wasmtime
 version in `tested_with` before loading the runtime's launch configuration.
@@ -898,10 +902,10 @@ compiled to WebAssembly with Emscripten, in the browser. Kettlecorn
 adapts its OTP patches for WASI and server use.
 
 The build uses the pinned `popcorn` flake input for Popcorn's OTP patch stack.
-`nix/otp.nix` applies `popcorn/patches/0001`–`0014` unchanged, then
-Kettlecorn's patches. Popcorn's patches remove signals, dynamic loading, OS
-processes and native sockets, and add the `wasm` NIF and preloaded module
-that bridge the VM to its host.
+`nix/otp.nix` applies every patch in `popcorn/patches`, in name order and
+unchanged, then Kettlecorn's patches. Popcorn's patches remove signals,
+dynamic loading, OS processes and native sockets, and add the `wasm` NIF and
+preloaded module that bridge the VM to its host.
 
 Kettlecorn's patches also modify code added by Popcorn, so they require
 Popcorn's stack. The stdio bridge in `c/nif/kettlecorn_bridge.c` delivers

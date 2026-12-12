@@ -27,7 +27,8 @@ just bench-rust
 ```
 
 `just bench` runs all five suites. `BENCH_TIME` sets seconds per scenario for
-the startup, checkpoint, and workload benchmarks.
+the startup, checkpoint, and workload benchmarks (defaults: 10, 10, and 5
+seconds).
 
 ```sh
 BENCH_TIME=30 just bench

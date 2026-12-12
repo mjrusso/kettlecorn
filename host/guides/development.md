@@ -9,9 +9,9 @@ The flake declares the public [kettlecorn Cachix cache](https://kettlecorn.cachi
 for prebuilt OTP. Nix uses it when you accept the flake's settings:
 pass `--accept-flake-config`, or answer yes when prompted.
 
-The `just` recipes omit that flag. To enable the cache in your Nix
-configuration, run `cachix use kettlecorn` once as a trusted user, or with
-sudo on a multi-user install.
+Except for `cache-push`, the `just` recipes omit that flag. To enable the
+cache in your Nix configuration, run `cachix use kettlecorn` once as a
+trusted user, or with sudo on a multi-user install.
 
 Without the cache, the first build compiles LLVM's compiler-rt builtins,
 wasi-libc, OpenSSL, and OTP (a native bootstrap, then the cross build).
@@ -35,11 +35,13 @@ probes and the emulator. The final emulator links also take
 
 ## Setup
 
-Use Nix with flakes enabled. Accept the flake's cache settings before
-`just deps` starts the runtime build:
+Use Nix with flakes enabled. Configure the [binary cache](#binary-cache)
+with `cachix use kettlecorn` before `just deps` starts the runtime build:
+the `nix build` that `just deps` runs does not accept the flake's settings.
+Then run:
 
 ```sh
-nix develop --accept-flake-config
+nix develop
 just deps
 ```
 
@@ -49,16 +51,17 @@ installs Hex, fetches the host library's development dependencies, and
 builds the runtime.
 
 ```sh
-nix build .#runtime                         # runtime in ./result
+nix build .#runtime         # runtime in ./result
 nix run .#kettlecorn-run -- examples/01_hello.exs one two
-nix run .#iex                              # IEx in the guest
-just example counter                      # IEx with a cooked application
+nix run .#iex               # IEx in the guest
+just example counter        # IEx with a cooked application
 ```
 
 Run `just` for the available tasks. The [examples](https://github.com/mjrusso/kettlecorn/blob/main/examples/README.md)
 include scripts and cooked applications.
 
-Python and Fish are used by development checks.
+The development shell provides Python for the checks. The sandboxed CLI
+check also uses Fish, which the Nix build supplies.
 
 ## Repository layout
 
@@ -100,14 +103,14 @@ compile-time cycles. Use `just format` for Nix and Elixir, and
 `just notebooks` runs each notebook's cells against the local runtime. It
 skips the two setup cells that install the published package and runtime.
 
-`just test` runs the native C stdio regression tests (`just test-stdio`),
-the core host tests (`just test-host`), the cooked-app tests
-(`just test-apps`), and the fork search tests (`just test-fork-search`). `test-apps` builds the projects under `examples/apps/`
-with the real `mix kettlecorn.cook` task, sets `KETTLECORN_EXAMPLES` to
-`_kettlecorn/examples/`, runs `apps_test.exs`, and checks both `kettlecorn-run`
-and `mix kettlecorn.run` with cooked apps. Kettlecorn is a path dependency
-marked `runtime: false` in each example, so the tasks are available without
-packaging the host library into the guest.
+`just test` runs the native C stdio regression tests (`just test-stdio`), the
+core host tests (`just test-host`), the cooked-app tests (`just test-apps`),
+and the fork search tests (`just test-fork-search`). `test-apps` builds the
+projects under `examples/apps/` with the real `mix kettlecorn.cook` task, sets
+`KETTLECORN_EXAMPLES` to `_kettlecorn/examples/`, runs `apps_test.exs`, and
+checks both `kettlecorn-run` and `mix kettlecorn.run` with cooked apps.
+Kettlecorn is a path dependency marked `runtime: false` in each example, so
+the tasks are available without packaging the host library into the guest.
 Adding an example requires its project directory and tests; no flake entry or
 dependency hash is needed.
 
@@ -135,8 +138,10 @@ from there.
 The flake checks run the native C stdio tests, host tests, notebook cells, and
 CLI tests for scripts, `-e`, and IEx in the Nix sandbox. They also verify the
 [generated versions table](#pinned-versions), compare the Rust protocol version
-with `host/PROTOCOL_VERSION`, and run the device monitor from a relocated
-bundle. The host checks use `ps` to verify process cleanup on Linux and macOS.
+with `host/PROTOCOL_VERSION`, run the Rust launcher tests, build and run the
+Rust curve-plugins and escape-attempts examples, and run the device monitor
+from a relocated bundle. The host checks use `ps` to verify process cleanup on
+Linux and macOS.
 The CLI signal test checks the wrapper's process group.
 
 Run the host and notebook checks independently with
@@ -157,9 +162,10 @@ with the current runtime and without a display; and `just test-network`,
 which runs the dependency resolver's tests against repo.hex.pm. To run the
 Pulse Field tests directly, use `just test-pulse-field`.
 
-See [AGENTS.md](https://github.com/mjrusso/kettlecorn/blob/main/AGENTS.md)
-for code invariants and required validation when changing the project, and
-[RELEASING.md](https://github.com/mjrusso/kettlecorn/blob/main/RELEASING.md) for publishing the runtime, Hex package, and Rust crate.
+See [AGENTS.md](https://github.com/mjrusso/kettlecorn/blob/main/AGENTS.md) for
+code invariants and required validation when changing the project, and
+[RELEASING.md](https://github.com/mjrusso/kettlecorn/blob/main/RELEASING.md)
+for publishing the runtime, Hex package, and Rust crate.
 
 See [performance](performance.md) for local benchmark commands.
 
@@ -322,10 +328,10 @@ CI builds and uploads x86_64 Linux, ARM Linux and Apple silicon macOS. Use
 ## Native launcher
 
 `nix build .#launcher` builds the locked Rust package. Linux uses a static musl
-binary; macOS builds natively for Apple silicon and uses the system libiconv.
-The macOS build rewrites the library path and signs the launcher after fixup so
-release archives run without Nix. `checks.launcher` reuses the dependencies
-compiled for the launcher and builds its test targets separately. It runs the
+binary. macOS builds natively for Apple silicon and points the launcher at
+the system `libiconv`, and the fixup phase signs it, so release archives run
+without Nix. `checks.launcher` reuses the dependencies compiled for the
+launcher and builds its test targets separately. It runs the
 Rust unit tests and in-process guest tests. For a local Rust test run, set
 `KETTLECORN_TEST_RUNTIME` to a built runtime
 and run `cargo test --release --manifest-path rust/Cargo.toml --features cli`.

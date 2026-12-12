@@ -163,7 +163,7 @@ Cooking compiles code on the host. Use trusted projects and dependencies,
 or isolate the build separately. See [Running applications](../host/guides/running-applications.md#cooking-mix-applications)
 for the build trust boundary, compiler requirements, and deployment.
 
-The launcher supports these modes:
+With a cooked app, the launcher supports these modes:
 
 | Command | Behavior |
 |---|---|

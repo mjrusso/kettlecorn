@@ -12,9 +12,10 @@ defmodule Mix.Tasks.Kettlecorn.Cook do
       mix kettlecorn.install --dir .kettlecorn-runtime
       MIX_ENV=prod mix kettlecorn.cook --out _kettlecorn --runtime .kettlecorn-runtime
 
-  Add Kettlecorn to the project for the task only:
+  Add Kettlecorn to the project's dependencies. `runtime: false` keeps it
+  out of the cooked bundle:
 
-      {:kettlecorn, "~> 0.4", runtime: false, only: [:dev, :prod]}
+      {:kettlecorn, "~> 0.4", runtime: false}
 
   Options:
 

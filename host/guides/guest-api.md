@@ -119,7 +119,8 @@ or cancellation.
 With `:handlers` or `:handler`, `:max_host_calls` (default 4) counts running
 and queued calls, calls awaiting a deferred reply, and calls still being
 cancelled. Further calls get `{:error, "host call capacity exhausted"}`.
-Invalid results return `{:error, "invalid host function result"}` and
+A handler that raises or exits returns `{:error, "host function failed"}`,
+invalid results return `{:error, "invalid host function result"}`, and
 oversized replies return `{:error, "host reply too large"}`.
 `Kettlecorn.reply/3` queues a reply without confirming delivery.
 If a handler returns a function anywhere in its result, the guest receives

@@ -5,7 +5,8 @@ A release has three parts with the same version:
 - **Platform runtime archives** `kettlecorn-runtime-<version>-<system>.tar.gz`,
   attached to GitHub release `v<version>` for `x86_64-linux`, `aarch64-linux`
   and `aarch64-darwin`. Each holds the emulators, guest root, manifest,
-  licenses, native `bin/kettlecorn-launch` and Bash `bin/kettlecorn-run`.
+  licenses, a README, native `bin/kettlecorn-launch` and Bash
+  `bin/kettlecorn-run`.
   Linux launchers are static musl binaries; Python and Wasmtime are not required.
 - **The Hex package** `kettlecorn` (from `host/`): the host library,
   `mix kettlecorn.cook` and `mix kettlecorn.install`. It doesn't contain the
@@ -47,8 +48,10 @@ specifies another directory.
    If the major or minor version changed, update the dependency snippets in
    the root and package READMEs, `examples/README.md`, `host/guides/`, the Mix
    task examples, and every `Mix.install` cell in `host/notebooks/*.livemd`.
-   Run `just docs-versions`. `nix flake check` and `just lint typecheck docs` must
-   pass. Commit and push `main`.
+   Run `just docs-versions`. `just check` must pass. It runs `nix flake check`
+   and the CI recipes except `test-runtime-cache`, which needs a release
+   archive: run `just release-archive`, then
+   `just test-runtime-cache release/*.tar.gz`. Commit and push `main`.
 
 2. **Tag and push.**
 
@@ -57,15 +60,15 @@ specifies another directory.
    git push origin v<version>
    ```
 
-   The tag starts the `kettlecorn` workflow. Its `release` job waits for
-   `nix flake check` and `just test-apps` on Linux and macOS, plus the
-   Linux checks job for lint, typecheck, docs, and Rust tests. It then checks
-   that the tag matches `host/VERSION`, builds each platform archive natively
-   (`nix build .#release`), and publishes
-   the GitHub release only after all archives and their `.sha256` files exist. Check the release:
-   `gh release view v<version>`.
+   The tag starts the `kettlecorn` workflow. Its `release-archives` job
+   waits for the `flake-check` jobs (`nix flake check` and `just test-apps`
+   on Linux and macOS) and the Linux `checks` job. It checks that the tag
+   matches `host/VERSION` and builds each platform archive natively
+   (`nix build .#release`). The `release` job then publishes the GitHub
+   release once all archives and their `.sha256` files exist. Check the
+   release: `gh release view v<version>`.
 
-3. **Record the checksum.**
+3. **Record the checksums.**
 
    ```sh
    just release-checksums <version>
@@ -143,5 +146,5 @@ specifies another directory.
 
 When a Wasmtime release fixes a security issue, follow the
 [Wasmtime update procedure](host/guides/development.md#pinned-versions),
-release Kettlecorn, and identify the security fix in the CHANGELOG. Users of
+release Kettlecorn, and identify the security fix in both changelogs. Users of
 `mix kettlecorn.install` receive the fix through that release.

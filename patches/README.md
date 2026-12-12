@@ -1,8 +1,8 @@
 # OTP patches
 
 [`nix/otp.nix`](../nix/otp.nix) applies these patches in order after
-[Popcorn's patch stack](https://github.com/software-mansion/popcorn/tree/main/popcorn/patches)
-(`0001`–`0014`). `0101` installs the shared platform and build hooks.
+[Popcorn's patch stack](https://github.com/software-mansion/popcorn/tree/main/popcorn/patches),
+which it applies in file-name order. `0101` installs the shared platform and build hooks.
 Feature patches depend on those hooks and must not depend on changes
 introduced by another feature patch.
 
