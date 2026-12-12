@@ -16,8 +16,10 @@ pub enum Purge {
     Hard,
 }
 
+/// Options for [`crate::Vm::reload`].
 #[derive(Clone, Debug)]
 pub struct ReloadOptions {
+    /// What to do with processes that still run old code.
     pub purge: Purge,
     /// Registered names of `:sys`-compliant processes, such as `gen_server`s, whose
     /// state to convert. When the reload loads or removes a module, each process is
@@ -54,11 +56,11 @@ pub struct Reloaded {
 }
 
 macro_rules! reload_reasons {
-    ($($name:ident => $wire:literal),+ $(,)?) => {
+    ($($(#[$doc:meta])* $name:ident => $wire:literal),+ $(,)?) => {
         /// Reason the launcher or guest rejected a reload.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         #[non_exhaustive]
-        pub enum ReloadReason { $($name),+ }
+        pub enum ReloadReason { $($(#[$doc])* $name),+ }
 
         impl ReloadReason {
             pub(crate) fn as_str(self) -> &'static str {
@@ -76,16 +78,31 @@ macro_rules! reload_reasons {
 }
 
 reload_reasons! {
+    /// The guest rejected the request as malformed, for example an invalid
+    /// application name, file path, or process name, or a missing `.app` file.
     InvalidRequest => "invalid_request",
+    /// The bundle does not match the runtime.
     IncompatibleBundle => "incompatible_bundle",
+    /// The bundle defines protected runtime modules, modules owned by other
+    /// applications, or a module in more than one of its applications.
     ModuleConflict => "module_conflict",
+    /// The bundle replaces a protected runtime application.
     ProtectedApplication => "protected_application",
+    /// A process named in `code_change` is not registered.
     NoProcess => "no_process",
+    /// The guest cannot load these modules, for example because they declare
+    /// an `on_load` hook.
     InvalidModules => "invalid_modules",
+    /// A process still runs old code, and the purge mode is [`Purge::Soft`].
     OldCodeInUse => "old_code_in_use",
+    /// A process named in `code_change` could not be suspended.
     NotSuspended => "not_suspended",
+    /// The guest prepared these modules but could not finish loading them.
     NotLoaded => "not_loaded",
+    /// The new code is loaded, but these processes failed to convert their
+    /// state and resumed with their previous state.
     CodeChangeFailed => "code_change_failed",
+    /// These processes may still be suspended.
     NotResumed => "not_resumed",
 }
 
@@ -93,11 +110,17 @@ reload_reasons! {
 #[derive(Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ReloadFailure {
+    /// The guest could not write the replacement files, for example because
+    /// its root is read-only.
     NotWritten {
+        /// A description of the write error.
         message: String,
     },
+    /// The launcher or guest rejected the reload.
     Rejected {
+        /// Why the reload was rejected.
         reason: ReloadReason,
+        /// The applications, modules, or processes the reason applies to.
         names: Vec<String>,
     },
 }

@@ -184,8 +184,10 @@ impl VmOptions {
 /// Source language for [`Vm::eval`]. Elixir is the default.
 #[derive(Clone, Copy, Debug, Default)]
 pub enum Language {
+    /// Elixir source.
     #[default]
     Elixir,
+    /// Erlang expressions, each ending with a period.
     Erlang,
 }
 

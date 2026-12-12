@@ -33,7 +33,9 @@ use tempfile::TempDir;
 /// OTP metadata for an application compiled from source.
 #[derive(Clone, Debug, Deserialize)]
 pub struct ApplicationSpec {
+    /// The OTP application name.
     pub name: String,
+    /// The application version, written to its `.app` file.
     pub version: String,
     /// Applications that must start before this one, including runtime libraries it uses.
     pub applications: Vec<String>,
@@ -45,6 +47,7 @@ pub struct ApplicationSpec {
 /// Explicit inputs to an in-guest compilation.
 #[derive(Clone, Debug)]
 pub struct CompileRequest {
+    /// The application to build from `sources`.
     pub application: ApplicationSpec,
     /// UTF-8 relative paths and contents. Accepts `.ex`, `.erl`, and `.hrl`.
     pub sources: BTreeMap<String, Vec<u8>>,
@@ -129,11 +132,13 @@ impl GuestLimits {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CompileOptions {
+    /// Resource limits for the compiler guest.
     pub limits: GuestLimits,
     /// Return one [`CallReport`] per application, including dependencies. The bundle
     /// contains the stripped `.beam` files inspected for the reports. Stripping can
     /// change the digest. Builds with and without reports use separate cache entries.
     pub calls: bool,
+    /// Where compiled bundles are cached.
     pub cache: ApplicationCache,
 }
 
@@ -158,10 +163,15 @@ impl ApplicationCache {
 /// A diagnostic emitted by the guest's Elixir or Erlang compiler.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompileDiagnostic {
+    /// Whether the diagnostic is a warning or an error.
     pub severity: DiagnosticSeverity,
+    /// The source file's relative path, if the compiler reported one.
     pub file: Option<String>,
+    /// The line number, if the compiler reported one.
     pub line: Option<u32>,
+    /// The column number, if the compiler reported one.
     pub column: Option<u32>,
+    /// The compiler's message.
     pub message: String,
 }
 
@@ -193,17 +203,22 @@ impl CompileDiagnostic {
     }
 }
 
+/// The severity of a [`CompileDiagnostic`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DiagnosticSeverity {
+    /// A warning; compilation can still succeed.
     Warning,
+    /// An error; compilation fails.
     Error,
 }
 
 /// A compiled application bundle and its diagnostics.
 #[derive(Debug)]
 pub struct Compilation {
+    /// The compiled application bundle.
     pub bundle: ApplicationBundle,
+    /// Warnings from the compiler.
     pub diagnostics: Vec<CompileDiagnostic>,
     /// One report per application when inspection was requested.
     pub calls: Option<Vec<CallReport>>,
@@ -226,6 +241,7 @@ impl ApplicationBundle {
         &self.application
     }
 
+    /// The bundle's directory.
     pub fn path(&self) -> &Path {
         self.root.path()
     }

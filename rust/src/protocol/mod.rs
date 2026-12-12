@@ -164,6 +164,7 @@ fn message(payload: &[u8]) -> Result<Option<Event<'static>>> {
 }
 
 impl Value {
+    /// The atom's name, or `None` if the value is not an atom.
     pub fn as_atom(&self) -> Option<&str> {
         match self {
             Self::Atom(name) => Some(name),
@@ -171,6 +172,8 @@ impl Value {
         }
     }
 
+    /// The binary as a UTF-8 string, or `None` if the value is not a binary
+    /// or is not valid UTF-8.
     pub fn into_string(self) -> Option<String> {
         match self {
             Self::Binary(bytes) => String::from_utf8(bytes).ok(),

@@ -1,39 +1,68 @@
 use crate::{CompileDiagnostic, ReloadFailure, Value};
 use std::fmt;
 
+/// Errors returned by runtime discovery and installation, VM startup,
+/// requests, application builds, reloads, and checkpoints.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Error {
+    /// No runtime is installed at this path.
     RuntimeNotFound(std::path::PathBuf),
+    /// The runtime directory or its manifest is missing, unreadable, or
+    /// incompatible with this crate.
     InvalidRuntime(anyhow::Error),
+    /// The runtime manifest requires a different Wasmtime version than the
+    /// one this crate embeds.
     IncompatibleEngine {
+        /// The Wasmtime version recorded in the runtime's manifest.
         required: String,
+        /// The Wasmtime version this crate embeds.
         embedded: &'static str,
     },
+    /// Downloading, verifying, or unpacking a runtime archive failed.
     InstallRuntime(anyhow::Error),
+    /// The VM or build options are invalid.
     InvalidOptions(anyhow::Error),
+    /// Preparing the runtime failed, for example while compiling a component.
     Preparation(anyhow::Error),
+    /// The guest failed to boot.
     Boot(anyhow::Error),
+    /// The VM did not finish preparation and startup within `VmOptions::boot_timeout`.
     BootDeadline,
     /// A checkpoint capture, export, import, or restore failed.
     Checkpoint(anyhow::Error),
     /// The VM rejected the request because a checkpoint is in progress or the
     /// VM is paused.
     CheckpointInProgress,
-    /// The checkpoint deadline expired while earlier calls to the guest were
-    /// pending.
+    /// The checkpoint deadline expired while earlier requests (evals, calls, or
+    /// casts) were pending.
     RequestsUnsettled,
+    /// The request is invalid, for example because its payload cannot be
+    /// encoded or exceeds a size limit.
     InvalidRequest(anyhow::Error),
+    /// The request timed out while waiting for a request slot or queue
+    /// capacity.
     Backpressure,
+    /// The VM has used every request ID. Start a new VM.
     RequestIdsExhausted,
+    /// The guest did not reply, or a checkpoint capture or resume did not finish,
+    /// before its deadline.
     Deadline,
+    /// The VM has stopped.
     Stopped,
+    /// The guest stopped with an error, including fuel exhaustion and lifetime
+    /// expiry.
     Execution(anyhow::Error),
+    /// Reading, writing, or checking an application bundle failed.
     Application(anyhow::Error),
+    /// The compiler or BEAM inspector rejected the build.
     Compile {
+        /// Messages from the compiler or inspector, with source locations when available.
         diagnostics: Vec<CompileDiagnostic>,
     },
+    /// The guest sent a malformed or unexpected reply.
     Protocol(anyhow::Error),
+    /// The guest process returned an error for a call, such as `noproc`.
     GuestCall(Value),
     /// A reload was rejected during preflight or by the guest. See the
     /// [reload protocol](https://github.com/mjrusso/kettlecorn/blob/main/PROTOCOL.md#reloading-application-code)

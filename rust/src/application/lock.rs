@@ -12,8 +12,11 @@ use std::path::Path;
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LockOptions {
+    /// Resource limits for the resolver guests.
     #[serde(deserialize_with = "GuestLimits::deserialize_project")]
     pub limits: GuestLimits,
+    /// The package cache for downloaded Hex tarballs. Use the same value as
+    /// `ProjectOptions::packages`.
     pub packages: ApplicationCache,
 }
 

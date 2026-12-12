@@ -13,8 +13,11 @@ use std::path::Path;
 /// come from the module's line table.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallReport {
+    /// The application name.
     pub application: String,
+    /// One entry per module in the application.
     pub modules: Vec<ModuleCalls>,
+    /// Startup properties from the application's `.app` file.
     pub resource: ApplicationResource,
 }
 
@@ -22,29 +25,47 @@ pub struct CallReport {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum ApplicationResource {
+    /// The inspector could not read or parse the file as an application
+    /// resource.
     Invalid,
+    /// The file contains non-ASCII bytes.
     NonAscii,
+    /// The file parsed. Individual properties can still be invalid.
     Valid {
         /// `None` means the `applications` property has an invalid value.
         applications: Option<Vec<String>>,
         /// `None` means the `optional_applications` property has an invalid value.
         optional_applications: Option<Vec<String>>,
+        /// Whether `included_applications` is set to something other than `[]`
+        /// or `undefined`.
         included_applications: bool,
+        /// Whether `start_phases` is set to something other than `[]` or
+        /// `undefined`.
         start_phases: bool,
+        /// The application callback module from the `mod` property.
         start_module: StartModule,
     },
 }
 
+/// The `mod` property of an application's `.app` file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StartModule {
+    /// The file has no `mod` property.
     Absent,
+    /// The `mod` property has an invalid value.
     Invalid,
-    Module { name: String },
+    /// The callback module.
+    Module {
+        /// The module name, such as `Elixir.MyApp.Application`.
+        name: String,
+    },
 }
 
+/// The calls and flagged instructions in one module.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModuleCalls {
+    /// The module name.
     pub module: String,
     /// Every entry in the import table, including BIFs such as `erlang:send/2`.
     pub imports: Vec<Call>,
@@ -84,17 +105,25 @@ pub fn display_module_name(name: &str) -> &str {
     name.strip_prefix("Elixir.").unwrap_or(name)
 }
 
+/// A function a module imports or references.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Call {
+    /// The called module.
     pub module: String,
+    /// The function name.
     pub function: String,
+    /// The function's arity.
     pub arity: u32,
+    /// Source lines of the calls or references, when the line table has them.
     pub lines: Vec<u32>,
 }
 
+/// A flagged BEAM instruction, such as `send` or `apply`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Instruction {
+    /// The instruction name.
     pub name: String,
+    /// Source lines where the instruction appears, when the line table has them.
     pub lines: Vec<u32>,
 }
 

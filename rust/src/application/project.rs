@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 /// A Mix project: `mix.exs`, `mix.lock`, and the files they use, by relative path.
 #[derive(Clone, Debug)]
 pub struct ProjectRequest {
+    /// File contents keyed by UTF-8 relative path.
     pub files: BTreeMap<String, Vec<u8>>,
 }
 

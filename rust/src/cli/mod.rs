@@ -527,6 +527,7 @@ fn exit_report(outcome: &ExecutionOutcome) -> (i32, Option<String>) {
     }
 }
 
+/// Runs the `kettlecorn-launch` command line and exits the process.
 pub fn main() {
     // Establish the error sink and marker before argument validation, so a
     // malformed host invocation still confirms termination to Kettlecorn.VM.
