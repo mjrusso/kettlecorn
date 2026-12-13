@@ -12,6 +12,7 @@
   Wasmtime CLI does not provide. Use the
   [direct launcher debugging procedure](guides/development.md#native-launcher).
 * The Elixir package now requires Mint `~> 1.12`.
+* The bundled guest runtime now ships Mint 1.12.0 and HPAX 1.1.1.
 
 ### New capabilities
 

@@ -13,7 +13,7 @@ beamPackages.mixRelease {
     pname = "${pname}-src";
     inherit version src;
     # `just update-guest-deps` refreshes this after mix.lock changes.
-    hash = "sha256-RNw5qKEEh1ATZM1fCkuvKpJOyoO5yj1casbC67TRS/k=";
+    hash = "sha256-P6EnAAhsg+x/wq5Fa4pLZbvtybGG5wDBtlLtRyp/d3E=";
   };
   removeCookie = false;
   # This output has no release scripts for the builder to wrap.
