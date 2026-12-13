@@ -165,15 +165,21 @@ Keep archives private because they contain guest memory and files. The
 [component cache](sandbox.md#component-cache) can retain compiled images of
 that memory after a restore. Supply
 the expected SHA-256 digest through trusted host configuration. Restore
-with the same settings as capture:
+with the runtime build and platform that captured the archive. Match the
+launch settings used at capture.
 
-- runtime build and platform
 - guest arguments and environment: `:schedulers`, `:apps`, `:code_paths`,
   `:env`, and `:emulator_flags` in Elixir
 - filesystem access and network grants. Supply writable directories and
   network and HTTP allowlist rules in the same order as at capture.
 - preload mode
 - guest memory, fuel, and lifetime limits
+
+For an archive captured without a linear memory limit, pass
+`--max-memory unlimited` when restoring from the CLI. This matches an
+explicit `--max-memory unlimited` at capture, or `max_memory: None` in Rust.
+Elixir requires a positive `:max_memory`. Restore unlimited-memory archives
+with the CLI or Rust.
 
 The archive supplies the application, the private root, and any guest CA
 certificates copied at capture. In Elixir, passing `:app` with `:checkpoint`

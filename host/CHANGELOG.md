@@ -24,9 +24,10 @@
   `mix kettlecorn.run` to save boot checkpoints. The Elixir API and CLI
   can exchange archives when the launch settings match. Checkpointable and
   restored VMs default to a 128 MiB `:max_memory`, the CLI's default for
-  checkpoints, so archives saved with default options interchange. See
-  [Checkpoints](guides/checkpoints.md) for restore requirements, limits,
-  and CLI options.
+  checkpoints, so archives saved with default options interchange. Pass
+  `--max-memory unlimited` to match an archive captured without a linear
+  memory limit. See [Checkpoints](guides/checkpoints.md) for restore
+  requirements, limits, and CLI options.
 * Set `--restore-timeout` to limit the CLI restore command, including
   archive import, image preparation, guest execution, and output draining.
 * In checkpointable and restored VMs, a delivered call keeps its pending
