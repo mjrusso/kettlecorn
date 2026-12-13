@@ -16,7 +16,7 @@ let
       fileset = lib.fileset.unions projectFiles;
     };
     mixEnv = "test";
-    hash = "sha256-yoGtZV0jawqa1/oHRH+j6WqhPYVCukdY3aEgljolq/c=";
+    hash = "sha256-/buGtIu2cCabeZGRG5XGwa+V1sJZkOJeBdYSd7zq/JM=";
   };
   check = name: files: command: beamPackages.mixRelease {
     pname = "kettlecorn-${name}";

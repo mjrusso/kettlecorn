@@ -11,6 +11,7 @@
   runtime's components now need host functions for checkpoints that the
   Wasmtime CLI does not provide. Use the
   [direct launcher debugging procedure](guides/development.md#native-launcher).
+* The Elixir package now requires Mint `~> 1.12`.
 
 ### New capabilities
 
