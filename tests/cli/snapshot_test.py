@@ -335,6 +335,23 @@ def main(executable, runtime):
         base_args = [launcher, "--runtime", runtime, "--root", guest_root]
         subprocess.run([*base_args, "--prepare-root"], timeout=15, check=True)
         check_cold_restore(cli, base_args, root, app)
+
+        unlimited = ["--max-memory", "unlimited"]
+        unlimited_archive = root / "unlimited.kc"
+        captured = cli("--app", app, *unlimited, "--save-checkpoint", unlimited_archive)
+        restore_unlimited = [
+            "--restore-checkpoint", unlimited_archive, "--checkpoint-digest",
+            captured.stdout.decode().strip(),
+        ]
+        denied = subprocess.run(
+            [executable, *restore_unlimited, "--checkpoint-generation", "0"],
+            capture_output=True, timeout=15,
+        )
+        assert denied.returncode == 1, denied
+        assert b"checkpoint runtime or launch settings differ from capture" in denied.stderr, denied.stderr
+        restored = cli(*unlimited, *restore_unlimited, "--checkpoint-generation", "1", input=b"hello\n")
+        assert restored.stdout == b"resumed: hello\n", restored.stdout
+
         cache = root / "cold-cache"
         cache.mkdir(mode=0o700)
         cold_archive = root / "cold.kc"

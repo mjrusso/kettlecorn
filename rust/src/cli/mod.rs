@@ -31,6 +31,12 @@ struct CheckpointImport {
     generation: RestoreGeneration,
 }
 
+#[derive(Clone)]
+enum MemoryLimit {
+    Bytes(usize),
+    Unlimited,
+}
+
 #[derive(Parser)]
 #[command(
     name = "kettlecorn-launcher",
@@ -95,10 +101,10 @@ struct Args {
     /// Deliver guest output over bounded records on a private Unix socket
     #[arg(long, requires = "framed")]
     output_socket: Option<PathBuf>,
-    /// Maximum WebAssembly linear memory in bytes; if omitted, 128 MiB (the checkpoint image
-    /// limit) when saving or restoring a checkpoint and unlimited otherwise
-    #[arg(long)]
-    max_memory: Option<usize>,
+    /// Maximum WebAssembly linear memory in bytes or 'unlimited'. Defaults to 128 MiB for
+    /// checkpoints and unlimited otherwise
+    #[arg(long, value_name = "BYTES|unlimited", value_parser = parse_memory_limit)]
+    max_memory: Option<MemoryLimit>,
     /// Execution budget in Wasmtime fuel units, including guest boot; unlimited if omitted
     #[arg(long)]
     fuel: Option<u64>,
@@ -249,6 +255,16 @@ impl Args {
     }
 }
 
+fn parse_memory_limit(value: &str) -> Result<MemoryLimit, String> {
+    if value == "unlimited" {
+        return Ok(MemoryLimit::Unlimited);
+    }
+    value
+        .parse::<usize>()
+        .map(MemoryLimit::Bytes)
+        .map_err(|_| "expected a byte count or 'unlimited'".into())
+}
+
 fn parse_generation(value: &str) -> Result<RestoreGeneration, String> {
     let ordinal = value.parse::<u32>().map_err(|error| error.to_string())?;
     RestoreGeneration::new(ordinal).map_err(|error| error.to_string())
@@ -373,9 +389,13 @@ async fn execute(args: Args, mode: ExecutionMode, usage: Arc<Usage>) -> Result<E
             args: args.args,
         }
     };
-    options.max_memory = args.max_memory.or(mode
-        .checkpoints()
-        .then_some(crate::engine::snapshot::MAX_IMAGE_BYTES));
+    options.max_memory = match args.max_memory {
+        Some(MemoryLimit::Bytes(bytes)) => Some(bytes),
+        Some(MemoryLimit::Unlimited) => None,
+        None => mode
+            .checkpoints()
+            .then_some(crate::engine::snapshot::MAX_IMAGE_BYTES),
+    };
     options.max_fuel = args.fuel;
     options.max_lifetime = args
         .timeout
