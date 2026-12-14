@@ -7,36 +7,61 @@
 * Deploy the new Elixir package with its protocol 4 runtime. Use
   `mix kettlecorn.install` or deploy the runtime archive for the same release.
   Rebuild application bundles before starting them on the new runtime.
-* `kettlecorn-launch` no longer accepts `--print-wasmtime-command`. The
-  runtime's components now need host functions for checkpoints that the
-  Wasmtime CLI does not provide. Use the
+* `kettlecorn-launch` no longer accepts `--print-wasmtime-command`. Use the
   [direct launcher debugging procedure](guides/development.md#native-launcher).
-* The Elixir package now requires Mint `~> 1.12`.
-* The bundled guest runtime now ships Mint 1.12.0 and HPAX 1.1.1.
 
-### New capabilities
+### Security
+
+* The Elixir package requires Mint `~> 1.12`. Run `mix deps.update mint hpax`
+  in your host project and verify that `mix.lock` resolves HPAX to 1.1.1 or
+  later. The runtime bundles Mint 1.12.0 and HPAX 1.1.1 with security fixes.
+  If your application bundle supplies either library, update it there and
+  rebuild the bundle. See the
+  [Mint 1.12.0](https://github.com/elixir-mint/mint/blob/v1.12.0/CHANGELOG.md#v1120)
+  and [HPAX 1.1.1](https://github.com/elixir-mint/hpax/blob/v1.1.1/CHANGELOG.md#v111)
+  release notes.
+
+### Checkpoints
 
 * Use `Kettlecorn.save_checkpoint/3` to save a running VM started with
   `checkpointable: true`. Use `pause_and_save_checkpoint/3` and
-  `resume_checkpoint/1` to hold and release the source. Restore with the
-  `:checkpoint` option to `Kettlecorn.start_link/1`.
+  `resume_checkpoint/1` to hold and release the source.
 * Use `Kettlecorn.save_boot_checkpoint/2`, `kettlecorn-run`, or
-  `mix kettlecorn.run` to save boot checkpoints. The Elixir API and CLI
-  can exchange archives when the launch settings match. Checkpointable and
-  restored VMs default to a 128 MiB `:max_memory`, the CLI's default for
-  checkpoints, so archives saved with default options interchange. Pass
-  `--max-memory unlimited` to match an archive captured without a linear
-  memory limit. See [Checkpoints](guides/checkpoints.md) for restore
-  requirements, limits, and CLI options.
-* Set `--restore-timeout` to limit the CLI restore command, including
-  archive import, image preparation, guest execution, and output draining.
+  `mix kettlecorn.run` to save
+  [boot checkpoints](guides/checkpoints.md#boot-checkpoints).
+* Restore with the `:checkpoint` option to `Kettlecorn.start_link/1`. The
+  Elixir API and CLI can exchange archives that meet the
+  [restore requirements](guides/checkpoints.md#restore-requirements).
+  [Reserve a fresh generation](guides/checkpoints.md#restore-generations)
+  before each restore attempt across all archives descended from the same
+  original VM.
+* Checkpointable and restored VMs default to a 128 MiB `:max_memory`, the
+  same limit the CLI uses for checkpoints.
+* Set `--restore-timeout` to limit the CLI restore command.
+  See [Headless CLI](guides/checkpoints.md#headless-cli).
+* The persistent checkpoint image cache can retain guest memory after the
+  VM stops or the archive is deleted. Set `compile_cache: false` when
+  starting or restoring a VM in Elixir to keep images out of the persistent
+  cache. See [cache controls](guides/sandbox.md#component-cache).
+
+### Checkpointable VM behavior
+
 * In checkpointable and restored VMs, a delivered call keeps its pending
   slot until the guest replies. During capture and pauses, requests return
   `{:error, :checkpoint_in_progress}`, casts are dropped, and stdin is queued.
-  An unknown or malformed message or one that exceeds the decoder's memory
-  budget disables further saves on that VM. See
-  [capture behavior](guides/checkpoints.md#during-capture) and
-  [troubleshooting](guides/checkpoints.md#troubleshooting).
+  See [capture behavior](guides/checkpoints.md#during-capture).
+* Checkpointable and restored VMs apply an 8 MiB guest frame limit to
+  messages, host calls, and proxy replies. This limit applies even if
+  `:max_message_size` is larger.
+* See [troubleshooting](guides/checkpoints.md#troubleshooting) for checkpoint
+  save failures and what to check before retrying.
+* If the host cannot decode a message from the guest because it is malformed,
+  unrecognized, or over the `:max_message_size` decoding budget, later saves
+  on that VM fail with `:checkpoint_unavailable`.
+* In guest code, `Kettlecorn.Host.call/3` returns
+  `{:error, :checkpoint_preparing}` from the time the guest receives a
+  checkpoint request until the attempt finishes. See
+  [host calls](guides/guest-api.md#host-calls).
 
 ## 0.4.0
 

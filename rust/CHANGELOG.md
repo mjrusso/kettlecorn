@@ -8,33 +8,62 @@
   runtime. Use `Runtime::install()` with the `installer` feature or deploy the
   runtime archive for the same release. Rebuild application bundles before
   starting them on the new runtime.
-* `kettlecorn-launch` no longer accepts `--print-wasmtime-command`. The
-  runtime's components now need host functions for checkpoints that the
-  Wasmtime CLI does not provide. Use the
+* `kettlecorn-launch` no longer accepts `--print-wasmtime-command`. Use the
   [direct launcher debugging procedure](https://github.com/mjrusso/kettlecorn/blob/main/host/guides/development.md#native-launcher).
 
-### New capabilities
+### Security
 
-* Start a VM with `Runtime::start_checkpointable` and capture it with
-  `Vm::checkpoint` or `Vm::pause_checkpoint`. Restore with
-  `PreparedCheckpoint::start`. Use `CapturedCheckpoint::export` and
-  `Runtime::import_checkpoint` to move archives between hosts.
-  `VmOptions::checkpointable()` sets the 128 MiB memory limit that Elixir and
-  the CLI use for checkpoints by default. See
-  [live checkpoints](https://github.com/mjrusso/kettlecorn/blob/main/rust/README.md#live-checkpoints)
-  for restore requirements and checkpoint errors.
-* `VmOptions` implements `Clone`. Its `cache` field selects the persistent
-  cache for compiled components and checkpoint images. `Runtime::warm_up`
-  uses the same setting. `ApplicationCache` remains an alias for the newly
-  exported `CacheLocation`.
-* During capture or a pause, the VM rejects requests with
+* The guest runtime bundles Mint 1.12.0 and HPAX 1.1.1 with security fixes.
+  If your application bundle supplies either library, update it in the
+  application and rebuild the bundle. See the
+  [Mint 1.12.0](https://github.com/elixir-mint/mint/blob/v1.12.0/CHANGELOG.md#v1120)
+  and [HPAX 1.1.1](https://github.com/elixir-mint/hpax/blob/v1.1.1/CHANGELOG.md#v111)
+  release notes.
+
+### Checkpoints
+
+* Start a VM with `Runtime::start_checkpointable`. Use `Vm::checkpoint`
+  to prepare a local restore or `Vm::pause_checkpoint` to capture and hold
+  the source VM. See
+  [live checkpoints](https://github.com/mjrusso/kettlecorn/blob/main/rust/README.md#live-checkpoints).
+* Use `Vm::capture_checkpoint` and `CapturedCheckpoint::export` to write
+  an archive. Use `Runtime::import_checkpoint` to prepare it for restore. See
+  [portable checkpoints](https://github.com/mjrusso/kettlecorn/blob/main/rust/README.md#portable-checkpoints).
+* Use `PreparedCheckpoint::start` to restore a prepared image. Reserve a fresh
+  generation before every restore attempt across all checkpoints descended from
+  the same original VM. See the
+  [generation rules](https://github.com/mjrusso/kettlecorn/blob/main/host/guides/checkpoints.md#restore-generations).
+* `VmOptions::checkpointable()` sets the 128 MiB memory limit that Elixir and
+  the CLI use for checkpoints by default. `VmOptions::default()` sets
+  512 MiB. Capture accepts up to 128 MiB of linear memory, and restore
+  requires the memory limit used at capture.
+* The launcher supports
+  [headless boot checkpoints](https://github.com/mjrusso/kettlecorn/blob/main/host/guides/checkpoints.md#headless-cli)
+  and a [control socket](https://github.com/mjrusso/kettlecorn/blob/main/PROTOCOL.md#elixir-launcher-control)
+  for Elixir-managed VMs. Set `--restore-timeout` to limit the CLI restore
+  command.
+* `VmOptions::cache` selects the persistent cache for compiled components
+  and checkpoint images. `Runtime::warm_up` uses the same setting. Cached
+  checkpoint images can retain guest memory after the VM stops or the
+  archive is deleted. Set `VmOptions::cache` to `CacheLocation::Disabled` to
+  keep images out of the persistent cache. See
+  [cache controls](https://github.com/mjrusso/kettlecorn/blob/main/host/guides/sandbox.md#component-cache).
+
+### Checkpointable VM behavior
+
+* While a checkpoint waits for earlier requests to drain, during capture,
+  and while paused, the VM rejects new requests with
   `Error::CheckpointInProgress`. In checkpointable and restored VMs, a
   delivered call keeps its pending slot until the guest replies.
-* The launcher supports headless boot checkpoints and a control socket
-  for Elixir-managed VMs. Set `--restore-timeout` to limit archive import,
-  image preparation, guest execution, and output draining. See
-  [CLI options](https://github.com/mjrusso/kettlecorn/blob/main/host/guides/checkpoints.md#headless-cli)
-  and the [control protocol](https://github.com/mjrusso/kettlecorn/blob/main/PROTOCOL.md#elixir-launcher-control).
+* A capture refusal returns `Error::Checkpoint` and the source keeps
+  running. See
+  [troubleshooting](https://github.com/mjrusso/kettlecorn/blob/main/host/guides/checkpoints.md#troubleshooting)
+  before retrying.
+
+### Runtime and tooling
+
+* `VmOptions` implements `Clone`. `ApplicationCache` remains an alias for
+  the newly exported `CacheLocation`.
 
 ## 0.4.0
 
