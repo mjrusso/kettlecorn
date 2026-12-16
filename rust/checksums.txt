@@ -1,3 +1,3 @@
-09be45abb8bf5cb9c9bdbde2d50a031612f1a90655d8a77cf745c8b81d725c05  kettlecorn-runtime-0.4.0-aarch64-darwin.tar.gz
-74a5db0a82f4be8723bac6bc55d47b260c5f5400494c494ea4b25703934beeb7  kettlecorn-runtime-0.4.0-aarch64-linux.tar.gz
-44f2a9672a4ba1e79a0b4b9595a6b9f42ce4da0062665f6a9c58b92367a2e818  kettlecorn-runtime-0.4.0-x86_64-linux.tar.gz
+94d59a3413bf2199b80d569324dd967104961dab28dd57b0d6bab653e8111694  kettlecorn-runtime-0.5.0-aarch64-darwin.tar.gz
+a5aa53193803cb9704c4115f47064d741b904a58dd74c7581f520332a8534db8  kettlecorn-runtime-0.5.0-aarch64-linux.tar.gz
+d607b1c2a5bf07ed576796207119707d4269909d827a0d3367ff9508b89becaf  kettlecorn-runtime-0.5.0-x86_64-linux.tar.gz
