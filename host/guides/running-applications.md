@@ -164,7 +164,7 @@ Cooking requires the POSIX `cp` tool. Add Kettlecorn to the project for the
 cooking task:
 
 ```elixir
-{:kettlecorn, "~> 0.4", runtime: false}
+{:kettlecorn, "~> 0.5", runtime: false}
 ```
 
 `runtime: false` keeps the host library out of the cooked bundle.

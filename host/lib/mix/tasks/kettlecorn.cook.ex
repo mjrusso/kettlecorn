@@ -15,7 +15,7 @@ defmodule Mix.Tasks.Kettlecorn.Cook do
   Add Kettlecorn to the project's dependencies. `runtime: false` keeps it
   out of the cooked bundle:
 
-      {:kettlecorn, "~> 0.4", runtime: false}
+      {:kettlecorn, "~> 0.5", runtime: false}
 
   Options:
 
