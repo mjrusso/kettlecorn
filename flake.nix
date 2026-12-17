@@ -318,13 +318,24 @@
                 url = "https://builds.hex.pm/builds/elixir/v${elixirVersion}-otp-${lib.versions.major otpWasi.version}.zip";
                 hash = "sha256-9CTW8LtxCh1ImPJkXYrWyrP16rjXGEjA3aJXnTqOigY=";
               };
-              guestDisk = pkgs.runCommand "unkernel-otp-${otpWasi.version}-elixir-${elixirVersion}.ext4"
-                { nativeBuildInputs = with pkgs; [ unzip e2fsprogs ]; }
+              kettlecornVersion = "0.5.0";
+              kettlecornArchive = pkgs.fetchurl {
+                url = "https://github.com/mjrusso/kettlecorn/releases/download/v${kettlecornVersion}/kettlecorn-runtime-${kettlecornVersion}-aarch64-linux.tar.gz";
+                hash = "sha256-papTGTgDy5cExBFfRwZNdBuQSljddMdYH1IDMqhTTbg=";
+              };
+              guestDisk = pkgs.runCommand "unkernel-otp-${otpWasi.version}-elixir-${elixirVersion}-kettlecorn-${kettlecornVersion}.ext4"
+                { nativeBuildInputs = with pkgs; [ unzip e2fsprogs jq ]; }
                 ''
-                  mkdir -p disk/{otp,elixir}
+                  mkdir -p disk/{otp,elixir,kettlecorn}
                   mkdir -m 1777 disk/bench
                   tar xf ${otpArchive} -C disk/otp --strip-components=1
                   unzip -q ${elixirArchive} -d disk/elixir
+                  tar xf ${kettlecornArchive} -C disk/kettlecorn --strip-components=1
+                  jq -e --arg otp "${otpWasi.version}" --arg elixir "${elixirVersion}" '
+                    if .otp == $otp and .elixir == $elixir then true
+                    else error("Kettlecorn ARM64 release has OTP \(.otp) and Elixir \(.elixir), expected OTP \($otp) and Elixir \($elixir)")
+                    end
+                  ' disk/kettlecorn/manifest.json > /dev/null
                   (cd disk/otp && ./Install -cross -minimal /data/otp)
                   mke2fs -q -F -t ext4 -L kwdata -m 0 -d disk "$out" 384M
                 '';
@@ -346,6 +357,7 @@
             pkgs.mkShell {
               packages = [ erlang elixirPkg ] ++ (with pkgs; [ just nodejs_24 util-linux ]);
               KETTLECORN_BENCH_DISK = "${guestDisk}";
+              KETTLECORN_BENCH_NESTED_VERSION = kettlecornVersion;
               KETTLECORN_BENCH_DISTRO = "${debian}";
               KETTLECORN_BENCH_SDK = "${unkernel}/dist/node.mjs";
               inherit env shellHook;
