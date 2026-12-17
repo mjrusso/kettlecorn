@@ -203,7 +203,7 @@ format:
     nixpkgs-fmt flake.nix nix/*.nix
     cd host && mix format && mix format {{extra_elixir}}
 
-# Run all benchmark suites (BENCH_TIME sets seconds per scenario).
+# Run the default benchmark suites (BENCH_TIME sets seconds per scenario).
 bench: bench-startup bench-checkpoints bench-workloads bench-memory bench-rust
 
 bench-startup:
@@ -223,6 +223,10 @@ bench-memory:
 [positional-arguments]
 bench-rust *args:
     {{runtime}} && cargo bench --locked --no-default-features --manifest-path rust/Cargo.toml --bench embedding -- "$@"
+
+# Compare runtimes with `nix develop .#bench-compare -c just bench-compare`.
+bench-compare:
+    {{runtime}} && bash host/bench/compare/run.sh
 
 # The host library's documentation (ExDoc), into host/doc.
 docs:

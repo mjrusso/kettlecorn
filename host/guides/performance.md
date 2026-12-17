@@ -85,6 +85,60 @@ mean resident set size (RSS), private memory, and proportional set size
 (PSS) per launcher process. PSS divides shared pages among the processes
 that map them. This benchmark requires Linux with `/proc/<pid>/smaps_rollup`.
 
+### Runtime comparison
+
+Use `bench-compare` to compare startup, workload latency, file I/O,
+and request latency. The current comparison
+runs Kettlecorn and [Unkernel](https://github.com/pithings/unkernel), with
+native Elixir as a timing baseline. The suite runs on Linux and is opt-in.
+
+Complete the [development setup](development.md#setup), then run this
+command from the repository root. The suite requires
+`/proc/self/smaps_rollup`.
+
+```sh
+nix develop .#bench-compare -c just bench-compare
+```
+
+Startup timings run through command exit. The Kettlecorn CLI uses a warm
+component cache. Unkernel's fresh-start timing includes launching Node,
+booting Debian, running Elixir, and shutting down the guest. A second
+case starts Elixir in an already-running guest. The `/bin/true` control
+measures from opening the guest disk through the first command exit.
+
+
+For the workload comparison, all three runtimes load the same compiled
+BEAM files. Each workload is timed inside BEAM after three warmups.
+The table shows the median and range for each runtime. Each run uses one
+normal BEAM scheduler, and the sort uses the same seed on each runtime.
+Set `BENCH_COMPARE_SAMPLES` to change the number of startup samples,
+workload samples, and repeat file passes (default 7).
+
+The small-file benchmark walks 16 directories, calling `stat` on each of
+the 2,048 files and reading all 512 bytes from each. Each runtime writes
+the same fixture before timing begins. The report shows the first pass
+separately from repeat passes. Files may already be in cache from fixture
+creation. Native Elixir uses the host work directory, Kettlecorn uses guest
+`/tmp` in its private root via WASI, and Unkernel uses the ext4 snapshot
+mounted at `/data`.
+The report names the backing filesystem and mount for each case.
+
+The warm request benchmark keeps each Elixir process running after its
+workloads. The host sends one line at a time and waits for a reply with
+the incremented number before sending the next request. The report shows
+median and p95 host-side latency over 100 requests after 20 warmups. The
+round trip includes local pipes for native Elixir, the Kettlecorn CLI's
+stdio for Kettlecorn, and SDK pipes for Unkernel.
+
+The comparison shell uses nixpkgs' native OTP. Setup checks that host OTP
+and Elixir match Kettlecorn's runtime manifest, and the timing driver
+verifies the ERTS version across all three runtimes. The shell fetches the
+pinned Unkernel SDK and Debian image, then builds an ext4 disk from the stock
+ARM64 OTP and matching Elixir archives. Nix verifies the hashes and caches
+the disk. Unkernel uses a copy-on-write overlay for the file I/O case.
+If an OTP or Elixir version changes, update its archive hash in
+`flake.nix` and rebuild the comparison shell.
+
 ### Rust embedding
 
 ```sh
