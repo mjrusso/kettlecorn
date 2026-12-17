@@ -127,8 +127,10 @@ const startup = [
   },
 ];
 
+const shells = [];
 for (let i = 0; i < samples; i++) {
   for (const scenario of startup) scenario.times.push(await scenario.measure());
+  shells.push(JSON.parse(await runUnkernel("shell.mjs")));
   console.error("Startup sample %d/%d", i + 1, samples);
 }
 
@@ -157,6 +159,13 @@ console.log("\nElixir %s, ERTS %s. Median ms [min–max] (n=%d per measurement).
 console.log("\nStartup");
 table(["Scenario", "Elapsed"],
   [...startup, booted].map(({ label, times }) => [label, summary(times)]));
+
+console.log("\nUnkernel shell (median ms [min–max], %d commands of each kind per boot)", shells[0].builtin.length);
+table(["Scenario", "Elapsed"], [
+  ["Boot to first shell reply", summary(shells.map(({ ready }) => ready))],
+  ["Warm shell builtin printf", summary(shells.flatMap(({ builtin }) => builtin))],
+  ["Warm shell external /usr/bin/printf", summary(shells.flatMap(({ external }) => external))],
+]);
 
 const runtimes = Object.keys(runs);
 console.log("\nCompiled workloads");

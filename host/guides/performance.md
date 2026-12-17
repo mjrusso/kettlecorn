@@ -105,7 +105,10 @@ component cache. Unkernel's fresh-start timing includes launching Node,
 booting Debian, running Elixir, and shutting down the guest. A second
 case starts Elixir in an already-running guest. The `/bin/true` control
 measures from opening the guest disk through the first command exit.
-
+The shell benchmark measures boot through the first reply from a Debian
+`/bin/sh` session on SDK pipes. In that same shell it alternates builtin
+`printf` and external `/usr/bin/printf`, with three warmups and 20 timed
+round trips per command per boot.
 
 For the workload comparison, all three runtimes load the same compiled
 BEAM files. Each workload is timed inside BEAM after three warmups.

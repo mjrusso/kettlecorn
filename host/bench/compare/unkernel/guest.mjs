@@ -28,6 +28,7 @@ export async function withKernel(run) {
       elixir: (args) => command(elixir, args, env),
       ready: async () => assert.equal(await command("/bin/true", []), ""),
       spawnElixir: (args) => vm.spawn(elixir, args, { env, pty: false, timeout }),
+      spawnShell: () => vm.spawn("/bin/sh", ["-e"], { pty: false, timeout }),
     });
   } finally {
     await vm.stop();
