@@ -80,10 +80,11 @@ the messages and returns one integer.
 
 ### Memory
 
-`host/bench/memory.exs` starts `BENCH_VMS` VMs (default 8) and reports the
-mean resident set size (RSS), private memory, and proportional set size
-(PSS) per launcher process. PSS divides shared pages among the processes
-that map them. This benchmark requires Linux with `/proc/<pid>/smaps_rollup`.
+On Linux, `just bench-memory` starts idle Kettlecorn VMs and reads
+`/proc/<pid>/smaps_rollup` for each launcher. It reports mean resident
+set size (RSS), private memory, and proportional set size (PSS) per VM,
+plus total PSS. PSS divides shared pages among the processes that map
+them. Set `BENCH_VMS` to change the number of VMs (default 8).
 
 ### Runtime comparison
 
