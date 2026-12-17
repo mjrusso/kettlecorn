@@ -307,6 +307,49 @@
             inherit env shellHook;
           };
 
+        } // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          bench-compare =
+            let
+              otpArchive = pkgs.fetchurl {
+                url = "https://builds.hex.pm/builds/otp/arm64/ubuntu-22.04/OTP-${otpWasi.version}.tar.gz";
+                hash = "sha256-5uGyK6hU0WIrC8a6ZJQtOaSaQQJTGi4O7KzmxV7tyR0=";
+              };
+              elixirArchive = pkgs.fetchurl {
+                url = "https://builds.hex.pm/builds/elixir/v${elixirVersion}-otp-${lib.versions.major otpWasi.version}.zip";
+                hash = "sha256-9CTW8LtxCh1ImPJkXYrWyrP16rjXGEjA3aJXnTqOigY=";
+              };
+              guestDisk = pkgs.runCommand "unkernel-otp-${otpWasi.version}-elixir-${elixirVersion}.ext4"
+                { nativeBuildInputs = with pkgs; [ unzip e2fsprogs ]; }
+                ''
+                  mkdir -p disk/{otp,elixir}
+                  mkdir -m 1777 disk/bench
+                  tar xf ${otpArchive} -C disk/otp --strip-components=1
+                  unzip -q ${elixirArchive} -d disk/elixir
+                  (cd disk/otp && ./Install -cross -minimal /data/otp)
+                  mke2fs -q -F -t ext4 -L kwdata -m 0 -d disk "$out" 384M
+                '';
+              unkernelVersion = "0.3.0-261211-8c60aa6";
+              unkernelArchive = pkgs.fetchurl {
+                url = "https://registry.npmjs.org/unkernel/-/unkernel-${unkernelVersion}.tgz";
+                hash = "sha512-jT9F0JIsmmdXmi2217tgIWDaE5HtquEUkrlj8mhFLBdKhTqlXebkZUqVgoavG6YUThvKMOQB9dnZreEOrpn+8g==";
+              };
+              unkernel = pkgs.runCommand "unkernel-${unkernelVersion}" { } ''
+                mkdir "$out"
+                tar xf ${unkernelArchive} -C "$out" --strip-components=1
+              '';
+              debian = pkgs.fetchurl {
+                name = "unkernel-${unkernelVersion}-debian.erofs";
+                url = "https://github.com/pithings/unkernel/releases/download/v${unkernelVersion}/debian.erofs";
+                hash = "sha256-FcgK/1CJv2y82ClkvOyvob6lCGqlJhcLy9SXS5R833g=";
+              };
+            in
+            pkgs.mkShell {
+              packages = [ erlang elixirPkg ] ++ (with pkgs; [ just nodejs_24 util-linux ]);
+              KETTLECORN_BENCH_DISK = "${guestDisk}";
+              KETTLECORN_BENCH_DISTRO = "${debian}";
+              KETTLECORN_BENCH_SDK = "${unkernel}/dist/node.mjs";
+              inherit env shellHook;
+            };
         };
       });
 }
