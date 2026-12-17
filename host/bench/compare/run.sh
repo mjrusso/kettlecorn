@@ -13,3 +13,10 @@ trap 'rm -rf -- "$work"' EXIT
 export KETTLECORN_BENCH_WORK="$work"
 elixir bench/compare/payload.exs
 node bench/compare/timing.mjs
+
+(
+    export MIX_ENV=bench
+    printf '\nIdle memory\n'
+    mix run bench/memory.exs
+    mix run bench/compare/memory.exs
+)

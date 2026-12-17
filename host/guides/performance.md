@@ -89,7 +89,7 @@ them. Set `BENCH_VMS` to change the number of VMs (default 8).
 ### Runtime comparison
 
 Use `bench-compare` to compare startup, workload latency, file I/O,
-and request latency. The current comparison
+request latency, and idle memory. The current comparison
 runs Kettlecorn and [Unkernel](https://github.com/pithings/unkernel), with
 native Elixir as a timing baseline. The suite runs on Linux and is opt-in.
 
@@ -99,6 +99,12 @@ command from the repository root. The suite requires
 
 ```sh
 nix develop .#bench-compare -c just bench-compare
+```
+
+This shorter run uses `BENCH_COMPARE_SAMPLES=1` and two VMs per batch.
+
+```sh
+BENCH_COMPARE_SAMPLES=1 BENCH_VMS=2 nix develop .#bench-compare -c just bench-compare
 ```
 
 Startup timings run through command exit. The Kettlecorn CLI uses a warm
@@ -142,6 +148,13 @@ ARM64 OTP and matching Elixir archives. Nix verifies the hashes and caches
 the disk. Unkernel uses a copy-on-write overlay for the file I/O case.
 If an OTP or Elixir version changes, update its archive hash in
 `flake.nix` and rebuild the comparison shell.
+
+The memory comparison runs after timing and uses `BENCH_VMS` idle guests
+per runtime. It reads `smaps_rollup` from one launcher per Kettlecorn
+guest and one Node process per Unkernel guest. The Node measurement
+includes Debian, ARM64 translation, and the guest BEAM. The report gives
+total PSS and mean RSS, private memory, and PSS per guest. The Elixir
+process that collects the samples is outside both totals.
 
 ### Rust embedding
 
