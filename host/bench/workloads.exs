@@ -24,47 +24,21 @@ forwarder =
     loop.(loop, nil)
   end)
 
-modules = ~S"""
-defmodule Bench.Counter do
-  use GenServer
-  def init(n), do: {:ok, n}
-  def handle_call(:incr, _from, n), do: {:reply, n + 1, n + 1}
-end
+modules =
+  File.read!(Path.join(__DIR__, "programs.exs")) <>
+    ~S"""
+    defmodule Bench.Counter do
+      use GenServer
+      def init(n), do: {:ok, n}
+      def handle_call(:incr, _from, n), do: {:reply, n + 1, n + 1}
+    end
 
-defmodule Bench.Programs do
-  def fib(n) when n < 2, do: n
-  def fib(n), do: fib(n - 1) + fib(n - 2)
-
-  def run(:fib), do: fib(24)
-  def run(:sort), do: for(_ <- 1..100_000, do: :rand.uniform(1_000_000)) |> Enum.sort() |> length()
-  def run(:map), do: Map.new(1..100_000, &{&1, &1 * 2}) |> Map.values() |> Enum.sum()
-
-  def run(:processes) do
-    me = self()
-    for i <- 1..1000, do: spawn(fn -> send(me, i) end)
-    for _ <- 1..1000, do: receive(do: (i -> i))
-  end
-
-  def run(:compile) do
-    name = Module.concat(Bench, "M#{System.unique_integer([:positive])}")
-    Module.create(name, quote(do: def(f(x), do: x * 2)), Macro.Env.location(__ENV__))
-    # Unload it: the benchmark compiles thousands.
-    :code.delete(name) and :code.purge(name)
-    :ok
-  end
-
-  def run(:json) do
-    data = for i <- 1..2000, do: %{"id" => i, "name" => "item #{i}", "tags" => ["a", "b"]}
-    data |> JSON.encode!() |> JSON.decode!() |> length()
-  end
-end
-
-defmodule Bench.Runner do
-  use GenServer
-  def init(nil), do: {:ok, nil}
-  def handle_call({:run, program}, _from, nil), do: {:reply, Bench.Programs.run(program), nil}
-end
-"""
+    defmodule Bench.Runner do
+      use GenServer
+      def init(nil), do: {:ok, nil}
+      def handle_call({:run, program}, _from, nil), do: {:reply, Bench.Programs.run(program), nil}
+    end
+    """
 
 Code.compile_string(modules)
 {:ok, _} = GenServer.start(Bench.Counter, 0, name: :bench_counter)
@@ -118,28 +92,9 @@ Benchee.run(
   memory_time: 0
 )
 
-programs = %{
-  "fib(24), naive recursion" =>
-    ~S"f = fn _f, n when n < 2 -> n; f, n -> f.(f, n - 1) + f.(f, n - 2) end; f.(f, 24)",
-  "sort 100k random integers" =>
-    ~S"for(_ <- 1..100_000, do: :rand.uniform(1_000_000)) |> Enum.sort() |> length()",
-  "build and sum a 100k-entry map" =>
-    ~S"Map.new(1..100_000, &{&1, &1 * 2}) |> Map.values() |> Enum.sum()",
-  "1000 processes, message each and collect" =>
-    ~S"me = self(); for i <- 1..1000, do: spawn(fn -> send(me, i) end); for _ <- 1..1000, do: (receive do: (i -> i))",
-  "compile a module" => ~S"""
-  name = Module.concat(Bench, "M#{System.unique_integer([:positive])}")
-  Module.create(name, quote(do: def(f(x), do: x * 2)), Macro.Env.location(__ENV__))
-  :code.delete(name) and :code.purge(name)
-  :ok
-  """,
-  "JSON encode + decode" => ~S"""
-  data = for i <- 1..2000, do: %{"id" => i, "name" => "item #{i}", "tags" => ["a", "b"]}
-  data |> JSON.encode!() |> JSON.decode!() |> length()
-  """
-}
+for {name, program} <- Enum.sort(Bench.Programs.workloads()) do
+  code = Bench.Programs.source(program)
 
-for {name, code} <- Enum.sort(programs) do
   Benchee.run(
     %{
       "guest" => fn -> {:ok, _} = Kettlecorn.eval(vm, code, timeout: 60_000) end,
@@ -153,16 +108,7 @@ for {name, code} <- Enum.sort(programs) do
   )
 end
 
-compiled = [
-  {"fib(24), naive recursion", :fib},
-  {"sort 100k random integers", :sort},
-  {"build and sum a 100k-entry map", :map},
-  {"1000 processes, message each and collect", :processes},
-  {"compile a module", :compile},
-  {"JSON encode + decode", :json}
-]
-
-for {name, program} <- Enum.sort(compiled) do
+for {name, program} <- Enum.sort(Bench.Programs.workloads()) do
   Benchee.run(
     %{
       "guest" => fn -> {:ok, _} = Kettlecorn.call(vm, :bench_runner, {:run, program}, 60_000) end,

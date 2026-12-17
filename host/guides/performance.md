@@ -75,6 +75,9 @@ the BEAM interpreter in WebAssembly; native programs use the host JIT.
 Source evaluation uses `erl_eval` on both sides. Guest timings include the
 host/guest round trip.
 
+The sort uses the same random seed on every run. The process workload sums
+the messages and returns one integer.
+
 ### Memory
 
 `host/bench/memory.exs` starts `BENCH_VMS` VMs (default 8) and reports the
