@@ -88,10 +88,10 @@ them. Set `BENCH_VMS` to change the number of VMs (default 8).
 
 ### Runtime comparison
 
-Use `bench-compare` to compare startup, workload latency, file I/O,
-request latency, and idle memory. The current comparison
-runs Kettlecorn and [Unkernel](https://github.com/pithings/unkernel), with
-native Elixir as a timing baseline. The suite runs on Linux and is opt-in.
+On Linux, the opt-in `bench-compare` suite compares Kettlecorn and
+[Unkernel](https://github.com/pithings/unkernel), with native Elixir as a
+timing baseline. It measures startup, shell latency, workloads, file I/O,
+request latency, idle memory, and checkpoint forks.
 
 Complete the [development setup](development.md#setup), then run this
 command from the repository root. The suite requires
@@ -140,6 +140,19 @@ median and p95 host-side latency over 100 requests after 20 warmups. The
 round trip includes local pipes for native Elixir, the Kettlecorn CLI's
 stdio for Kettlecorn, and SDK pipes for Unkernel.
 
+The fork comparison initializes 4 MiB of Elixir state in memory. Kettlecorn
+saves a live checkpoint and Unkernel saves a machine snapshot. Unkernel keeps
+the OTP disk read-only and reattaches to the saved Elixir terminal after
+restore. The report lists capture time to file and archive size separately.
+
+Each runtime starts one VM and a batch of `BENCH_VMS` VMs sequentially,
+with a fresh initialization as the baseline. The restore cases time the
+first restore, a repeat restore, and a batch of repeat restores. The first
+Kettlecorn restore compiles the checkpoint image. Unkernel decodes the
+snapshot file for each restore. The report gives time to the first and
+last verified replies and total host PSS before and after all guests
+replace their saved data. Each case runs once.
+
 The comparison shell uses nixpkgs' native OTP. Setup checks that host OTP
 and Elixir match Kettlecorn's runtime manifest, and the timing driver
 verifies the ERTS version across all three runtimes. The shell fetches the
@@ -149,12 +162,12 @@ the disk. Unkernel uses a copy-on-write overlay for the file I/O case.
 If an OTP or Elixir version changes, update its archive hash in
 `flake.nix` and rebuild the comparison shell.
 
-The memory comparison runs after timing and uses `BENCH_VMS` idle guests
-per runtime. It reads `smaps_rollup` from one launcher per Kettlecorn
-guest and one Node process per Unkernel guest. The Node measurement
-includes Debian, ARM64 translation, and the guest BEAM. The report gives
-total PSS and mean RSS, private memory, and PSS per guest. The Elixir
-process that collects the samples is outside both totals.
+The idle-memory comparison runs before the checkpoint fork measurements
+and uses `BENCH_VMS` guests per runtime. It reads `smaps_rollup` from one
+launcher per Kettlecorn guest and one Node process per Unkernel guest.
+The Node measurement includes Debian, ARM64 translation, and the guest
+BEAM. The report gives total PSS and mean RSS, private memory, and PSS per
+guest. The Elixir process that collects the samples is outside both totals.
 
 ### Rust embedding
 

@@ -20,3 +20,4 @@ node bench/compare/timing.mjs
     mix run bench/memory.exs
     mix run bench/compare/memory.exs
 )
+MIX_ENV=bench mix run bench/compare/forks.exs

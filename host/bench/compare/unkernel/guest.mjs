@@ -12,11 +12,23 @@ const {
   KETTLECORN_BENCH_SDK: sdk,
 } = process.env;
 assert(image && distro && sdk, "Run with nix develop .#bench-compare");
-const { createKernel, openDisk } = await import(pathToFileURL(sdk).href);
+const { createKernel, openDisk, decodeSnapshot, encodeSnapshot } = await import(pathToFileURL(sdk).href);
+export { decodeSnapshot, encodeSnapshot };
+
+export async function startKernel({ readOnly = false, restore } = {}) {
+  const disk = await openDisk(image, { snapshot: true, readOnly });
+  return createKernel({ distro, disks: [disk], memoryMiB: 512, jit: true, restore });
+}
+
+export function spawnElixirTerminal(vm, program) {
+  // Detachable sessions use a PTY. Disable echo so input stays out of the reply stream.
+  return vm.spawn("/bin/sh", ["-c", 'stty -echo && exec "$@"', "bench", elixir, "-e", program], {
+    env, timeout, detachable: true, detachTimeout: timeout,
+  });
+}
 
 export async function withKernel(run) {
-  const disk = await openDisk(image, { snapshot: true });
-  const vm = await createKernel({ distro, disks: [disk], memoryMiB: 512, jit: true });
+  const vm = await startKernel();
   const command = async (file, args, env) => {
     const result = await vm.exec(file, args, { env, timeout, signal: AbortSignal.timeout(timeout) });
     if (result.exitCode !== 0) throw new Error(JSON.stringify(result));
