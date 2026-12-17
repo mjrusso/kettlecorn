@@ -236,18 +236,18 @@ host Erlang's.
 | Component | Version | From |
 |---|---|---|
 | Erlang/OTP (guest) | 29.1.3 | flake input `otp` |
-| Erlang/OTP (host side) | 29.1.2 | nixpkgs (`beamMinimal29Packages`) |
+| Erlang/OTP (host side) | 29.1.3 | nixpkgs (`beamMinimal29Packages`) |
 | Elixir | 1.20.5 | flake input `elixir` |
 | Popcorn | `55e87e7` (2026-11-10) | flake input `popcorn` (main) |
 | wasi-libc | `c3a02dc` (2026-11-10) | flake input `wasi-libc` |
 | wasmtime | 50.0.2 | `rust/Cargo.toml` |
 | Rust (launcher) | 1.99.1 | nixpkgs |
-| LLVM (clang, lld, compiler-rt) | 23.1.3 | nixpkgs |
+| LLVM (clang, lld, compiler-rt) | 23.1.5 | nixpkgs |
 | OpenSSL | 3.5.9 | nixpkgs |
 | Req | 0.7.5 | `guest/hex/mix.lock` |
 | hex_core | 0.21.1 | `nix/tool-packages.nix` |
 | hex_solver | 0.3.2 | `nix/tool-packages.nix` |
-| nixpkgs | `f4a03c0` (2026-11-07) | flake input `nixpkgs` (nixos-unstable) |
+| nixpkgs | `c555305` (2026-12-01) | flake input `nixpkgs` (nixos-unstable) |
 <!-- /versions -->
 
 `just update-elixir` moves to the latest Elixir release, `just update-popcorn`
