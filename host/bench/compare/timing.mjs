@@ -96,7 +96,11 @@ async function local(file, args, env) {
 }
 
 const runtime = process.env.KETTLECORN_RUNTIME;
+const { kettlecorn: directVersion, platform: directPlatform } =
+  JSON.parse(readFileSync(join(runtime, "manifest.json"), "utf8"));
 const work = process.env.KETTLECORN_BENCH_WORK;
+const nestedVersion = process.env.KETTLECORN_BENCH_NESTED_VERSION;
+assert(nestedVersion, "Run with nix develop .#bench-compare");
 const samples = Number(process.env.BENCH_COMPARE_SAMPLES ?? 7);
 assert(Number.isSafeInteger(samples) && samples > 0, "BENCH_COMPARE_SAMPLES must be a positive integer");
 
@@ -109,7 +113,7 @@ const runUnkernel = (script, ...args) => local(process.execPath, [
 ], process.env);
 
 assert.equal(await native(trivial), "2");
-// Fill the component cache before the first timed Kettlecorn launch.
+// Warm the component cache before timing startup.
 assert.equal(await kettlecorn(trivial), "2");
 
 const startup = [
@@ -137,28 +141,38 @@ for (let i = 0; i < samples; i++) {
 const payload = readFileSync(join(work, "workloads.exs"), "base64");
 const workloadArgs = (fixture) => ["-e", loadWorkloads, "--", String(samples), fixture];
 const booted = { label: "Unkernel (Elixir in running guest)", times: [] };
-const unkernel = await withKernel(async (guest) => {
+const nestedName = `Kettlecorn ${nestedVersion} in Unkernel`;
+const nested = { label: `${nestedName} (running guest, warm cache)`, times: [] };
+const guestRuns = await withKernel(async (guest) => {
   await guest.ready();
+  console.error("Compiling the Kettlecorn component inside Unkernel (untimed, can take several minutes)");
+  assert.equal(await guest.kettlecorn(trivial), "2");
+
   for (let i = 0; i < samples; i++) {
     booted.times.push(await timeElixir(guest.elixir));
-    console.error("Elixir startup in running Unkernel guest %d/%d", i + 1, samples);
+    nested.times.push(await timeElixir(guest.kettlecorn));
+    console.error("Startup in running Unkernel guest %d/%d", i + 1, samples);
   }
-  return withGuestPipes(await guest.spawnElixir(workloadArgs("/data/bench/files")), (pipes) =>
+  const unkernel = await withGuestPipes(await guest.spawnElixir(workloadArgs("/data/bench/files")), (pipes) =>
     measureWorkloads("Unkernel", pipes, payload));
-});
+  const nestedRun = await withGuestPipes(await guest.spawnKettlecorn(workloadArgs("/tmp/bench-files")), (pipes) =>
+    measureWorkloads(nestedName, pipes, payload));
+  return { Unkernel: unkernel, [nestedName]: nestedRun };
+}, { memoryMiB: 1024 });
 
 const runs = {
   "Native Elixir": await localWorkloads("Native Elixir", "elixir", workloadArgs(join(work, "files")), nativeEnv, payload),
   Kettlecorn: await localWorkloads("Kettlecorn", kettlecornCli, workloadArgs("/tmp/bench-files"), process.env, payload),
-  Unkernel: unkernel,
+  ...guestRuns,
 };
 checkRuns(runs, samples);
 const { elixir, erts, workloads, files } = runs["Native Elixir"];
 
-console.log("\nElixir %s, ERTS %s. Median ms [min–max] (n=%d per measurement).", elixir, erts, samples);
+console.log("\nHost architecture %s. Direct Kettlecorn %s (%s).", process.arch, directVersion, directPlatform);
+console.log("Elixir %s, ERTS %s. BENCH_COMPARE_SAMPLES=%d. Median ms [min–max].", elixir, erts, samples);
 console.log("\nStartup");
 table(["Scenario", "Elapsed"],
-  [...startup, booted].map(({ label, times }) => [label, summary(times)]));
+  [...startup, booted, nested].map(({ label, times }) => [label, summary(times)]));
 
 console.log("\nUnkernel shell (median ms [min–max], %d commands of each kind per boot)", shells[0].builtin.length);
 table(["Scenario", "Elapsed"], [
@@ -187,6 +201,7 @@ console.log("\nSmall-file I/O (%d files, %d bytes, walk + stat + read)", fileCou
 console.log("Native Elixir: %s (host work directory)", nativeFilesystem);
 console.log("Kettlecorn: %s (host private root, guest /tmp via WASI)", kettlecornFilesystem);
 console.log("Unkernel: ext4 /data (snapshot disk)");
+console.log("%s: Debian /tmp (private root accessed via WASI)", nestedName);
 table(["Pass", ...runtimes], [
   ["First (ms)", ...firstPasses],
   ["Repeat (median ms [min–max])", ...repeatPasses],

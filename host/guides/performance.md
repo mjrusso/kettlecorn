@@ -117,7 +117,13 @@ The shell benchmark measures boot through the first reply from a Debian
 `printf` and external `/usr/bin/printf`, with three warmups and 20 timed
 round trips per command per boot.
 
-For the workload comparison, all three runtimes load the same compiled
+The in-guest startup, workload, file I/O, and request measurements run stock
+Elixir and the released ARM64 Kettlecorn CLI in the same 1 GiB Debian guest.
+Unkernel uses 512 MiB guests for fresh starts, shell probes, idle memory,
+and forks. Nested Kettlecorn startup uses a warm component cache.
+Compiling the component before those samples can take several minutes.
+
+For the workload comparison, all four configurations load the same compiled
 BEAM files. Each workload is timed inside BEAM after three warmups.
 The table shows the median and range for each runtime. Each run uses one
 normal BEAM scheduler, and the sort uses the same seed on each runtime.
@@ -131,14 +137,15 @@ separately from repeat passes. Files may already be in cache from fixture
 creation. Native Elixir uses the host work directory, Kettlecorn uses guest
 `/tmp` in its private root via WASI, and Unkernel uses the ext4 snapshot
 mounted at `/data`.
-The report names the backing filesystem and mount for each case.
+Kettlecorn inside Unkernel stages its private root in Debian's `/tmp`.
 
 The warm request benchmark keeps each Elixir process running after its
 workloads. The host sends one line at a time and waits for a reply with
 the incremented number before sending the next request. The report shows
 median and p95 host-side latency over 100 requests after 20 warmups. The
 round trip includes local pipes for native Elixir, the Kettlecorn CLI's
-stdio for Kettlecorn, and SDK pipes for Unkernel.
+stdio for Kettlecorn, SDK pipes for stock Elixir under Unkernel, and both
+the CLI's stdio and SDK pipes for nested Kettlecorn.
 
 The fork comparison initializes 4 MiB of Elixir state in memory. Kettlecorn
 saves a live checkpoint and Unkernel saves a machine snapshot. Unkernel keeps
@@ -155,12 +162,16 @@ replace their saved data. Each case runs once.
 
 The comparison shell uses nixpkgs' native OTP. Setup checks that host OTP
 and Elixir match Kettlecorn's runtime manifest, and the timing driver
-verifies the ERTS version across all three runtimes. The shell fetches the
-pinned Unkernel SDK and Debian image, then builds an ext4 disk from the stock
-ARM64 OTP and matching Elixir archives. Nix verifies the hashes and caches
-the disk. Unkernel uses a copy-on-write overlay for the file I/O case.
-If an OTP or Elixir version changes, update its archive hash in
-`flake.nix` and rebuild the comparison shell.
+verifies the ERTS version across all four configurations. The shell fetches
+the pinned Unkernel SDK and Debian image, and caches an ext4 disk built from
+the stock ARM64 OTP and Elixir archives and a Kettlecorn ARM64 release.
+Nix verifies that the release has the same OTP and Elixir versions. The
+tables identify the nested ARM64 release by version. The report also
+prints the host architecture and the direct Kettlecorn runtime's version
+and platform. The direct case uses the checkout's runtime by default.
+Set `KETTLECORN_RUNTIME` to use a different runtime with matching OTP and
+Elixir versions. When OTP or Elixir changes, update the affected archive
+pins in `flake.nix`.
 
 The idle-memory comparison runs before the checkpoint fork measurements
 and uses `BENCH_VMS` guests per runtime. It reads `smaps_rollup` from one
